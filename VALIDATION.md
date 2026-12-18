@@ -1,5 +1,29 @@
 # Validation
 
+## 0.7.19 — pure official Horizon SDK (`uses.json`) and vanilla UI
+
+Linux, signed Horizon Nightly `nightly-2026-12-13-7ec3f5b`
+(`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`), SDK Rust `1.99.1` and launcher
+`0.2.110`. The mod has zero `[[native.module]]` entries and zero
+`[[native.mixin]]` injections and ships `native/uses.json` (97,978 bytes,
+schema 1, 708 entries). `cargo-horizon-mod build` reported
+`Nightly compatibility: portable`.
+
+Validation results:
+- `cargo fmt --all -- --check` and `rustfmt --edition 2024 --check --config skip_children=true native/*.rs` — passed.
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
+- `cargo test --workspace --locked --offline` — passed (143 runtime tests, 1 audit test, 3 benchmarks ignored).
+- SDK crate `cargo test --lib --offline` (Rust `1.99.1`) — passed (146 tests, 3 benchmarks ignored).
+- `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, `uses.json` schema/pin check, 5 locales, installer fixture).
+- `cargo-horizon-mod check target/minimap_worldmap_waypoints_reworked-0.7.19.hmod --json` — passed (`"ok":true`, `"kind":"native-mod"`).
+- `cargo-horizon-mod fits target/minimap_worldmap_waypoints_reworked-0.7.19.hmod --build 7ec3f5b46c2cd06bff377e8080bffef3e7edff19` — passed (`made for`).
+- `horizon-launcher native-build` & pure-SDK payload audit (`tools/horizon.py`) — passed (`uses.json` present, all `.rs` and `Cargo.lock` payloads match, pinned `source_sha256` unchanged).
+
+Live in-game GUI rendering, vanilla sprite appearance, interactive cache-manager/controller sessions, and macOS/Windows runs remain unverified in this environment.
+
+Archive `target/minimap_worldmap_waypoints_reworked-0.7.19.hmod`, 410,443 bytes.
+SHA-256 `f15b8219585b839944cf3c4b6c408166251e3d6cd59fdc92772dccbe3551934c`.
+
 ## 0.7.18 — local save terrain and Nightly f1bb66f
 
 Linux, signed Horizon Nightly `f1bb66f353cf67f2aa4665293fc75c8d91186fc7`

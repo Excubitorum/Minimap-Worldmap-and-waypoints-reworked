@@ -1,6 +1,6 @@
 id = "minimap_worldmap_waypoints_reworked"
 name = "Minimap, Worldmap and waypoints reworked"
-version = "0.7.18"
+version = "0.7.19"
 description = "Minimap, persistent world map, LOD terrain, waypoints and cache manager."
 authors = ["daniliammo", "Gurov08ruS"]
 license = "GPL-3.0-only"
@@ -13,120 +13,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "f1bb66f353cf67f2aa4665293fc75c8d91186fc7"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
-
-[[native.module]]
-id="client"
-file="crates/horizon-client/src/game.rs"
-name="reworked_maps"
-source="src/client.rs"
-
-[[native.module]]
-id="pictures"
-file="crates/horizon-client/src/game.rs"
-name="minimap_pages"
-source="src/map_pictures.rs"
-
-[[native.module]]
-id="lod"
-file="crates/horizon-client/src/game.rs"
-name="minimap_lod_adapter"
-source="src/lod_adapter.rs"
-
-[[native.module]]
-id="compat"
-file="crates/horizon-client/src/game.rs"
-name="minimap_compat"
-source="src/compat.rs"
-
-[[native.mixin]]
-id = "map-packet"
-kind = "HEAD"
-target = "horizon_client::game::remote::Game::apply_packet"
-helper = "src/packet.rs"
-bindings = [{name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self"}, {name = "packet", ty = "&horizon_protocol::packets::play::Clientbound", value = "&packet"}]
-
-[[native.mixin]]
-id = "map-frame"
-kind = "HEAD"
-target = "horizon_client::game::native_hooks::render_frame_pre::Game::native_render_frame_pre"
-helper = "src/frame.rs"
-bindings = [{name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self"}, {name = "elapsed", ty = "std::time::Duration", value = "elapsed"}]
-
-[[native.mixin]]
-id = "map-hud"
-kind = "HEAD"
-target = "horizon_client::game::native_hooks::render_gui_post::Game::native_render_gui_post"
-helper = "src/hud.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "draw"}, {name = "corners", ty = "&mut horizon_client::extras_hud::Corners", value = "corners"}]
-
-[[native.mixin]]
-id = "map-screen"
-kind = "HEAD"
-target = "horizon_client::game::native_hooks::base::Game::native_screen_render_post"
-helper = "src/screen.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "draw"}, {name = "screen", ty = "&mod_api::ScreenView<'_>", value = "screen"}]
-
-[[native.mixin]]
-id = "map-press"
-kind = "HEAD"
-target = "horizon_client::game::native_hooks::base::Game::native_screen_mouse_button_pressed_pre"
-helper = "src/press.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "screen", ty = "&mod_api::ScreenView<'_>", value = "screen"}, {name = "button", ty = "i32", value = "button"}, {name = "canceled", ty = "&mut bool", value = "canceled"}]
-
-[[native.mixin]]
-id = "map-render-only"
-kind = "HEAD"
-cancellable = true
-target = "horizon_client::game::Game::render_frame"
-helper = "src/render.rs"
-bindings = [{name = "game", ty = "&mut crate::game::Game<'_>", value = "self"}]
-
-[[native.mixin]]
-id = "map-effect-space"
-kind = "HEAD"
-cancellable = true
-target = "horizon_client::game::extras::Game::effect_rows_height"
-helper = "src/effect_space.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}]
-
-[[native.mixin]]
-id = "map-effect-icons"
-kind = "HEAD"
-cancellable = true
-target = "horizon_client::game::potions::Game::draw_effect_icons"
-helper = "src/effect_icons.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "batch"}]
-
-[[native.mixin]]
-id = "cache-pad-pointer"
-kind = "HEAD"
-cancellable = true
-target = "horizon_client::game::pad_menu::Game::pad_synthetic_event"
-helper = "src/cache_pad_event.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}, {name = "event", ty = "&WindowEvent", value = "&event"}]
-
-[[native.mixin]]
-id = "cache-pad-focus"
-kind = "HEAD"
-cancellable = true
-target = "horizon_client::game::pad_menu::Game::pad_all_targets"
-helper = "src/cache_pad_targets.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}]
-
-[[native.mixin]]
-id = "cache-pad-back"
-kind = "HEAD"
-cancellable = true
-target = "horizon_client::game::pad::Game::pad_back"
-helper = "src/cache_pad_back.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}]
-
-[[native.mixin]]
-id = "cache-pad-actions"
-kind = "HEAD"
-cancellable = true
-target = "horizon_client::game::pad_actions::Game::pad_actions"
-helper = "src/cache_pad_actions.rs"
-bindings = [{name = "game", ty = "&crate::game::Game<'_>", value = "self"}]

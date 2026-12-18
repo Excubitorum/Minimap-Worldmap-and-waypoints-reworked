@@ -1,5 +1,12 @@
 # Horizon SDK gaps for persistent client maps
 
+> **0.7.19 update:** The mod now runs **100% on the official Horizon `api = "0.2"` SDK**
+> (`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`, zero `[[native.module]]`, zero `[[native.mixin]]`)
+> and packs `uses.json` so it is **portable** across Nightly updates. The items below remain
+> useful upstream enhancements to lift the remaining pure-SDK trade-offs (`WorldOnly` dynamic
+> textures on the title screen, title-screen gamepad focus, HUD corner reservation, direct `.mca`
+> reads, and GUI-permission command dispatch).
+
 **For Horizon SDK maintainers.** This report is based on the signed SDK for
 Horizon 26.3 Nightly 2026-11-22, revision
 `f1bb66f353cf67f2aa4665293fc75c8d91186fc7`, and Minimap, Worldmap and

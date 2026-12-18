@@ -1,11 +1,26 @@
 # Public SDK migration: feature-preserving route
 
-Status: mod 0.7.18, signed Horizon SDK for
-`f1bb66f353cf67f2aa4665293fc75c8d91186fc7` (2026-11-22).
-The chosen scope preserves maps, distant LOD, persisted terrain, waypoints,
-cache management and HUD placement.
+Status: mod **0.7.19** — **100% pure official Horizon SDK (`api = "0.2"`)**, signed SDK for
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (`nightly-2026-12-13-7ec3f5b`, Launcher `0.2.110`).
+Zero `[[native.module]]` entries, zero `[[native.mixin]]` injections. The package
+ships `uses.json` (708 API-surface entries, schema 1), verified as **portable**
+by `cargo-horizon-mod build` so future Nightly builds can recompile it automatically
+whenever those API items stay unchanged.
 
-## Implemented boundary
+The remaining source files inside `native/` are:
+- `native/lib.rs` — public SDK hooks and lifecycle.
+- `native/textures.rs` — bounded dynamic GUI texture manager (`create_dynamic_texture` / `update_dynamic_texture` / `free_dynamic_texture`, within the 4 MiB / 1024-image / 1024×1024 budget).
+- `native/sampler.rs` — public-SDK chunk/surface/LOD/tint sampler (`level_chunk_deltas`, `client_surface_columns`, `block_state`, `block_tint_color`, `client_lod_columns`, `client_far_surface`, `world_border`).
+- `native/frontend.rs` — pure `ClientHost` + `DrawContext` minimap, world map, waypoints, dialogs, and cache manager with vanilla Minecraft sprites (preserving all icons).
+
+Accepted pure-SDK trade-offs:
+- `create_dynamic_texture` is `WorldOnly`, so cache thumbnails and offline preview render in-world while the title-screen cache manager uses fallback `W`/`S` badges.
+- Title-screen gamepad mixins (`cache-pad-*`) are removed.
+- Top-right minimap offsets below `hud_layer_bounds("minecraft:effects")` instead of patching `potions.rs`.
+- Direct local `.mca` region deduplication is removed in favour of the `.mwwr` cache.
+- Teleportation sends `/tp` via `host.send_chat` (enforced by server permissions).
+
+## Implemented boundary (historical notes from 0.7.18 below)
 
 | Concern | Public SDK used | Native dependency removed |
 | --- | --- | --- |

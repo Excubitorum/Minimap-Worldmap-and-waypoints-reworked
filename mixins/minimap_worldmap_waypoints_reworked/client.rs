@@ -1953,12 +1953,7 @@ fn draw_context_menu_sdk(
 ) {
     let has_subtitle = subtitle.is_some();
     let (rect, rows) = menu_layout(host, draw.size(), menu, subtitle, items);
-    let border = 0xff3a4553;
-    draw.fill(rect, 0xf01b2028);
-    draw.fill([rect[0], rect[1], rect[2], 1.0], border);
-    draw.fill([rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], border);
-    draw.fill([rect[0], rect[1], 1.0, rect[3]], border);
-    draw.fill([rect[0] + rect[2] - 1.0, rect[1], 1.0, rect[3]], border);
+    vanilla_popup_sdk(draw, rect);
     draw.text(
         &menu_title(menu),
         [rect[0] + 8.0, rect[1] + 5.0],
@@ -1970,13 +1965,13 @@ fn draw_context_menu_sdk(
             subtitle,
             [rect[0] + 8.0, rect[1] + MENU_HEADER - 3.0],
             0xffd8b0ff,
-            false,
+            true,
         );
     }
     let header = MENU_HEADER + if has_subtitle { MENU_SUBLINE } else { 0.0 };
     draw.fill(
         [rect[0] + 4.0, rect[1] + header - 1.0, rect[2] - 8.0, 1.0],
-        border,
+        0x60ffffff,
     );
     for ((label, action), row) in items.iter().zip(rows) {
         let [x, y, w, h] = row;
@@ -2010,8 +2005,9 @@ fn draw_notice_sdk(draw: &mut dyn DrawContext, controller: &runtime::Controller,
             "Karten-Cache: {}",
             error
         );
-        draw.fill([0.0, height - 20.0, width, 20.0], 0xe0402020);
-        draw.text(&text, [6.0, height - 15.0], 0xffffd24a, false);
+        draw.fill([0.0, height - 20.0, width, 20.0], 0xc8280808);
+        draw.fill([0.0, height - 20.0, width, 1.0], 0xffff5555);
+        draw.text(&text, [6.0, height - 15.0], 0xffffd24a, true);
     }
     let Some((text, since)) = state.notice.as_ref() else {
         return;
@@ -2022,7 +2018,7 @@ fn draw_notice_sdk(draw: &mut dyn DrawContext, controller: &runtime::Controller,
     let text_width = draw.text_width(text);
     let x = (width - text_width) / 2.0;
     let y = height - 38.0;
-    draw.fill([x - 7.0, y - 4.0, text_width + 14.0, 14.0], 0xd01b2028);
+    vanilla_tooltip_box_sdk(draw, [x, y, text_width, 9.0]);
     draw.text(text, [x, y], 0xffffd24a, true);
 }
 
@@ -2244,6 +2240,61 @@ fn button_background_sdk(
     draw.gui_nine_slice(sprite, rect, u32::MAX);
 }
 
+fn vanilla_modal_backdrop_sdk(draw: &mut dyn DrawContext) {
+    let [w, h] = draw.size();
+    draw.fill_gradient([0.0, 0.0, w, h], 0xc0101010, 0xd0101010);
+}
+
+fn vanilla_popup_sdk(draw: &mut dyn DrawContext, rect: [f32; 4]) {
+    draw.gui_nine_slice("gui/sprites/popup/background", rect, u32::MAX);
+}
+
+fn vanilla_tooltip_box_sdk(draw: &mut dyn DrawContext, content: [f32; 4]) {
+    let rect = [
+        content[0] - 12.0,
+        content[1] - 12.0,
+        content[2] + 24.0,
+        content[3] + 24.0,
+    ];
+    draw.gui_nine_slice("gui/sprites/tooltip/background", rect, u32::MAX);
+    draw.gui_nine_slice("gui/sprites/tooltip/frame", rect, u32::MAX);
+}
+
+fn vanilla_text_field_sdk(draw: &mut dyn DrawContext, rect: [f32; 4], focused: bool) {
+    let sprite = if focused {
+        "gui/sprites/widget/text_field_highlighted"
+    } else {
+        "gui/sprites/widget/text_field"
+    };
+    draw.gui_nine_slice(sprite, rect, u32::MAX);
+}
+
+fn vanilla_scrollbar_sdk(
+    draw: &mut dyn DrawContext,
+    track: [f32; 4],
+    thumb_top: f32,
+    thumb_height: f32,
+) {
+    draw.gui_nine_slice("gui/sprites/widget/scroller_background", track, u32::MAX);
+    draw.gui_nine_slice(
+        "gui/sprites/widget/scroller",
+        [track[0], thumb_top, track[2], thumb_height],
+        u32::MAX,
+    );
+}
+
+fn vanilla_list_row_sdk(draw: &mut dyn DrawContext, rect: [f32; 4], selected: bool, hovered: bool) {
+    if selected {
+        draw.fill(rect, 0x80000000);
+        draw.fill([rect[0], rect[1], rect[2], 1.0], 0xffffffff);
+        draw.fill([rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], 0xffffffff);
+        draw.fill([rect[0], rect[1], 1.0, rect[3]], 0xffffffff);
+        draw.fill([rect[0] + rect[2] - 1.0, rect[1], 1.0, rect[3]], 0xffffffff);
+    } else if hovered {
+        draw.fill(rect, 0x28ffffff);
+    }
+}
+
 fn button(
     game: &Game<'_>,
     batch: &mut HudBatch,
@@ -2373,7 +2424,27 @@ fn draw_waypoints_screen(
     mouse: [f32; 2],
 ) {
     let [width, height] = draw.size();
-    draw.fill([0.0, 0.0, width, height], 0xa611151b);
+    draw.draw_menu_background([0.0, 0.0, width, height], true);
+    let list_top = 30.0;
+    let list_bottom = (height - 48.0).max(list_top + 40.0);
+    draw.tiled_sprite(
+        "gui/inworld_menu_list_background",
+        [0.0, list_top, width, list_bottom - list_top],
+        32.0,
+        u32::MAX,
+    );
+    draw.tiled_sprite(
+        "gui/inworld_header_separator",
+        [0.0, list_top - 2.0, width, 2.0],
+        32.0,
+        u32::MAX,
+    );
+    draw.tiled_sprite(
+        "gui/inworld_footer_separator",
+        [0.0, list_bottom, width, 2.0],
+        32.0,
+        u32::MAX,
+    );
     draw.text(
         tr(
             "Waypoints",
@@ -2410,7 +2481,6 @@ fn draw_waypoints_screen(
         mouse,
         true,
     );
-    draw.fill([12.0, 28.0, width - 24.0, 1.0], 0xff3a4553);
     if state.waypoints.is_empty() {
         draw.text(
             tr(
@@ -2431,11 +2501,7 @@ fn draw_waypoints_screen(
             continue;
         };
         let selected = state.waypoint_selected == Some(index);
-        if selected {
-            draw.fill(row, 0xff2e4a3a);
-        } else if inside(mouse, row) {
-            draw.fill(row, 0xff222b35);
-        }
+        vanilla_list_row_sdk(draw, row, selected, inside(mouse, row));
         let letter_x = row[0] + 6.0;
         if waypoint.icon == runtime::WaypointIcon::Skull {
             runtime::draw_waypoint_skull([letter_x + 4.0, row[1] + 8.0], 10.0, |rect, color| {
@@ -2452,7 +2518,7 @@ fn draw_waypoints_screen(
             );
         }
         let name_x = letter_x + draw.text_width(&letter).max(6.0) + 6.0;
-        draw.text(&waypoint.name, [name_x, row[1] + 3.0], 0xffffffff, false);
+        draw.text(&waypoint.name, [name_x, row[1] + 3.0], 0xffffffff, true);
         let biome = waypoint.biome.as_deref();
         let biome_x = name_x + draw.text_width(&waypoint.name) + 7.0;
         let right = row[0] + row[2] - 30.0;
@@ -2486,8 +2552,8 @@ fn draw_waypoints_screen(
                 waypoint.z
             ),
             [row[0] + 26.0, row[1] + 25.0],
-            0xffaaaaaa,
-            false,
+            0xffa0a0a0,
+            true,
         );
         let toggle = waypoint_3d_rect(row);
         let on = waypoint.show_3d;
@@ -2555,7 +2621,7 @@ fn draw_waypoints_screen(
         "Selecciona un marcador para ver su color, nombre, bioma y coordenadas",
         "Wegpunkt auswählen, um Farbe, Namen, Biom und Koordinaten anzuzeigen",
     );
-    draw.text(hint, [12.0, bottom + 24.0], 0xff888f98, true);
+    draw.text(hint, [12.0, bottom + 24.0], 0xffa0a0a0, true);
     draw_notice_sdk(draw, controller, state);
     if let Some(label) = biome_tooltip {
         draw_tooltip_sdk(draw, &label, mouse);
@@ -2601,11 +2667,9 @@ fn name_form_buttons(rect: [f32; 4]) -> ([f32; 4], [f32; 4]) {
 
 fn draw_name_panel(draw: &mut dyn DrawContext, form: &NameForm, mouse: [f32; 2]) {
     let [width, height] = draw.size();
-    draw.fill([0.0, 0.0, width, height], 0x70000000);
+    vanilla_modal_backdrop_sdk(draw);
     let rect = name_form_rect(width, height);
-    draw.fill(rect, 0xf01b2028);
-    draw.fill([rect[0], rect[1], rect[2], 1.0], 0xff3a4553);
-    draw.fill([rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], 0xff3a4553);
+    vanilla_popup_sdk(draw, rect);
     draw.text(
         if form.rename.is_some() {
             tr(
@@ -2629,18 +2693,18 @@ fn draw_name_panel(draw: &mut dyn DrawContext, form: &NameForm, mouse: [f32; 2])
         true,
     );
     let field = [rect[0] + 10.0, rect[1] + 26.0, rect[2] - 20.0, 18.0];
-    draw.fill(field, 0xff0d1117);
+    vanilla_text_field_sdk(draw, field, true);
     draw.text(
         &format!("{}_", form.text),
         [field[0] + 4.0, field[1] + 5.0],
         0xffffffff,
-        false,
+        true,
     );
     draw.text(
         tr("Colour", "Цвет", "Couleur", "Color", "Farbe"),
         [rect[0] + 10.0, rect[1] + 49.0],
-        0xffaaaaaa,
-        false,
+        0xffa0a0a0,
+        true,
     );
     for (index, &color) in runtime::WAYPOINT_COLORS.iter().enumerate() {
         let [x, y, w, h] = color_swatch_at(rect, index);
@@ -2679,8 +2743,8 @@ fn draw_name_panel(draw: &mut dyn DrawContext, form: &NameForm, mouse: [f32; 2])
             "Eingabe — speichern, Esc — abbrechen",
         ),
         [rect[0] + 10.0, rect[1] + 86.0],
-        0xff888f98,
-        false,
+        0xffa0a0a0,
+        true,
     );
 }
 
@@ -2697,7 +2761,7 @@ fn draw_tooltip_sdk(draw: &mut dyn DrawContext, text: &str, at: [f32; 2]) {
     let text_width = draw.text_width(text);
     let x = (at[0] + 10.0).min(width - text_width - 10.0).max(4.0);
     let y = (at[1] - 18.0).max(4.0);
-    draw.fill([x - 4.0, y - 3.0, text_width + 8.0, 13.0], 0xf01b2028);
+    vanilla_tooltip_box_sdk(draw, [x, y, text_width, 9.0]);
     draw.text(text, [x, y], 0xffffd24a, true);
 }
 
@@ -2958,7 +3022,10 @@ fn draw_border_hint(
         .min(rect[0] + rect[2] - width - 6.0)
         .max(rect[0] + 4.0);
     let y = (mouse[1] - 16.0).max(rect[1] + 4.0);
-    game.native_fill(batch, [x - 4.0, y - 3.0, width + 8.0, 13.0], 0xe010151d);
+    {
+        let mut draw = super::host::draw::GameDrawContext::new(game, batch);
+        vanilla_tooltip_box_sdk(&mut draw, [x, y, width, 9.0]);
+    }
     game.map_text(batch, text, [x, y], 0xffff9a9a, true);
 }
 
@@ -4837,8 +4904,8 @@ fn lod_source_label() -> &'static str {
     )
 }
 
-const INFO_TEXT: u32 = 0xffe7edf5;
-const INFO_MUTED: u32 = 0xffa9b9cc;
+const INFO_TEXT: u32 = 0xffffffff;
+const INFO_MUTED: u32 = 0xffa0a0a0;
 const CHUNK_ACCENT: u32 = 0xffffd45c;
 const REGION_ACCENT: u32 = 0xff58c7ff;
 const INFO_ROW: f32 = 14.;
@@ -5348,12 +5415,11 @@ fn draw_information_panel_sdk(
     scroll: &runtime::ListScroll,
 ) {
     let [screen_width, screen_height] = draw.size();
-    draw.fill([0., 0., screen_width, screen_height], 0x82000000);
+    vanilla_modal_backdrop_sdk(draw);
     let rect = information_rect(screen_width, screen_height);
     let [x, y, width, height] = rect;
-    draw.fill(rect, 0xff101722);
-    draw.fill([x, y, width, 2.], 0xff526b87);
-    draw.fill([x, y + INFO_HEADER - 7., width, 1.], 0xff28374a);
+    vanilla_popup_sdk(draw, rect);
+    draw.fill([x + 6., y + INFO_HEADER - 7., width - 12., 1.], 0x50ffffff);
     paint_button_icon_sdk(draw, ButtonIcon::Info, [x + 10., y + 10.], true);
     draw.text(
         &fit_text_with(chunk_information_label(), (width - 38.).max(1.), |s| {
@@ -5386,7 +5452,16 @@ fn draw_information_panel_sdk(
         }
         let top = body_y + (first - start) as f32 * INFO_ROW;
         let card_height = (end - first) as f32 * INFO_ROW;
-        draw.fill([column.left, top, column.width, card_height], 0xff1a2636);
+        draw.fill([column.left, top, column.width, card_height], 0x60000000);
+        draw.fill([column.left, top, column.width, 1.], 0x38ffffff);
+        draw.fill(
+            [column.left, top + card_height - 1., column.width, 1.],
+            0x38ffffff,
+        );
+        draw.fill(
+            [column.left + column.width - 1., top, 1., card_height],
+            0x38ffffff,
+        );
         draw.fill([column.left, top, 2., card_height], column.accent);
         let text_x = column.left + 10.;
         for (index, row) in column.lines[(first - column.top)..(end - column.top)]
@@ -5411,10 +5486,12 @@ fn draw_information_panel_sdk(
         let track = visible as f32 * INFO_ROW;
         let thumb = (track * visible as f32 / rows as f32).max(8.);
         let top = body_y + (track - thumb) * start as f32 / max as f32;
-        draw.fill([x + width - 8., body_y, 3., track], 0xff273649);
-        draw.fill([x + width - 8., top, 3., thumb], 0xff8da5bf);
+        vanilla_scrollbar_sdk(draw, [x + width - 10., body_y, 6., track], top, thumb);
     }
-    draw.fill([x, y + height - INFO_FOOTER, width, 1.], 0xff28374a);
+    draw.fill(
+        [x + 6., y + height - INFO_FOOTER, width - 12., 1.],
+        0x50ffffff,
+    );
     button_sdk(
         draw,
         ButtonIcon::Cancel,
@@ -5618,7 +5695,16 @@ fn draw_map_screen(game: &Game<'_>, batch: &mut HudBatch, state: &State) {
         );
     }
     let footer = map_footer(batch.width, batch.height);
-    game.native_fill(batch, footer, 0xdf10151d);
+    {
+        let mut draw = super::host::draw::GameDrawContext::new(game, batch);
+        draw.draw_menu_background(footer, true);
+        draw.tiled_sprite(
+            "gui/inworld_footer_separator",
+            [footer[0], footer[1], footer[2], 2.0],
+            32.0,
+            u32::MAX,
+        );
+    }
     let coordinates = fit_text(game, &format!("{coordinates}   {nether}"), footer[2] - 12.0);
     game.map_text(
         batch,
@@ -6332,7 +6418,13 @@ fn draw_preview_footer(
     };
     let [x, y, width, h] = rect;
     let text_y = y + (h - 9.) / 2.;
-    draw.fill(rect, 0xdf10151d);
+    draw.draw_menu_background(rect, true);
+    draw.tiled_sprite(
+        "gui/inworld_footer_separator",
+        [x, y, width, 2.0],
+        32.0,
+        u32::MAX,
+    );
     let status = preview.error.as_deref().or_else(|| {
         preview.dimensions.is_empty().then(|| {
             tr(
@@ -6490,9 +6582,9 @@ fn coordinate_buttons(rect: [f32; 4]) -> ([f32; 4], [f32; 4]) {
 
 fn draw_coordinate_panel(draw: &mut dyn DrawContext, text: &str, invalid: bool, mouse: [f32; 2]) {
     let [width, height] = draw.size();
-    draw.fill([0., 0., width, height], 0x70000000);
+    vanilla_modal_backdrop_sdk(draw);
     let rect = name_form_rect(width, height);
-    draw.fill(rect, 0xf01b2028);
+    vanilla_popup_sdk(draw, rect);
     draw.text(
         move_view_label(),
         [rect[0] + 10., rect[1] + 8.],
@@ -6500,12 +6592,12 @@ fn draw_coordinate_panel(draw: &mut dyn DrawContext, text: &str, invalid: bool, 
         true,
     );
     let field = [rect[0] + 10., rect[1] + 30., rect[2] - 20., 18.];
-    draw.fill(field, 0xff0d1117);
+    vanilla_text_field_sdk(draw, field, true);
     draw.text(
         &format!("{text}_"),
         [field[0] + 4., field[1] + 4.],
         0xffffffff,
-        false,
+        true,
     );
     let hint = if invalid {
         tr(
@@ -6527,8 +6619,8 @@ fn draw_coordinate_panel(draw: &mut dyn DrawContext, text: &str, invalid: bool, 
     draw.text(
         &fit_text_with(hint, rect[2] - 20., |s| draw.text_width(s)),
         [rect[0] + 10., rect[1] + 54.],
-        if invalid { 0xffff8888 } else { 0xffbac4d0 },
-        false,
+        if invalid { 0xffff5555 } else { 0xffa0a0a0 },
+        true,
     );
     let (apply, cancel) = coordinate_buttons(rect);
     button_sdk(
@@ -7002,23 +7094,29 @@ fn draw_cache_background(game: &Game<'_>, batch: &mut HudBatch, state: &mut Stat
         .clone()
         .unwrap_or_else(|| controller.caches.snapshot());
     let [width, height] = [batch.width, batch.height];
-    game.native_fill(batch, [0., 0., width, height], 0xf0181b20);
+    let in_world = game.native_player().is_some();
+    horizon_client::ui::menu_background(batch, &game.gui.atlas, 0.0, 0.0, width, height, in_world);
+    let list_top = 36.0;
+    let list_bottom = (height - 78.0).max(list_top + 48.0);
+    horizon_client::ui::list_background(batch, &game.gui.atlas, list_top, list_bottom, in_world);
+    horizon_client::ui::separators(batch, &game.gui.atlas, list_top, list_bottom, in_world);
     let rows = cache_rows(height);
     let start = state
         .caches
         .scroll
         .offset(snapshot.entries.len().saturating_sub(rows));
+    let mouse = game.cursor();
     for (i, entry) in snapshot.entries.iter().skip(start).take(rows).enumerate() {
         let row = cache_row(batch.width, i);
-        game.native_fill(
-            batch,
-            row,
-            if state.caches.selected.as_ref() == Some(&entry.file) {
-                0xff334658
-            } else {
-                0xff232c35
-            },
-        );
+        {
+            let mut draw = super::host::draw::GameDrawContext::new(game, batch);
+            vanilla_list_row_sdk(
+                &mut draw,
+                row,
+                state.caches.selected.as_ref() == Some(&entry.file),
+                inside(mouse, row),
+            );
+        }
         if let Some(icon) = state.caches.icons.get(&entry.file) {
             let x = f64::from(row[0] + 6.);
             let y = f64::from(row[1] + 6.);
@@ -7098,17 +7196,7 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, state: &State, mouse: [f32; 2]
         snapshot.entries.len(),
         start,
     );
-    draw.fill(track, 0xff232c35);
-    draw.fill(
-        [track[0], bar.thumb_top, track[2], bar.thumb_height],
-        if bar.max_row == 0 {
-            0xff46515c
-        } else if state.caches.scrollbar_grab.is_some() || inside(mouse, track) {
-            0xffc0d6eb
-        } else {
-            0xff8b9bab
-        },
-    );
+    vanilla_scrollbar_sdk(draw, track, bar.thumb_top, bar.thumb_height);
     for (i, entry) in snapshot
         .entries
         .iter()
@@ -7118,7 +7206,28 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, state: &State, mouse: [f32; 2]
     {
         let row = cache_row(width, i);
         if !state.caches.icons.contains_key(&entry.file) {
-            draw.fill([row[0] + 6., row[1] + 6., 32., 32.], 0xff506846);
+            let icon_rect = [row[0] + 6., row[1] + 6., 32., 32.];
+            draw.fill(icon_rect, 0xff506846);
+            draw.fill([icon_rect[0], icon_rect[1], icon_rect[2], 1.0], 0xff808080);
+            draw.fill(
+                [
+                    icon_rect[0],
+                    icon_rect[1] + icon_rect[3] - 1.0,
+                    icon_rect[2],
+                    1.0,
+                ],
+                0xff808080,
+            );
+            draw.fill([icon_rect[0], icon_rect[1], 1.0, icon_rect[3]], 0xff808080);
+            draw.fill(
+                [
+                    icon_rect[0] + icon_rect[2] - 1.0,
+                    icon_rect[1],
+                    1.0,
+                    icon_rect[3],
+                ],
+                0xff808080,
+            );
             draw.text(
                 if entry
                     .world
@@ -7135,7 +7244,7 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, state: &State, mouse: [f32; 2]
             );
         }
         let title = cache_text(draw, &entry.name, row[2] - 52.);
-        draw.text(&title, [row[0] + 44., row[1] + 4.], 0xffffffff, false);
+        draw.text(&title, [row[0] + 44., row[1] + 4.], 0xffffffff, true);
         let detail = cache_text(
             draw,
             &localized_format!(
@@ -7150,13 +7259,13 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, state: &State, mouse: [f32; 2]
             ),
             row[2] - 52.,
         );
-        draw.text(&detail, [row[0] + 44., row[1] + 17.], 0xffbac4d0, false);
+        draw.text(&detail, [row[0] + 44., row[1] + 17.], 0xffa0a0a0, false);
         let label = cache_text(draw, cache_status(&entry.compatibility), row[2] - 52.);
         draw.text(
             &label,
             [row[0] + 44., row[1] + 30.],
             if entry.compatibility == runtime::container::Compatibility::Current {
-                0xff9fc792
+                0xff55ff55
             } else {
                 0xffffd24a
             },
@@ -7173,8 +7282,8 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, state: &State, mouse: [f32; 2]
                 "Keine Karten-Caches",
             ),
             [12., 46.],
-            0xffbac4d0,
-            false,
+            0xffa0a0a0,
+            true,
         );
     }
     let busy = snapshot.loading || state.caches.operation.is_some();
@@ -7196,7 +7305,7 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, state: &State, mouse: [f32; 2]
             ),
             width - 24.,
         );
-        draw.text(&identity, [12., height - 73.], 0xffbac4d0, false);
+        draw.text(&identity, [12., height - 73.], 0xffa0a0a0, true);
     }
     let can_rebuild = selected.is_some_and(|e| {
         e.world.is_some()
@@ -7312,7 +7421,7 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, state: &State, mouse: [f32; 2]
             )
         });
     let message = cache_text(draw, message, width - 24.);
-    draw.text(&message, [12., height - 29.], 0xffffd24a, false);
+    draw.text(&message, [12., height - 29.], 0xffffd24a, true);
     let count = localized_format!(
         "Caches: {}–{} / {}{}",
         "Кеши: {}–{} / {}{}",
@@ -7328,7 +7437,7 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, state: &State, mouse: [f32; 2]
         snapshot.entries.len(),
         if snapshot.truncated { "+" } else { "" }
     );
-    draw.text(&count, [12., height - 15.], 0xffbac4d0, false);
+    draw.text(&count, [12., height - 15.], 0xffa0a0a0, true);
 }
 fn cache_press(
     controller: &runtime::Controller,
@@ -7772,10 +7881,9 @@ fn close_share(state: &mut State) {
 }
 
 fn draw_share(draw: &mut dyn DrawContext, dialog: &ShareDialog, mouse: [f32; 2]) {
-    let size = draw.size();
-    draw.fill([0., 0., size[0], size[1]], 0x82000000);
-    let panel = ShareDialog::panel(size);
-    draw.fill(panel, 0xff1b2430);
+    vanilla_modal_backdrop_sdk(draw);
+    let panel = ShareDialog::panel(draw.size());
+    vanilla_popup_sdk(draw, panel);
     let title = tr(
         "Send to…",
         "Кому отправить…",
@@ -7828,9 +7936,13 @@ fn draw_share(draw: &mut dyn DrawContext, dialog: &ShareDialog, mouse: [f32; 2])
             dialog.players.len(),
             dialog.scroll.offset(max),
         );
-        let x = panel[0] + panel[2] - 6.;
-        draw.fill([x, panel[1] + 64., 2., track_height], 0xff232c35);
-        draw.fill([x, track.thumb_top, 2., track.thumb_height], 0xff8b9bab);
+        let x = panel[0] + panel[2] - 8.;
+        vanilla_scrollbar_sdk(
+            draw,
+            [x, panel[1] + 64., 6., track_height],
+            track.thumb_top,
+            track.thumb_height,
+        );
     }
     button_sdk(
         draw,

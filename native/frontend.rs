@@ -1,0 +1,3397 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Pure-SDK UI and map frontend (no engine internals, no mixins, no `HudBatch`).
+//!
+//! Draws the minimap HUD, full-screen world map, chunk/region inspector, context
+//! menu, waypoint manager, waypoint name/edit form, share dialog, and cache
+//! manager (with vanilla Minecraft resource-pack-aware sprites and offline
+//! preview while in-world) strictly through `ClientHost` and `DrawContext`.
+use crate::{
+    appearance::{self, MarkerShade},
+    runtime::{
+        self, Dimension, ListScroll, ListScrollbar, ScreenRequest, Waypoint, WaypointIcon,
+        container::{self, Compatibility},
+        maps::{
+            self, Camera, Layer, LodKey, Portal, Preview, PreviewDimension, View, chunk_region,
+            edge_indicator, map_coordinates,
+        },
+        minimap::{Corner, DirectionStyle, Settings},
+        tr,
+        waypoint_chat::SharedWaypoint,
+    },
+    sampler::Sampler,
+    sharing, textures, world_markers,
+};
+use mod_api::{ClientHost, DrawContext, ScreenView};
+use std::{
+    sync::{Arc, Mutex, OnceLock, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const INFO_TEXT: u32 = 0xffffffff;
+const INFO_MUTED: u32 = 0xffa0a0a0;
+const CHUNK_ACCENT: u32 = 0xffffd45c;
+const MENU_HEADER: f32 = 16.0;
+const MENU_SUBLINE: f32 = 11.0;
+const MENU_ROW: f32 = 16.0;
+const NAME_FORM_HEIGHT: f32 = 126.0;
+const INFO_ROW: f32 = 14.0;
+const INFO_HEADER: f32 = 44.0;
+const INFO_FOOTER: f32 = 36.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Map,
+    Waypoints,
+    Name,
+    Caches,
+}
+
+#[derive(Clone, Copy)]
+enum ButtonIcon {
+    Add,
+    Back,
+    Edit,
+    Delete,
+    View,
+    Save,
+    Cancel,
+    Cache,
+    Refresh,
+    Previous,
+    Next,
+    Move,
+    Copy,
+    Teleport,
+    Toggle,
+    Info,
+}
+
+#[derive(Clone, Copy)]
+enum MenuAction {
+    Information,
+    Copy,
+    Share,
+    Waypoint,
+    Edit,
+    Delete,
+    Toggle3d,
+    Teleport,
+    MoveView,
+}
+
+#[derive(Clone, Copy)]
+struct Menu {
+    at: [f32; 2],
+    block: [i32; 2],
+    dimension: Dimension,
+    height: Option<i32>,
+    height_approximate: bool,
+    waypoint: Option<[i32; 2]>,
+    waypoint_dimension: Option<Dimension>,
+}
+
+struct NameForm {
+    text: String,
+    color: u32,
+    background: Mode,
+    dimension: Dimension,
+    x: i32,
+    y: i32,
+    z: i32,
+    biome: Option<String>,
+    rename: Option<(Dimension, i32, i32)>,
+}
+
+enum PreviewForm {
+    Waypoint(NameForm),
+    Coordinates { text: String, invalid: bool },
+}
+
+enum PreviewUpdate {
+    Ready(Vec<PreviewDimension>, Option<maps::LastPosition>),
+    Error(String),
+}
+
+struct CachePreview {
+    file: String,
+    world: String,
+    name: String,
+    response: mpsc::Receiver<PreviewUpdate>,
+    dimensions: Vec<PreviewDimension>,
+    dimension: Dimension,
+    layer_index: usize,
+    position: Option<maps::LastPosition>,
+    camera: Camera,
+    last_frame: Instant,
+    waypoints: Vec<Waypoint>,
+    labels: Vec<String>,
+    menu: Option<Menu>,
+    info: Option<Menu>,
+    info_scroll: ListScroll,
+    form: Option<PreviewForm>,
+    error: Option<String>,
+    atlas: Option<Arc<maps::TerrainAtlas>>,
+    preview_worker: Option<Arc<Mutex<Preview>>>,
+    last_prepare: Instant,
+}
+
+impl CachePreview {
+    fn layer(&self) -> Layer {
+        self.dimensions
+            .iter()
+            .find(|d| d.dimension == self.dimension)
+            .and_then(|d| d.layers.get(self.layer_index))
+            .map_or(Layer::Surface, |(layer, _)| *layer)
+    }
+}
+
+#[derive(Default)]
+struct CacheState {
+    title_open: bool,
+    selected: Option<String>,
+    scroll: ListScroll,
+    displayed: Option<Arc<runtime::cache_manager::Snapshot>>,
+    operation: Option<mpsc::Receiver<Result<(), String>>>,
+    deleting: bool,
+    confirm: Option<String>,
+    confirm_delete: Option<String>,
+    message: Option<String>,
+    scrollbar_grab: Option<f32>,
+    catalog_revision: u64,
+    attention: bool,
+    preview: Option<CachePreview>,
+}
+
+struct ShareDialog {
+    message: String,
+    players: Vec<String>,
+    scroll: ListScroll,
+}
+
+impl ShareDialog {
+    fn panel([w, h]: [f32; 2]) -> [f32; 4] {
+        let pw = 240.0_f32.min(w - 24.0).max(160.0);
+        let ph = 180.0_f32.min(h - 24.0).max(120.0);
+        [(w - pw) / 2.0, (h - ph) / 2.0, pw, ph]
+    }
+    fn all(panel: [f32; 4]) -> [f32; 4] {
+        [panel[0] + 10.0, panel[1] + 40.0, panel[2] - 20.0, 18.0]
+    }
+    fn visible_rows(panel: [f32; 4]) -> usize {
+        ((panel[3] - 94.0).max(0.0) / 20.0) as usize
+    }
+    fn player(panel: [f32; 4], row: usize) -> [f32; 4] {
+        [
+            panel[0] + 10.0,
+            panel[1] + 64.0 + row as f32 * 20.0,
+            panel[2] - 26.0,
+            18.0,
+        ]
+    }
+    fn cancel(panel: [f32; 4]) -> [f32; 4] {
+        [
+            panel[0] + panel[2] - 90.0,
+            panel[1] + panel[3] - 26.0,
+            80.0,
+            18.0,
+        ]
+    }
+}
+
+struct State {
+    mode: Mode,
+    session: u64,
+    world: String,
+    player_pos: [f64; 3],
+    player_yaw: f32,
+    actual_dimension: Dimension,
+    camera: Camera,
+    last_frame: Instant,
+    waypoints: Vec<Waypoint>,
+    waypoint_labels: Vec<String>,
+    waypoint_selected: Option<usize>,
+    waypoint_scroll: ListScroll,
+    name_form: Option<NameForm>,
+    menu: Option<Menu>,
+    info: Option<Menu>,
+    info_scroll: ListScroll,
+    notice: Option<(String, Instant)>,
+    dragging: bool,
+    caches: CacheState,
+    share: Option<ShareDialog>,
+    sampler: Sampler,
+    last_minimap_render: Instant,
+    last_minimap_key: (u32, i32, i32, i32, bool, bool),
+    last_atlas_ptr: usize,
+    last_cursor: [f32; 2],
+    last_gui_size: [f32; 2],
+    minimap_rect: [f32; 4],
+    world_map_open: bool,
+    pending_teleport: Option<String>,
+    pending_clipboard: Option<String>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Map,
+            session: 1,
+            world: String::new(),
+            player_pos: [0.0; 3],
+            player_yaw: 0.0,
+            actual_dimension: Dimension::Overworld,
+            camera: Camera::new([0.0, 0.0], 1.0),
+            last_frame: Instant::now(),
+            waypoints: Vec::new(),
+            waypoint_labels: Vec::new(),
+            waypoint_selected: None,
+            waypoint_scroll: ListScroll::default(),
+            name_form: None,
+            menu: None,
+            info: None,
+            info_scroll: ListScroll::default(),
+            notice: None,
+            dragging: false,
+            caches: CacheState::default(),
+            share: None,
+            sampler: Sampler::new(),
+            last_minimap_render: Instant::now() - Duration::from_secs(1),
+            last_minimap_key: (0, 0, 0, 0, false, false),
+            last_atlas_ptr: 0,
+            last_cursor: [0.0; 2],
+            last_gui_size: [854.0, 480.0],
+            minimap_rect: [0.0; 4],
+            world_map_open: false,
+            pending_teleport: None,
+            pending_clipboard: None,
+        }
+    }
+}
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    STATE
+        .get_or_init(|| Mutex::new(State::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+// ---------------------------------------------------------------------------
+// Public lifecycle hooks called from native/lib.rs
+// ---------------------------------------------------------------------------
+
+pub fn is_gui_only(host: &dyn ClientHost) -> bool {
+    if host.mod_screen() != Some(runtime::MOD_ID) {
+        return false;
+    }
+    let st = state();
+    st.mode == Mode::Map || st.caches.preview.is_some()
+}
+
+pub fn note_chunk_load(chunk: [i32; 2]) {
+    state().sampler.mark_chunk_dirty(chunk);
+}
+
+pub fn on_disconnect() {
+    let mut st = state();
+    st.world.clear();
+    st.session = st.session.wrapping_add(1).max(1);
+    st.sampler.reset();
+    st.waypoints.clear();
+    st.waypoint_labels.clear();
+    st.caches.preview = None;
+    st.caches.title_open = false;
+    st.menu = None;
+    st.info = None;
+    st.share = None;
+    st.name_form = None;
+    st.dragging = false;
+    runtime::set_text_input(false);
+    runtime::set_waypoint_background_transparent(false);
+    world_markers::clear();
+    textures::queue_clear();
+}
+
+pub fn on_resources_reloaded() {
+    state().sampler.clear_palette();
+}
+
+pub fn open_cache_manager_from_settings(
+    host: &mut dyn ClientHost,
+    controller: &runtime::Controller,
+) {
+    if host.playing() {
+        if host.mod_screen_open(runtime::MOD_ID) {
+            let mut st = state();
+            show_cache_manager(controller, &mut st, false);
+        }
+    } else {
+        let mut st = state();
+        show_cache_manager(controller, &mut st, true);
+    }
+}
+
+pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
+    let pending_events = runtime::CLIENT_EVENTS.take();
+    if pending_events.disconnected {
+        on_disconnect();
+        controller.maps.reset(state().session);
+    }
+    if pending_events.resources_reloaded {
+        on_resources_reloaded();
+    }
+
+    // Apply any pending chat/clipboard commands queued from read-only screen hooks.
+    let (teleport, clipboard) = {
+        let mut st = state();
+        (st.pending_teleport.take(), st.pending_clipboard.take())
+    };
+    if let Some(cmd) = teleport {
+        let _ = host.send_chat(&cmd);
+    }
+    if let Some(text) = clipboard {
+        let _ = host.set_clipboard_text(&text);
+    }
+
+    // Consume screen open requests from key bindings.
+    if let Some(req) = runtime::take_screen_request() {
+        let mut st = state();
+        st.caches.title_open = false;
+        st.caches.preview = None;
+        st.menu = None;
+        st.info = None;
+        st.share = None;
+        st.name_form = None;
+        match req {
+            ScreenRequest::Map => {
+                st.mode = Mode::Map;
+                let center = [st.player_pos[0], st.player_pos[2]];
+                st.camera.snap(center);
+                runtime::set_waypoint_background_transparent(false);
+            }
+            ScreenRequest::Waypoints => {
+                st.mode = Mode::Waypoints;
+                reload_waypoints(controller, &mut st);
+                runtime::set_waypoint_background_transparent(true);
+            }
+        }
+        runtime::set_text_input(false);
+    }
+
+    let playing = host.playing();
+    let settings = controller.settings();
+    let mut st = state();
+    st.world_map_open = playing && host.mod_screen() == Some(runtime::MOD_ID);
+
+    if playing {
+        // Track world identity via public ClientSession API.
+        if let Some(world) = crate::world_identity(host)
+            && world != st.world
+        {
+            st.world = world.clone();
+            st.session = st.session.wrapping_add(1).max(1);
+            st.sampler.reset();
+            sharing::update_world(&world);
+            reload_waypoints(controller, &mut st);
+        }
+
+        // Update player state via public EntityRef API.
+        if let Some(player) = host.local_player() {
+            let entity = player.entity();
+            if let Some(pos) = entity.position(host) {
+                st.player_pos = pos;
+            }
+            if let Some(rot) = entity.rotation(host) {
+                st.player_yaw = rot[0];
+            }
+        }
+        let dim = Dimension::from_id(host.dimension());
+        if dim != Dimension::Player {
+            st.actual_dimension = dim;
+        }
+
+        if !st.world.is_empty() {
+            controller.maps.configure(
+                st.session,
+                &st.world,
+                st.actual_dimension,
+                settings.cache_ram_mib,
+            );
+            // Auto-remove reached death waypoints.
+            if settings.death_waypoint_auto_remove {
+                let pos = st.player_pos;
+                let world = st.world.clone();
+                let cur_dim = st.actual_dimension;
+                let reached: Vec<_> = st
+                    .waypoints
+                    .iter()
+                    .filter(|wp| {
+                        wp.dimension == cur_dim && runtime::death_waypoint_reached(pos, wp)
+                    })
+                    .map(|wp| (wp.dimension, wp.x, wp.z))
+                    .collect();
+                if !reached.is_empty() {
+                    for (d, x, z) in reached {
+                        controller.remove_waypoint(&world, d, x, z);
+                    }
+                    reload_waypoints(controller, &mut st);
+                }
+            }
+        }
+
+        // Advance camera and request terrain view from worker.
+        let now = Instant::now();
+        let dt = (now - st.last_frame).as_secs_f64().clamp(0.0, 0.25);
+        st.last_frame = now;
+        st.camera.advance(dt);
+
+        let view_dim = effective_dimension(settings.world_dimension, st.actual_dimension);
+        let layer = active_layer(view_dim, st.player_pos[1]);
+        let current_view = if st.world_map_open && st.mode == Mode::Map {
+            let rect = map_rect(st.last_gui_size[0], st.last_gui_size[1]);
+            Some(large_view(st.session, view_dim, layer, &st.camera, rect))
+        } else {
+            None
+        };
+        if let Some(ref view) = current_view {
+            controller.maps.request(view.clone());
+        } else if settings.enabled {
+            let mini_dim = effective_dimension(settings.mini_dimension, st.actual_dimension);
+            let mini_layer = active_layer(mini_dim, st.player_pos[1]);
+            let mini_bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
+            let mini_size = f64::from(settings.size_px.clamp(64, 256));
+            let mini_view = View {
+                session: st.session,
+                dimension: mini_dim,
+                layer: mini_layer,
+                center: [st.player_pos[0], st.player_pos[2]],
+                span: [mini_size * mini_bpp, mini_size * mini_bpp],
+                width: mini_size as usize,
+                height: mini_size as usize,
+                angle: 0.0,
+                round: settings.round,
+                large: false,
+            };
+            controller.maps.request(mini_view);
+        }
+
+        // Tick the public-SDK terrain & LOD sampler.
+        if !st.world.is_empty() && st.actual_dimension != Dimension::Player {
+            let session = st.session;
+            let actual_dim = st.actual_dimension;
+            let sample_layer = active_layer(actual_dim, st.player_pos[1]);
+            let pos = st.player_pos;
+            let mut sampler = std::mem::take(&mut st.sampler);
+            sampler.tick(
+                host,
+                &controller.maps,
+                session,
+                actual_dim,
+                sample_layer,
+                pos,
+                current_view.as_ref(),
+            );
+            st.sampler = sampler;
+        }
+
+        // Sync latest terrain atlas pages & compose minimap texture.
+        if let Some(frame) = controller.maps.frame()
+            && let Some(atlas) = &frame.atlas
+        {
+            let ptr = Arc::as_ptr(atlas) as usize;
+            if ptr != st.last_atlas_ptr {
+                st.last_atlas_ptr = ptr;
+                textures::queue_atlas(atlas.clone());
+            }
+            if settings.enabled && !st.world_map_open {
+                let px_size = settings.size_px.clamp(64, 256) as u32;
+                let key = (
+                    px_size,
+                    (st.player_pos[0] * 2.0) as i32,
+                    (st.player_pos[2] * 2.0) as i32,
+                    (st.player_yaw / 2.0) as i32,
+                    settings.rotate_with_player,
+                    settings.round,
+                );
+                if key != st.last_minimap_key
+                    || st.last_minimap_render.elapsed() >= Duration::from_millis(250)
+                {
+                    st.last_minimap_key = key;
+                    st.last_minimap_render = Instant::now();
+                    let rgba = textures::compose_minimap(
+                        atlas,
+                        [st.player_pos[0], st.player_pos[2]],
+                        f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0),
+                        st.player_yaw,
+                        settings.rotate_with_player,
+                        settings.round,
+                        px_size as usize,
+                    );
+                    textures::queue_minimap(px_size, px_size, rgba);
+                }
+            }
+        }
+
+        // Publish 3D waypoint markers for world_markers::draw.
+        world_markers::publish(&st.waypoints, &st.waypoint_labels, false);
+    }
+
+    // Update cache catalog worker & queue thumbnails when in-world.
+    update_cache_state(controller, &mut st, playing);
+
+    // Take sharing status notice if available.
+    if let Some(msg) = sharing::take_result() {
+        st.notice = Some((msg, Instant::now()));
+    }
+    drop(st);
+
+    // Upload queued dynamic textures through the mutable ClientHost.
+    textures::flush(host);
+}
+
+fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing: bool) {
+    let snapshot = controller.caches.snapshot();
+    if st.caches.catalog_revision != snapshot.revision {
+        st.caches.catalog_revision = snapshot.revision;
+        st.caches.displayed = Some(snapshot.clone());
+        let file = runtime::container::world_path(std::path::Path::new(""), &st.world);
+        st.caches.attention = snapshot.entries.iter().any(|e| {
+            (e.world.as_ref() == Some(&st.world)
+                || file.file_name().is_some_and(|f| f == e.file.as_str()))
+                && e.compatibility != Compatibility::Current
+        });
+        if playing {
+            for entry in &snapshot.entries {
+                if let Some(icon) = &entry.icon
+                    && !textures::has_thumbnail(&entry.file)
+                {
+                    textures::queue_thumbnail(entry.file.clone(), (**icon).clone());
+                }
+            }
+        }
+    }
+    if let Some(rx) = &st.caches.operation {
+        match rx.try_recv() {
+            Ok(result) => {
+                st.caches.operation = None;
+                st.caches.message = Some(match result {
+                    Ok(()) if st.caches.deleting => tr(
+                        "Cache deleted",
+                        "Кеш удалён",
+                        "Cache supprimé",
+                        "Caché eliminada",
+                        "Cache gelöscht",
+                    )
+                    .into(),
+                    Ok(()) => tr(
+                        "Rebuild scheduled; images update when this cache is viewed",
+                        "Перестроение назначено; изображения обновятся при просмотре кеша",
+                        "Reconstruction planifiée à la prochaine consultation",
+                        "Reconstrucción programada al consultar la caché",
+                        "Neuaufbau beim Anzeigen geplant",
+                    )
+                    .into(),
+                    Err(error) => runtime::localize_message(&error),
+                });
+                st.caches.deleting = false;
+                controller.caches.refresh(|_| Ok(()));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                st.caches.operation = None;
+                st.caches.message = Some(
+                    tr(
+                        "Cache worker stopped",
+                        "Поток кеша остановлен",
+                        "Gestion du cache arrêtée",
+                        "Gestor detenido",
+                        "Cache-Verarbeitung beendet",
+                    )
+                    .into(),
+                );
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    if let Some(preview) = &mut st.caches.preview {
+        match preview.response.try_recv() {
+            Ok(PreviewUpdate::Ready(dims, pos)) => {
+                if let Some(first) = dims.first() {
+                    preview.dimension = first.dimension;
+                    if let Some(&(_, center)) = first.layers.first() {
+                        preview.camera.snap(center);
+                    }
+                }
+                preview.position = pos;
+                preview.dimensions = dims;
+                if preview.dimensions.is_empty() {
+                    preview.error = Some(
+                        tr(
+                            "No saved terrain",
+                            "Нет сохранённого рельефа",
+                            "Aucun terrain enregistré",
+                            "No hay terreno guardado",
+                            "Kein Gelände gespeichert",
+                        )
+                        .into(),
+                    );
+                }
+            }
+            Ok(PreviewUpdate::Error(err)) => {
+                preview.error = Some(runtime::localize_message(&err));
+            }
+            _ => {}
+        }
+        let now = Instant::now();
+        preview
+            .camera
+            .advance((now - preview.last_frame).as_secs_f64().clamp(0.0, 0.25));
+        preview.last_frame = now;
+        if let Some(worker) = preview.preview_worker.clone()
+            && preview.last_prepare.elapsed() >= Duration::from_millis(80)
+        {
+            preview.last_prepare = now;
+            let rect = map_rect(st.last_gui_size[0], st.last_gui_size[1]);
+            let view = large_view(0, preview.dimension, preview.layer(), &preview.camera, rect);
+            if let Ok(mut w) = worker.lock()
+                && let Ok(atlas) = w.prepare(&view, &view)
+            {
+                textures::queue_atlas(atlas.clone());
+                preview.atlas = Some(atlas);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimap HUD (called from render_gui_post)
+// ---------------------------------------------------------------------------
+
+pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings: Settings) {
+    if !settings.enabled || !host.playing() || host.mod_screen() == Some(runtime::MOD_ID) {
+        return;
+    }
+    let [sw, sh] = draw.size();
+    let max_size = (sw.min(sh) - 16.0).max(64.0);
+    let size = f32::from(settings.size_px.clamp(64, 256)).min(max_size);
+    let margin = 6.0;
+    let effects_bottom = if settings.corner == Corner::TopRight {
+        host.hud_layer_bounds("minecraft:effects")
+            .map_or(0.0, |b| b[1] + b[3] + 4.0)
+    } else {
+        0.0
+    };
+    let (x, y) = match settings.corner {
+        Corner::TopLeft => (margin, margin),
+        Corner::TopRight => (sw - size - margin, margin.max(effects_bottom)),
+        Corner::BottomLeft => (margin, sh - size - margin),
+        Corner::BottomRight => (sw - size - margin, sh - size - margin),
+    };
+    let rect = [x, y, size, size];
+    {
+        let mut st = state();
+        st.minimap_rect = rect;
+        st.last_gui_size = [sw, sh];
+    }
+    appearance::minimap_frame(draw, rect, settings.round);
+    let inner = [x + 2.0, y + 2.0, size - 4.0, size - 4.0];
+    if let Some(handle) = textures::minimap_handle() {
+        handle.draw(
+            draw,
+            [0.0, 0.0, handle.width as f32, handle.height as f32],
+            inner,
+        );
+    }
+
+    let st = state();
+    let center = [x + size * 0.5, y + size * 0.5];
+    let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
+    let angle = if settings.rotate_with_player {
+        -(st.player_yaw as f64 + 180.0).to_radians()
+    } else {
+        0.0
+    };
+    let (sin, cos) = angle.sin_cos();
+    let mini_dim = effective_dimension(settings.mini_dimension, st.actual_dimension);
+    let radius = size * 0.5 - 6.0;
+
+    // Draw waypoints inside the minimap.
+    for (wp, label) in st.waypoints.iter().zip(&st.waypoint_labels) {
+        if wp.dimension != mini_dim {
+            continue;
+        }
+        let dx = (f64::from(wp.x) + 0.5 - st.player_pos[0]) / bpp;
+        let dz = (f64::from(wp.z) + 0.5 - st.player_pos[2]) / bpp;
+        let sx = dx * cos + dz * sin;
+        let sy = -dx * sin + dz * cos;
+        if settings.round {
+            if sx * sx + sy * sy > f64::from(radius * radius) {
+                continue;
+            }
+        } else if sx.abs() > f64::from(radius) || sy.abs() > f64::from(radius) {
+            continue;
+        }
+        let px = center[0] + sx as f32;
+        let py = center[1] + sy as f32;
+        draw.fill([px - 4.0, py - 4.0, 8.0, 8.0], 0xff101010);
+        draw.fill(
+            [px - 3.0, py - 3.0, 6.0, 6.0],
+            0xff00_0000 | (wp.color & 0x00ff_ffff),
+        );
+        if wp.icon == WaypointIcon::Skull {
+            runtime::draw_waypoint_skull([px, py], 6.0, |r, c| draw.fill(r, c));
+        } else {
+            let tw = draw.text_width(label);
+            draw.text(label, [px - tw * 0.5, py - 3.5], 0xff201800, false);
+        }
+    }
+
+    // Draw compass/axis directions.
+    if settings.directions {
+        let labels = if settings.direction_style == DirectionStyle::Axes {
+            ["Z-", "X+Z-", "X+", "X+Z+", "Z+", "X-Z+", "X-", "X-Z-"]
+        } else {
+            [
+                tr("N", "С", "N", "N", "N"),
+                tr("NE", "СВ", "NE", "NE", "NO"),
+                tr("E", "В", "E", "E", "O"),
+                tr("SE", "ЮВ", "SE", "SE", "SO"),
+                tr("S", "Ю", "S", "S", "S"),
+                tr("SW", "ЮЗ", "SO", "SO", "SW"),
+                tr("W", "З", "O", "O", "W"),
+                tr("NW", "СЗ", "NO", "NO", "NW"),
+            ]
+        };
+        for (i, label) in labels.iter().enumerate() {
+            let base = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::FRAC_PI_4;
+            let a = base - angle;
+            let lx = center[0] + a.cos() as f32 * (radius - 2.0);
+            let ly = center[1] + a.sin() as f32 * (radius - 2.0);
+            let tw = draw.text_width(label);
+            draw.text(label, [lx - tw * 0.5, ly - 4.0], 0xffffffff, true);
+        }
+    }
+
+    // Draw player marker at the center.
+    let forward = if settings.rotate_with_player {
+        [0.0, -1.0]
+    } else {
+        let rad = (st.player_yaw as f64 + 180.0).to_radians();
+        [rad.sin() as f32, -rad.cos() as f32]
+    };
+    if !appearance::player_marker(draw, &settings, center, forward, 10.0, MarkerShade::Normal) {
+        draw_classic_arrow(draw, center, forward, 0xffffffff);
+    }
+
+    // Draw Overworld/Nether coordinate lines below the minimap.
+    let lines = runtime::coordinate_lines(settings, st.actual_dimension, st.player_pos);
+    let mut ly = y + size + 3.0;
+    for line in lines {
+        let tw = draw.text_width(&line);
+        let lx = match settings.corner {
+            Corner::TopRight | Corner::BottomRight => (x + size - tw).max(2.0),
+            Corner::TopLeft | Corner::BottomLeft => x,
+        };
+        draw.fill([lx - 2.0, ly - 1.0, tw + 4.0, 10.0], 0x90000000);
+        draw.text(&line, [lx, ly], 0xffffffff, true);
+        ly += 10.0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Screen drawing & input hooks (called from native/lib.rs)
+// ---------------------------------------------------------------------------
+
+pub fn draw_screen(
+    controller: &runtime::Controller,
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    screen: &ScreenView<'_>,
+    title: bool,
+) {
+    let mut st = state();
+    st.last_cursor = screen.mouse;
+    st.last_gui_size = [screen.rect[2], screen.rect[3]];
+    if title && !st.caches.title_open {
+        return;
+    }
+    let settings = controller.settings();
+    match st.mode {
+        Mode::Map => draw_map_screen(host, draw, controller, &st, &settings, screen.mouse),
+        Mode::Waypoints => draw_waypoints_screen(host, draw, controller, &st, screen.mouse),
+        Mode::Name => {
+            if let Some(form) = &st.name_form {
+                if form.background == Mode::Waypoints {
+                    draw_waypoints_screen(host, draw, controller, &st, screen.mouse);
+                } else {
+                    draw_map_screen(host, draw, controller, &st, &settings, screen.mouse);
+                }
+                draw_name_panel(draw, form, screen.mouse);
+            }
+        }
+        Mode::Caches => {
+            if let Some(preview) = &st.caches.preview {
+                draw_preview_screen(host, draw, preview, screen.mouse);
+            } else {
+                draw_cache_catalog(draw, &st, screen.mouse, host.playing());
+            }
+        }
+    }
+    if let Some(dialog) = &st.share {
+        draw_share(draw, dialog, screen.mouse);
+    }
+}
+
+pub fn press(
+    controller: &runtime::Controller,
+    host: &dyn ClientHost,
+    screen: &ScreenView<'_>,
+    title: bool,
+    button: i32,
+) -> bool {
+    let mut st = state();
+    st.last_cursor = screen.mouse;
+    st.last_gui_size = [screen.rect[2], screen.rect[3]];
+    if title && !st.caches.title_open {
+        return false;
+    }
+    let [width, height] = [screen.rect[2], screen.rect[3]];
+    if st.share.is_some() {
+        share_press(&mut st, screen, button);
+        return true;
+    }
+    match st.mode {
+        Mode::Map => {
+            if st.info.is_some() {
+                if button == 0 && inside(screen.mouse, info_close(info_rect(width, height))) {
+                    st.info = None;
+                }
+                return true;
+            }
+            if let Some(menu) = st.menu {
+                if button == 0 {
+                    handle_menu_click(
+                        host,
+                        controller,
+                        &mut st,
+                        menu,
+                        screen.mouse,
+                        [width, height],
+                    );
+                } else if button == 1 {
+                    st.menu = None;
+                }
+                return true;
+            }
+            if button == 0 {
+                // Check cache shortcut button.
+                if inside(screen.mouse, cache_map_button(width)) {
+                    show_cache_manager(controller, &mut st, false);
+                    return true;
+                }
+                // Check dimension tabs.
+                for (i, dim) in Dimension::ALL.into_iter().enumerate() {
+                    if inside(screen.mouse, tab_rect(width, i)) {
+                        controller.choose_dimension(true, dim);
+                        return true;
+                    }
+                }
+                st.dragging = true;
+                return true;
+            }
+            if button == 1 {
+                let settings = controller.settings();
+                let dim = effective_dimension(settings.world_dimension, st.actual_dimension);
+                let rect = map_rect(width, height);
+                let view = large_view(
+                    st.session,
+                    dim,
+                    active_layer(dim, st.player_pos[1]),
+                    &st.camera,
+                    rect,
+                );
+                let block = view.block_at(f64::from(screen.mouse[0]), f64::from(screen.mouse[1]));
+                let wp = waypoint_near(&st.waypoints, dim, block);
+                st.menu = Some(Menu {
+                    at: screen.mouse,
+                    block,
+                    dimension: dim,
+                    height: Some(st.player_pos[1].floor() as i32),
+                    height_approximate: false,
+                    waypoint: wp.map(|w| [w.x, w.z]),
+                    waypoint_dimension: wp.map(|w| w.dimension),
+                });
+                return true;
+            }
+            false
+        }
+        Mode::Waypoints => {
+            waypoints_press(
+                host,
+                controller,
+                &mut st,
+                screen.mouse,
+                [width, height],
+                button,
+            );
+            true
+        }
+        Mode::Name => {
+            name_press(controller, &mut st, screen.mouse, [width, height], button);
+            true
+        }
+        Mode::Caches => {
+            if st.caches.preview.is_some() {
+                preview_press(controller, &mut st, screen.mouse, [width, height], button);
+            } else {
+                cache_press(
+                    controller,
+                    &mut st,
+                    screen.mouse,
+                    [width, height],
+                    button,
+                    title,
+                );
+            }
+            true
+        }
+    }
+}
+
+pub fn drag(screen: &ScreenView<'_>, title: bool, button: i32, delta: [f32; 2]) -> bool {
+    let mut st = state();
+    if title && !st.caches.title_open {
+        return false;
+    }
+    if button != 0 {
+        return false;
+    }
+    match st.mode {
+        Mode::Map if st.menu.is_none() && st.info.is_none() && st.share.is_none() => {
+            st.camera.pan([-f64::from(delta[0]), -f64::from(delta[1])]);
+            true
+        }
+        Mode::Caches => {
+            if let Some(preview) = &mut st.caches.preview {
+                if preview.form.is_none() && preview.menu.is_none() && preview.info.is_none() {
+                    preview
+                        .camera
+                        .pan([-f64::from(delta[0]), -f64::from(delta[1])]);
+                    return true;
+                }
+            } else if st.caches.scrollbar_grab.is_some() {
+                let count = st.caches.displayed.as_ref().map_or(0, |s| s.entries.len());
+                cache_scroll_to(
+                    &mut st,
+                    screen.rect[2],
+                    screen.rect[3],
+                    screen.mouse[1],
+                    count,
+                );
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+pub fn scroll(
+    _controller: &runtime::Controller,
+    _host: &dyn ClientHost,
+    screen: &ScreenView<'_>,
+    title: bool,
+    scroll: [f64; 2],
+) -> bool {
+    let mut st = state();
+    if title && !st.caches.title_open {
+        return false;
+    }
+    let delta = scroll[1];
+    if delta.abs() < f64::EPSILON {
+        return false;
+    }
+    match st.mode {
+        Mode::Map => {
+            if st.info.is_some() {
+                st.info_scroll.scroll(delta, 1000);
+            } else if st.menu.is_none() && st.share.is_none() {
+                let [w, h] = [screen.rect[2], screen.rect[3]];
+                let offset = [
+                    f64::from(screen.mouse[0] - w * 0.5),
+                    f64::from(screen.mouse[1] - h * 0.5),
+                ];
+                st.camera.zoom_at(delta, offset);
+            }
+            true
+        }
+        Mode::Waypoints => {
+            let max = st
+                .waypoints
+                .len()
+                .saturating_sub(waypoint_visible_rows(screen.rect[3]));
+            st.waypoint_scroll.scroll(delta, max);
+            true
+        }
+        Mode::Caches => {
+            if let Some(preview) = &mut st.caches.preview {
+                if preview.info.is_some() {
+                    preview.info_scroll.scroll(delta, 1000);
+                } else if preview.menu.is_none() && preview.form.is_none() {
+                    let [w, h] = [screen.rect[2], screen.rect[3]];
+                    let offset = [
+                        f64::from(screen.mouse[0] - w * 0.5),
+                        f64::from(screen.mouse[1] - h * 0.5),
+                    ];
+                    preview.camera.zoom_at(delta, offset);
+                }
+            } else {
+                let count = st.caches.displayed.as_ref().map_or(0, |s| s.entries.len());
+                let max = count.saturating_sub(cache_rows(screen.rect[3]));
+                st.caches.scroll.scroll(delta, max);
+            }
+            true
+        }
+        Mode::Name => false,
+    }
+}
+
+pub fn key(
+    controller: &runtime::Controller,
+    _host: &dyn ClientHost,
+    _screen: &ScreenView<'_>,
+    title: bool,
+    key: &str,
+) -> bool {
+    let mut st = state();
+    if title && !st.caches.title_open {
+        return false;
+    }
+    if key == "key.keyboard.escape" {
+        if st.share.is_some() {
+            st.share = None;
+            return true;
+        }
+        if st.info.is_some() {
+            st.info = None;
+            return true;
+        }
+        if st.menu.is_some() {
+            st.menu = None;
+            return true;
+        }
+        if st.mode == Mode::Name {
+            if let Some(form) = st.name_form.take() {
+                st.mode = form.background;
+                runtime::set_text_input(false);
+                runtime::set_waypoint_background_transparent(st.mode == Mode::Waypoints);
+            }
+            return true;
+        }
+        if st.mode == Mode::Caches {
+            if let Some(preview) = &mut st.caches.preview {
+                if preview.form.is_some() {
+                    preview.form = None;
+                    runtime::set_text_input(false);
+                    return true;
+                }
+                if preview.info.is_some() {
+                    preview.info = None;
+                    return true;
+                }
+                if preview.menu.is_some() {
+                    preview.menu = None;
+                    return true;
+                }
+                st.caches.preview = None;
+                return true;
+            }
+            if st.caches.title_open {
+                st.caches.title_open = false;
+                return true;
+            }
+            st.mode = Mode::Map;
+            return true;
+        }
+        return false;
+    }
+    if st.mode == Mode::Name {
+        if key == "key.keyboard.backspace" {
+            if let Some(form) = &mut st.name_form {
+                form.text.pop();
+            }
+            return true;
+        }
+        if key == "key.keyboard.enter" || key == "key.keyboard.keypad.enter" {
+            save_name_form(controller, &mut st);
+            return true;
+        }
+        return true;
+    }
+    if let Some(preview) = &mut st.caches.preview
+        && let Some(PreviewForm::Coordinates { text, invalid }) = &mut preview.form
+    {
+        if key == "key.keyboard.backspace" {
+            text.pop();
+            *invalid = false;
+            return true;
+        }
+        if key == "key.keyboard.enter" || key == "key.keyboard.keypad.enter" {
+            if let Some([x, z]) = map_coordinates(text) {
+                preview.camera.snap([f64::from(x), f64::from(z)]);
+                preview.form = None;
+                runtime::set_text_input(false);
+            } else {
+                *invalid = true;
+            }
+            return true;
+        }
+        return true;
+    }
+    false
+}
+
+pub fn character(title: bool, ch: char) -> bool {
+    let mut st = state();
+    if title && !st.caches.title_open {
+        return false;
+    }
+    if ch.is_control() {
+        return false;
+    }
+    if st.mode == Mode::Name
+        && let Some(form) = &mut st.name_form
+    {
+        if form.text.chars().count() < 48 {
+            form.text.push(ch);
+        }
+        return true;
+    }
+    if let Some(preview) = &mut st.caches.preview
+        && let Some(PreviewForm::Coordinates { text, invalid }) = &mut preview.form
+    {
+        if text.chars().count() < 32 {
+            text.push(ch);
+            *invalid = false;
+        }
+        return true;
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Drawing helpers (vanilla Minecraft sprites + preserved icons)
+// ---------------------------------------------------------------------------
+
+fn button_background(draw: &mut dyn DrawContext, rect: [f32; 4], enabled: bool, highlighted: bool) {
+    let sprite = match (enabled, highlighted) {
+        (false, _) => "gui/sprites/widget/button_disabled",
+        (true, true) => "gui/sprites/widget/button_highlighted",
+        (true, false) => "gui/sprites/widget/button",
+    };
+    draw.gui_nine_slice(sprite, rect, u32::MAX);
+}
+
+fn vanilla_modal_backdrop(draw: &mut dyn DrawContext) {
+    let [w, h] = draw.size();
+    draw.fill_gradient([0.0, 0.0, w, h], 0xc0101010, 0xd0101010);
+}
+
+fn vanilla_popup(draw: &mut dyn DrawContext, rect: [f32; 4]) {
+    draw.gui_nine_slice("gui/sprites/popup/background", rect, u32::MAX);
+}
+
+fn vanilla_tooltip_box(draw: &mut dyn DrawContext, content: [f32; 4]) {
+    let rect = [
+        content[0] - 12.0,
+        content[1] - 12.0,
+        content[2] + 24.0,
+        content[3] + 24.0,
+    ];
+    draw.gui_nine_slice("gui/sprites/tooltip/background", rect, u32::MAX);
+    draw.gui_nine_slice("gui/sprites/tooltip/frame", rect, u32::MAX);
+}
+
+fn vanilla_text_field(draw: &mut dyn DrawContext, rect: [f32; 4], focused: bool) {
+    let sprite = if focused {
+        "gui/sprites/widget/text_field_highlighted"
+    } else {
+        "gui/sprites/widget/text_field"
+    };
+    draw.gui_nine_slice(sprite, rect, u32::MAX);
+}
+
+fn vanilla_scrollbar(
+    draw: &mut dyn DrawContext,
+    track: [f32; 4],
+    thumb_top: f32,
+    thumb_height: f32,
+) {
+    draw.gui_nine_slice("gui/sprites/widget/scroller_background", track, u32::MAX);
+    draw.gui_nine_slice(
+        "gui/sprites/widget/scroller",
+        [track[0], thumb_top, track[2], thumb_height],
+        u32::MAX,
+    );
+}
+
+fn vanilla_list_row(draw: &mut dyn DrawContext, rect: [f32; 4], selected: bool, hovered: bool) {
+    if selected {
+        draw.fill(rect, 0x80000000);
+        draw.fill([rect[0], rect[1], rect[2], 1.0], 0xffffffff);
+        draw.fill([rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], 0xffffffff);
+        draw.fill([rect[0], rect[1], 1.0, rect[3]], 0xffffffff);
+        draw.fill([rect[0] + rect[2] - 1.0, rect[1], 1.0, rect[3]], 0xffffffff);
+    } else if hovered {
+        draw.fill(rect, 0x28ffffff);
+    }
+}
+
+fn draw_button(
+    draw: &mut dyn DrawContext,
+    icon: ButtonIcon,
+    rect: [f32; 4],
+    label: &str,
+    mouse: [f32; 2],
+    enabled: bool,
+) {
+    button_background(draw, rect, enabled, inside(mouse, rect));
+    let text_color = if enabled { 0xffffffff } else { 0xffa0a0a0 };
+    let icon_w = if label.is_empty() { 8.0 } else { 12.0 };
+    let label = fit_text(label, (rect[2] - icon_w - 6.0).max(0.0), |s| {
+        draw.text_width(s)
+    });
+    let x = rect[0] + (rect[2] - draw.text_width(&label) - icon_w) * 0.5;
+    paint_icon(
+        draw,
+        icon,
+        [x.round(), (rect[1] + (rect[3] - 8.0) * 0.5).round()],
+        enabled,
+    );
+    draw.text(
+        &label,
+        [x + icon_w, rect[1] + (rect[3] - 10.0) * 0.5],
+        text_color,
+        true,
+    );
+}
+
+fn paint_icon(draw: &mut dyn DrawContext, icon: ButtonIcon, at: [f32; 2], enabled: bool) {
+    let color = match icon {
+        ButtonIcon::Add => 0xff55ff55,
+        ButtonIcon::Delete => 0xffff5555,
+        ButtonIcon::Save => 0xff55ff55,
+        ButtonIcon::Cache => 0xffffd24a,
+        ButtonIcon::Info => 0xff70c8ff,
+        ButtonIcon::Teleport => 0xffb388ff,
+        ButtonIcon::Refresh => 0xff70d6ff,
+        ButtonIcon::Edit => 0xffffd24a,
+        ButtonIcon::Copy => 0xffcfe0f5,
+        ButtonIcon::View | ButtonIcon::Move => 0xff9ee6b8,
+        ButtonIcon::Toggle => {
+            if enabled {
+                0xff55ff55
+            } else {
+                0xff888888
+            }
+        }
+        ButtonIcon::Back | ButtonIcon::Cancel | ButtonIcon::Previous | ButtonIcon::Next => {
+            0xffe0e0e0
+        }
+    };
+    let tint = if enabled { color } else { 0xff888888 };
+    let [x, y] = at;
+    match icon {
+        ButtonIcon::Add => {
+            draw.fill([x + 3.0, y + 1.0, 2.0, 6.0], tint);
+            draw.fill([x + 1.0, y + 3.0, 6.0, 2.0], tint);
+        }
+        ButtonIcon::Delete | ButtonIcon::Cancel => {
+            draw.fill([x + 1.0, y + 1.0, 6.0, 1.5], tint);
+            draw.fill([x + 2.0, y + 3.0, 4.0, 4.0], tint);
+        }
+        ButtonIcon::Previous => {
+            draw.fill([x + 4.0, y + 1.0, 2.0, 6.0], tint);
+            draw.fill([x + 2.0, y + 3.0, 2.0, 2.0], tint);
+        }
+        ButtonIcon::Next => {
+            draw.fill([x + 2.0, y + 1.0, 2.0, 6.0], tint);
+            draw.fill([x + 4.0, y + 3.0, 2.0, 2.0], tint);
+        }
+        _ => {
+            draw.fill([x + 1.0, y + 1.0, 6.0, 6.0], 0xff202020);
+            draw.fill([x + 2.0, y + 2.0, 4.0, 4.0], tint);
+        }
+    }
+}
+
+fn draw_classic_arrow(draw: &mut dyn DrawContext, center: [f32; 2], forward: [f32; 2], color: u32) {
+    let right = [-forward[1], forward[0]];
+    let tip = [center[0] + forward[0] * 5.0, center[1] + forward[1] * 5.0];
+    let left = [
+        center[0] - forward[0] * 4.0 - right[0] * 3.5,
+        center[1] - forward[1] * 4.0 - right[1] * 3.5,
+    ];
+    let rt = [
+        center[0] - forward[0] * 4.0 + right[0] * 3.5,
+        center[1] - forward[1] * 4.0 + right[1] * 3.5,
+    ];
+    let notch = [center[0] - forward[0] * 2.0, center[1] - forward[1] * 2.0];
+    draw.quad([tip, rt, notch, left], color);
+}
+
+fn draw_biome_icon(draw: &mut dyn DrawContext, biome: Option<&str>, at: [f32; 2]) {
+    let pic = runtime::biome_pictogram(biome);
+    let [x, y] = at;
+    for (row, bits) in pic.rows.iter().enumerate() {
+        for col in 0..16 {
+            let idx = (bits >> ((15 - col) * 2)) & 3;
+            let color = match idx {
+                1 => pic.colors[0],
+                2 => pic.colors[1],
+                3 => pic.colors[2],
+                _ => continue,
+            };
+            draw.fill([x + col as f32, y + row as f32, 1.0, 1.0], color);
+        }
+    }
+}
+
+fn draw_map_scene(
+    draw: &mut dyn DrawContext,
+    atlas: &maps::TerrainAtlas,
+    view: &View,
+    rect: [f32; 4],
+) {
+    let _ = draw.push_clip(rect);
+    for entry in &atlas.coarse {
+        let bounds = entry.key.bounds();
+        for part in &entry.fragments {
+            let uv_x = entry.uv_origin[0] as f32
+                + ((part[0] - bounds[0]) as f64 * 16.0 / bounds[2].max(1) as f64) as f32;
+            let raw_y = entry.uv_origin[1] as f32
+                + ((part[1] - bounds[1]) as f64 * 16.0 / bounds[3].max(1) as f64) as f32;
+            let page_index = (raw_y / 64.0).floor() as usize;
+            let Some(_page) = atlas.pages.get(page_index) else {
+                continue;
+            };
+            let uv_y = raw_y - (page_index * 64) as f32;
+            let uv_w = (part[2] as f64 * 16.0 / bounds[2].max(1) as f64) as f32;
+            let uv_h = (part[3] as f64 * 16.0 / bounds[3].max(1) as f64) as f32;
+            let p0 = view.screen_at([part[0] as f64, part[1] as f64]);
+            let p1 = view.screen_at([(part[0] + part[2]) as f64, (part[1] + part[3]) as f64]);
+            let dst = [
+                p0[0] as f32,
+                p0[1] as f32,
+                (p1[0] - p0[0]).max(1.0) as f32,
+                (p1[1] - p0[1]).max(1.0) as f32,
+            ];
+            if dst[0] + dst[2] < rect[0]
+                || dst[0] > rect[0] + rect[2]
+                || dst[1] + dst[3] < rect[1]
+                || dst[1] > rect[1] + rect[3]
+            {
+                continue;
+            }
+            textures::draw_page_quad(draw, page_index, [uv_x, uv_y, uv_w, uv_h], dst);
+        }
+    }
+    let _ = draw.pop_clip();
+}
+
+// ---------------------------------------------------------------------------
+// World map screen
+// ---------------------------------------------------------------------------
+
+fn draw_map_screen(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    controller: &runtime::Controller,
+    st: &State,
+    settings: &Settings,
+    mouse: [f32; 2],
+) {
+    let [sw, sh] = draw.size();
+    draw.fill([0.0, 0.0, sw, sh], 0xff181b20);
+    let rect = map_rect(sw, sh);
+    let dim = effective_dimension(settings.world_dimension, st.actual_dimension);
+    let layer = active_layer(dim, st.player_pos[1]);
+    let view = large_view(st.session, dim, layer, &st.camera, rect);
+
+    if let Some(frame) = controller.maps.frame()
+        && let Some(atlas) = &frame.atlas
+    {
+        draw_map_scene(draw, atlas, &view, rect);
+    }
+
+    // World border overlay.
+    if let Some([min_x, min_z, max_x, max_z]) = st.sampler.world_border() {
+        let scale = if dim == Dimension::Nether { 0.125 } else { 1.0 };
+        let a = view.screen_at([min_x * scale, min_z * scale]);
+        let b = view.screen_at([max_x * scale, max_z * scale]);
+        let bx = a[0] as f32;
+        let by = a[1] as f32;
+        let bw = (b[0] - a[0]) as f32;
+        let bh = (b[1] - a[1]) as f32;
+        draw.fill([bx, by, bw, 1.0], 0xffff5555);
+        draw.fill([bx, by + bh, bw, 1.0], 0xffff5555);
+        draw.fill([bx, by, 1.0, bh], 0xffff5555);
+        draw.fill([bx + bw, by, 1.0, bh], 0xffff5555);
+    }
+
+    // Portals on map.
+    for (pdim, at, kind) in controller.maps.portals() {
+        if pdim != dim {
+            continue;
+        }
+        let sp = view.screen_at([f64::from(at[0]) + 0.5, f64::from(at[2]) + 0.5]);
+        let pt = [sp[0] as f32, sp[1] as f32];
+        if inside(pt, rect) {
+            let _ = appearance::portal_marker(draw, kind, pt);
+        }
+    }
+
+    // Waypoints on map.
+    for (wp, label) in st.waypoints.iter().zip(&st.waypoint_labels) {
+        if wp.dimension != dim {
+            continue;
+        }
+        let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
+        let [px, py] = [sp[0] as f32, sp[1] as f32];
+        if !inside([px, py], rect) {
+            continue;
+        }
+        draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
+        draw.fill(
+            [px - 4.0, py - 4.0, 8.0, 8.0],
+            0xff00_0000 | (wp.color & 0x00ff_ffff),
+        );
+        if wp.icon == WaypointIcon::Skull {
+            runtime::draw_waypoint_skull([px, py], 7.0, |r, c| draw.fill(r, c));
+        } else {
+            let tw = draw.text_width(label);
+            draw.text(label, [px - tw * 0.5, py - 4.0], 0xff201800, false);
+        }
+    }
+
+    // Player marker (converted between Overworld/Nether) or edge arrow.
+    let converted = runtime::portal_coordinates(st.actual_dimension, dim, st.player_pos)
+        .map_or([st.player_pos[0], st.player_pos[2]], |c| {
+            [c[0] as f64, c[2] as f64]
+        });
+    let pp = view.screen_at(converted);
+    let p_screen = [pp[0] as f32, pp[1] as f32];
+    let shade = if dim == st.actual_dimension {
+        MarkerShade::Normal
+    } else {
+        MarkerShade::OtherDimension
+    };
+    if inside(p_screen, rect) {
+        let rad = (st.player_yaw as f64 + 180.0).to_radians();
+        let fwd = [rad.sin() as f32, -rad.cos() as f32];
+        if !appearance::player_marker(draw, settings, p_screen, fwd, 12.0, shade) {
+            draw_classic_arrow(draw, p_screen, fwd, 0xffffffff);
+        }
+    } else if let Some((pos, dir)) = edge_indicator(p_screen, rect) {
+        draw_classic_arrow(draw, pos, dir, 0xffffffff);
+    }
+
+    // Highlight hovered block & chunk outline.
+    if st.menu.is_none() && st.info.is_none() && inside(mouse, rect) {
+        let block = view.block_at(f64::from(mouse[0]), f64::from(mouse[1]));
+        let cx = block[0].div_euclid(16) * 16;
+        let cz = block[1].div_euclid(16) * 16;
+        let a = view.screen_at([cx as f64, cz as f64]);
+        let b = view.screen_at([(cx + 16) as f64, (cz + 16) as f64]);
+        let cr = [
+            a[0] as f32,
+            a[1] as f32,
+            (b[0] - a[0]) as f32,
+            (b[1] - a[1]) as f32,
+        ];
+        draw.fill(cr, 0x12ffffff);
+        draw.fill([cr[0], cr[1], cr[2], 1.0], 0x4affffff);
+        draw.fill([cr[0], cr[1] + cr[3], cr[2], 1.0], 0x4affffff);
+        draw.fill([cr[0], cr[1], 1.0, cr[3]], 0x4affffff);
+        draw.fill([cr[0] + cr[2], cr[1], 1.0, cr[3]], 0x4affffff);
+    }
+
+    // Dimension tabs.
+    for (i, d) in Dimension::ALL.into_iter().enumerate() {
+        let tr_rect = tab_rect(sw, i);
+        let active = d == settings.world_dimension;
+        button_background(draw, tr_rect, true, active || inside(mouse, tr_rect));
+        let _ = appearance::dimension_icon(draw, d, [tr_rect[0] + 4.0, tr_rect[1] + 1.0]);
+        let lbl = fit_text(d.label(), tr_rect[2] - 24.0, |s| draw.text_width(s));
+        draw.text(
+            &lbl,
+            [tr_rect[0] + 22.0, tr_rect[1] + 5.0],
+            0xffffffff,
+            true,
+        );
+    }
+
+    // Map caches shortcut button.
+    let cache_btn = cache_map_button(sw);
+    let cache_label = if controller.maps.needs_upgrade(&st.world) || st.caches.attention {
+        tr(
+            "Update cache…",
+            "Обновить кеш…",
+            "Mettre à jour…",
+            "Actualizar…",
+            "Aktualisieren…",
+        )
+    } else {
+        tr("Map caches…", "Кеши карт…", "Caches…", "Cachés…", "Caches…")
+    };
+    draw_button(draw, ButtonIcon::Cache, cache_btn, cache_label, mouse, true);
+
+    // Vanilla footer bar.
+    let footer = [0.0, sh - 34.0, sw, 34.0];
+    draw.draw_menu_background(footer, true);
+    draw.tiled_sprite(
+        "gui/inworld_footer_separator",
+        [footer[0], footer[1], footer[2], 2.0],
+        32.0,
+        u32::MAX,
+    );
+    let block = view.block_at(f64::from(mouse[0]), f64::from(mouse[1]));
+    let coords = format!("X {}  Z {}", block[0], block[1]);
+    let nether = if dim == Dimension::Overworld {
+        format!(
+            "  Nether: {} {}",
+            block[0].div_euclid(8),
+            block[1].div_euclid(8)
+        )
+    } else {
+        String::new()
+    };
+    draw.text(
+        &format!("{coords}{nether}"),
+        [footer[0] + 6.0, footer[1] + 6.0],
+        0xffffffff,
+        true,
+    );
+    let biome_id = host
+        .local_player()
+        .and_then(|p| p.level(host))
+        .and_then(|l| l.client_biome(host, [block[0], st.player_pos[1].floor() as i32, block[1]]));
+    draw_biome_icon(
+        draw,
+        biome_id.as_deref(),
+        [footer[0] + 6.0, footer[1] + 18.0],
+    );
+    let biome_text = biome_id.as_deref().map_or_else(
+        || tr("Biome: —", "биом: —", "Biome : —", "Bioma: —", "Biom: —").to_owned(),
+        |id| localized_biome(host, id),
+    );
+    draw.text(
+        &biome_text,
+        [footer[0] + 26.0, footer[1] + 21.0],
+        0xffffffff,
+        true,
+    );
+
+    // Context menu / chunk info / notice.
+    if let Some(menu) = st.menu {
+        draw_context_menu(host, draw, menu, mouse, false);
+    }
+    if let Some(info) = st.info {
+        draw_info_modal(draw, info, &st.info_scroll, mouse);
+    }
+    draw_notice(draw, controller, st);
+}
+
+// ---------------------------------------------------------------------------
+// Waypoints screen, name form, context menu, info modal, share dialog
+// ---------------------------------------------------------------------------
+
+fn draw_waypoints_screen(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    controller: &runtime::Controller,
+    st: &State,
+    mouse: [f32; 2],
+) {
+    let [width, height] = draw.size();
+    draw.draw_menu_background([0.0, 0.0, width, height], true);
+    let list_top = 30.0;
+    let list_bottom = (height - 48.0).max(list_top + 40.0);
+    draw.tiled_sprite(
+        "gui/inworld_menu_list_background",
+        [0.0, list_top, width, list_bottom - list_top],
+        32.0,
+        u32::MAX,
+    );
+    draw.tiled_sprite(
+        "gui/inworld_header_separator",
+        [0.0, list_top - 2.0, width, 2.0],
+        32.0,
+        u32::MAX,
+    );
+    draw.tiled_sprite(
+        "gui/inworld_footer_separator",
+        [0.0, list_bottom, width, 2.0],
+        32.0,
+        u32::MAX,
+    );
+    draw.text(
+        tr(
+            "Waypoints",
+            "Вейпоинты",
+            "Repères",
+            "Marcadores",
+            "Wegpunkte",
+        ),
+        [12.0, 8.0],
+        0xffffffff,
+        true,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Add,
+        [width - 260.0, 6.0, 120.0, 18.0],
+        tr(
+            "Create here",
+            "Создать здесь",
+            "Créer ici",
+            "Crear aquí",
+            "Hier erstellen",
+        ),
+        mouse,
+        true,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Back,
+        [width - 132.0, 6.0, 120.0, 18.0],
+        tr("Back", "Назад", "Retour", "Volver", "Zurück"),
+        mouse,
+        true,
+    );
+    if st.waypoints.is_empty() {
+        draw.text(
+            tr(
+                "No waypoints yet. Right-click the map or choose “Create here”.",
+                "Вейпоинтов пока нет. ПКМ на карте или «Создать здесь».",
+                "Aucun repère. Clic droit sur la carte ou « Créer ici ».",
+                "Sin marcadores. Clic derecho o «Crear aquí».",
+                "Keine Wegpunkte. Rechtsklick oder „Hier erstellen“.",
+            ),
+            [16.0, 50.0],
+            INFO_MUTED,
+            true,
+        );
+    }
+    let visible = waypoint_visible_rows(height);
+    let start = st
+        .waypoint_scroll
+        .offset(st.waypoints.len().saturating_sub(visible));
+    for (i, wp) in st.waypoints.iter().enumerate().skip(start).take(visible) {
+        let row = waypoint_row_rect(width, i - start);
+        let selected = st.waypoint_selected == Some(i);
+        vanilla_list_row(draw, row, selected, inside(mouse, row));
+        let letter_x = row[0] + 6.0;
+        let letter = st.waypoint_labels.get(i).map(String::as_str).unwrap_or("?");
+        if wp.icon == WaypointIcon::Skull {
+            runtime::draw_waypoint_skull([letter_x + 4.0, row[1] + 8.0], 10.0, |r, c| {
+                draw.fill(r, c)
+            });
+        } else {
+            draw.text(
+                letter,
+                [letter_x, row[1] + 3.0],
+                0xff00_0000 | (wp.color & 0x00ff_ffff),
+                true,
+            );
+        }
+        let name_x = letter_x + draw.text_width(letter).max(6.0) + 6.0;
+        draw.text(&wp.name, [name_x, row[1] + 3.0], 0xffffffff, true);
+        let biome_x = name_x + draw.text_width(&wp.name) + 7.0;
+        draw_biome_icon(draw, wp.biome.as_deref(), [biome_x, row[1] + 3.0]);
+        if let Some(biome) = wp.biome.as_deref() {
+            let lbl = localized_biome(host, biome);
+            draw.text(&lbl, [biome_x + 20.0, row[1] + 3.0], 0xff8fcf86, true);
+        }
+        let _ = appearance::dimension_icon(draw, wp.dimension, [row[0] + 6.0, row[1] + 22.0]);
+        draw.text(
+            &format!("{}  {} {} {}", wp.dimension.label(), wp.x, wp.y, wp.z),
+            [row[0] + 26.0, row[1] + 25.0],
+            INFO_MUTED,
+            true,
+        );
+        let toggle = waypoint_3d_rect(row);
+        button_background(draw, toggle, true, wp.show_3d || inside(mouse, toggle));
+        paint_icon(
+            draw,
+            ButtonIcon::Toggle,
+            [toggle[0] + 3.0, toggle[1] + 5.0],
+            wp.show_3d,
+        );
+        draw.text(
+            "3D",
+            [toggle[0] + 12.0, toggle[1] + 4.0],
+            if wp.show_3d { 0xffffffff } else { 0xffa0a0a0 },
+            true,
+        );
+    }
+    let has_sel = st.waypoint_selected.is_some();
+    let [edit, delete, show, share] = waypoint_actions(width, height);
+    draw_button(
+        draw,
+        ButtonIcon::Edit,
+        edit,
+        tr("Edit", "Изменить", "Modifier", "Editar", "Bearbeiten"),
+        mouse,
+        has_sel,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Delete,
+        delete,
+        tr("Delete", "Удалить", "Supprimer", "Eliminar", "Löschen"),
+        mouse,
+        has_sel,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Move,
+        show,
+        tr(
+            "Show on map",
+            "Показать на карте",
+            "Voir sur la carte",
+            "Ver en el mapa",
+            "Auf Karte zeigen",
+        ),
+        mouse,
+        has_sel,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Copy,
+        share,
+        tr(
+            "Share…",
+            "Поделиться…",
+            "Partager…",
+            "Compartir…",
+            "Teilen…",
+        ),
+        mouse,
+        has_sel,
+    );
+    draw_notice(draw, controller, st);
+}
+
+fn draw_name_panel(draw: &mut dyn DrawContext, form: &NameForm, mouse: [f32; 2]) {
+    let [width, height] = draw.size();
+    vanilla_modal_backdrop(draw);
+    let rect = name_form_rect(width, height);
+    vanilla_popup(draw, rect);
+    let title = if form.rename.is_some() {
+        tr(
+            "Edit waypoint",
+            "Изменить вейпоинт",
+            "Modifier le repère",
+            "Editar marcador",
+            "Wegpunkt bearbeiten",
+        )
+    } else {
+        tr(
+            "Waypoint name",
+            "Название вейпоинта",
+            "Nom du repère",
+            "Nombre del marcador",
+            "Wegpunktname",
+        )
+    };
+    draw.text(title, [rect[0] + 10.0, rect[1] + 8.0], 0xffffffff, true);
+    let field = [rect[0] + 10.0, rect[1] + 26.0, rect[2] - 20.0, 18.0];
+    vanilla_text_field(draw, field, true);
+    draw.text(
+        &format!("{}_", form.text),
+        [field[0] + 4.0, field[1] + 5.0],
+        0xffffffff,
+        true,
+    );
+    draw.text(
+        tr("Colour", "Цвет", "Couleur", "Color", "Farbe"),
+        [rect[0] + 10.0, rect[1] + 49.0],
+        INFO_MUTED,
+        true,
+    );
+    for (i, &color) in runtime::WAYPOINT_COLORS.iter().enumerate() {
+        let sw = color_swatch_rect(rect, i);
+        button_background(draw, sw, true, form.color == color || inside(mouse, sw));
+        draw.fill(
+            [sw[0] + 4.0, sw[1] + 4.0, sw[2] - 8.0, sw[3] - 8.0],
+            0xff00_0000 | (color & 0x00ff_ffff),
+        );
+    }
+    let (save, cancel) = name_form_buttons(rect);
+    draw_button(
+        draw,
+        ButtonIcon::Save,
+        save,
+        tr("Save", "Сохранить", "Enregistrer", "Guardar", "Speichern"),
+        mouse,
+        true,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Cancel,
+        cancel,
+        tr("Cancel", "Отмена", "Annuler", "Cancelar", "Abbrechen"),
+        mouse,
+        true,
+    );
+    draw.text(
+        tr(
+            "Enter — save, Esc — cancel",
+            "Enter — сохранить, Esc — отмена",
+            "Entrée — enregistrer, Échap — annuler",
+            "Intro — guardar, Esc — cancelar",
+            "Eingabe — speichern, Esc — abbrechen",
+        ),
+        [rect[0] + 10.0, rect[1] + 86.0],
+        INFO_MUTED,
+        true,
+    );
+}
+
+fn draw_context_menu(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    menu: Menu,
+    mouse: [f32; 2],
+    preview: bool,
+) {
+    let items = menu_items(menu, preview);
+    let (rect, rows) = menu_layout(host, draw.size(), menu, &items);
+    vanilla_popup(draw, rect);
+    let title = format!("X {}  Z {}", menu.block[0], menu.block[1]);
+    draw.text(&title, [rect[0] + 8.0, rect[1] + 5.0], 0xffffffff, true);
+    draw.fill(
+        [
+            rect[0] + 4.0,
+            rect[1] + MENU_HEADER - 1.0,
+            rect[2] - 8.0,
+            1.0,
+        ],
+        0x60ffffff,
+    );
+    for ((label, action), row) in items.iter().zip(rows) {
+        button_background(
+            draw,
+            [row[0], row[1], row[2], row[3] - 1.0],
+            true,
+            inside(mouse, row),
+        );
+        paint_icon(
+            draw,
+            action_icon(*action),
+            [row[0] + 5.0, row[1] + 3.0],
+            true,
+        );
+        let text = fit_text(label, row[2] - 23.0, |s| draw.text_width(s));
+        draw.text(&text, [row[0] + 18.0, row[1] + 3.0], 0xffffffff, true);
+    }
+}
+
+fn draw_info_modal(draw: &mut dyn DrawContext, info: Menu, _scroll: &ListScroll, mouse: [f32; 2]) {
+    let [sw, sh] = draw.size();
+    vanilla_modal_backdrop(draw);
+    let rect = info_rect(sw, sh);
+    let [x, y, w, h] = rect;
+    vanilla_popup(draw, rect);
+    draw.fill([x + 6.0, y + INFO_HEADER - 7.0, w - 12.0, 1.0], 0x50ffffff);
+    paint_icon(draw, ButtonIcon::Info, [x + 10.0, y + 10.0], true);
+    draw.text(
+        tr(
+            "Chunk and region information",
+            "Информация о чанке и регионе",
+            "Informations sur le chunk et la région",
+            "Información del chunk y la región",
+            "Chunk- und Regionsinformationen",
+        ),
+        [x + 24.0, y + 10.0],
+        INFO_TEXT,
+        true,
+    );
+    let (chunk, region) = chunk_region(info.block);
+    let lines = [
+        format!("Block: {} {}", info.block[0], info.block[1]),
+        format!("Chunk: {} {}", chunk[0], chunk[1]),
+        format!("Region: r.{}.{}.mca", region[0], region[1]),
+        format!("Dimension: {}", info.dimension.label()),
+    ];
+    let body_y = y + INFO_HEADER;
+    draw.fill(
+        [
+            x + 12.0,
+            body_y,
+            w - 24.0,
+            lines.len() as f32 * INFO_ROW + 8.0,
+        ],
+        0x60000000,
+    );
+    draw.fill(
+        [x + 12.0, body_y, 2.0, lines.len() as f32 * INFO_ROW + 8.0],
+        CHUNK_ACCENT,
+    );
+    for (i, line) in lines.iter().enumerate() {
+        draw.text(
+            line,
+            [x + 22.0, body_y + 4.0 + i as f32 * INFO_ROW],
+            INFO_TEXT,
+            true,
+        );
+    }
+    draw.fill([x + 6.0, y + h - INFO_FOOTER, w - 12.0, 1.0], 0x50ffffff);
+    draw_button(
+        draw,
+        ButtonIcon::Cancel,
+        info_close(rect),
+        tr("Close", "Закрыть", "Fermer", "Cerrar", "Schließen"),
+        mouse,
+        true,
+    );
+}
+
+fn draw_notice(draw: &mut dyn DrawContext, controller: &runtime::Controller, st: &State) {
+    let [width, height] = draw.size();
+    if let Some(error) = controller.maps.status() {
+        let text = format!(
+            "{}: {error}",
+            tr(
+                "Map cache",
+                "Кеш карты",
+                "Cache carte",
+                "Caché",
+                "Karten-Cache"
+            )
+        );
+        draw.fill([0.0, height - 20.0, width, 20.0], 0xc8280808);
+        draw.fill([0.0, height - 20.0, width, 1.0], 0xffff5555);
+        draw.text(&text, [6.0, height - 15.0], 0xffffd24a, true);
+    }
+    let Some((text, since)) = st.notice.as_ref() else {
+        return;
+    };
+    if since.elapsed() > Duration::from_secs(2) {
+        return;
+    }
+    let tw = draw.text_width(text);
+    let x = (width - tw) * 0.5;
+    let y = height - 38.0;
+    vanilla_tooltip_box(draw, [x, y, tw, 9.0]);
+    draw.text(text, [x, y], 0xffffd24a, true);
+}
+
+fn draw_share(draw: &mut dyn DrawContext, dialog: &ShareDialog, mouse: [f32; 2]) {
+    vanilla_modal_backdrop(draw);
+    let panel = ShareDialog::panel(draw.size());
+    vanilla_popup(draw, panel);
+    draw.text(
+        tr(
+            "Send to…",
+            "Кому отправить…",
+            "Envoyer à…",
+            "Enviar a…",
+            "Senden an…",
+        ),
+        [panel[0] + 10.0, panel[1] + 9.0],
+        0xffffffff,
+        true,
+    );
+    let msg = fit_text(&dialog.message, (panel[2] - 20.0).max(1.0), |s| {
+        draw.text_width(s)
+    });
+    draw.text(&msg, [panel[0] + 10.0, panel[1] + 24.0], INFO_MUTED, true);
+    draw_button(
+        draw,
+        ButtonIcon::Copy,
+        ShareDialog::all(panel),
+        tr(
+            "All players",
+            "Всем игрокам",
+            "Tous les joueurs",
+            "Todos los jugadores",
+            "Alle Spieler",
+        ),
+        mouse,
+        true,
+    );
+    let rows = ShareDialog::visible_rows(panel);
+    let start = dialog
+        .scroll
+        .offset(dialog.players.len().saturating_sub(rows));
+    for (r, name) in dialog.players.iter().skip(start).take(rows).enumerate() {
+        draw_button(
+            draw,
+            ButtonIcon::Copy,
+            ShareDialog::player(panel, r),
+            name,
+            mouse,
+            true,
+        );
+    }
+    if rows > 0 && dialog.players.len() > rows {
+        let th = rows as f32 * 20.0 - 2.0;
+        let bar = ListScrollbar::new(panel[1] + 64.0, th, rows, dialog.players.len(), start);
+        vanilla_scrollbar(
+            draw,
+            [panel[0] + panel[2] - 8.0, panel[1] + 64.0, 6.0, th],
+            bar.thumb_top,
+            bar.thumb_height,
+        );
+    }
+    draw_button(
+        draw,
+        ButtonIcon::Cancel,
+        ShareDialog::cancel(panel),
+        tr("Cancel", "Отмена", "Annuler", "Cancelar", "Abbrechen"),
+        mouse,
+        true,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Cache manager & offline preview
+// ---------------------------------------------------------------------------
+
+fn draw_cache_catalog(draw: &mut dyn DrawContext, st: &State, mouse: [f32; 2], in_world: bool) {
+    let [width, height] = draw.size();
+    draw.draw_menu_background([0.0, 0.0, width, height], in_world);
+    let list_top = 36.0;
+    let list_bottom = (height - 78.0).max(list_top + 48.0);
+    let list_bg = if in_world {
+        "gui/inworld_menu_list_background"
+    } else {
+        "gui/menu_list_background"
+    };
+    let sep_h = if in_world {
+        "gui/inworld_header_separator"
+    } else {
+        "gui/header_separator"
+    };
+    let sep_f = if in_world {
+        "gui/inworld_footer_separator"
+    } else {
+        "gui/footer_separator"
+    };
+    draw.tiled_sprite(
+        list_bg,
+        [0.0, list_top, width, list_bottom - list_top],
+        32.0,
+        u32::MAX,
+    );
+    draw.tiled_sprite(sep_h, [0.0, list_top - 2.0, width, 2.0], 32.0, u32::MAX);
+    draw.tiled_sprite(sep_f, [0.0, list_bottom, width, 2.0], 32.0, u32::MAX);
+
+    let Some(snapshot) = &st.caches.displayed else {
+        draw.text(
+            tr(
+                "Loading…",
+                "Загрузка…",
+                "Chargement…",
+                "Cargando…",
+                "Laden…",
+            ),
+            [12.0, 46.0],
+            INFO_MUTED,
+            true,
+        );
+        return;
+    };
+    draw.text(
+        tr(
+            "Map caches",
+            "Кеши карт",
+            "Caches des cartes",
+            "Cachés de mapas",
+            "Karten-Caches",
+        ),
+        [12.0, 14.0],
+        0xffffffff,
+        true,
+    );
+    let busy = snapshot.loading || st.caches.operation.is_some();
+    draw_button(
+        draw,
+        ButtonIcon::Refresh,
+        [width - 92.0, 10.0, 80.0, 18.0],
+        tr(
+            "Refresh",
+            "Обновить",
+            "Actualiser",
+            "Actualizar",
+            "Aktualisieren",
+        ),
+        mouse,
+        !busy,
+    );
+    let rows = cache_rows(height);
+    let start = st
+        .caches
+        .scroll
+        .offset(snapshot.entries.len().saturating_sub(rows));
+    draw_button(
+        draw,
+        ButtonIcon::Previous,
+        cache_page_button(width, false),
+        "",
+        mouse,
+        start > 0,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Next,
+        cache_page_button(width, true),
+        "",
+        mouse,
+        start + rows < snapshot.entries.len(),
+    );
+
+    let track = cache_scrollbar(width, height);
+    let bar = ListScrollbar::new(track[1], track[3], rows, snapshot.entries.len(), start);
+    vanilla_scrollbar(draw, track, bar.thumb_top, bar.thumb_height);
+
+    for (i, entry) in snapshot.entries.iter().skip(start).take(rows).enumerate() {
+        let row = cache_row(width, i);
+        let selected = st.caches.selected.as_ref() == Some(&entry.file);
+        vanilla_list_row(draw, row, selected, inside(mouse, row));
+        let icon_rect = [row[0] + 6.0, row[1] + 6.0, 32.0, 32.0];
+        if let Some(handle) = textures::thumbnail_handle(&entry.file) {
+            handle.draw(
+                draw,
+                [0.0, 0.0, handle.width as f32, handle.height as f32],
+                icon_rect,
+            );
+        } else {
+            draw.fill(icon_rect, 0xff506846);
+            draw.fill([icon_rect[0], icon_rect[1], icon_rect[2], 1.0], 0xff808080);
+            draw.fill(
+                [
+                    icon_rect[0],
+                    icon_rect[1] + icon_rect[3] - 1.0,
+                    icon_rect[2],
+                    1.0,
+                ],
+                0xff808080,
+            );
+            draw.fill([icon_rect[0], icon_rect[1], 1.0, icon_rect[3]], 0xff808080);
+            draw.fill(
+                [
+                    icon_rect[0] + icon_rect[2] - 1.0,
+                    icon_rect[1],
+                    1.0,
+                    icon_rect[3],
+                ],
+                0xff808080,
+            );
+            draw.text(
+                if entry
+                    .world
+                    .as_ref()
+                    .is_some_and(|w| w.starts_with("server:"))
+                {
+                    tr("S", "С", "S", "S", "S")
+                } else {
+                    tr("W", "М", "M", "M", "W")
+                },
+                [row[0] + 18.0, row[1] + 18.0],
+                0xffffffff,
+                true,
+            );
+        }
+        let title = fit_text(&entry.name, row[2] - 52.0, |s| draw.text_width(s));
+        draw.text(&title, [row[0] + 44.0, row[1] + 4.0], 0xffffffff, true);
+        let detail = fit_text(
+            &format!(
+                "{:.2} MiB · {}",
+                entry.bytes as f64 / 1_048_576.0,
+                entry.file
+            ),
+            row[2] - 52.0,
+            |s| draw.text_width(s),
+        );
+        draw.text(&detail, [row[0] + 44.0, row[1] + 17.0], INFO_MUTED, false);
+        let status_color = if entry.compatibility == Compatibility::Current {
+            0xff55ff55
+        } else {
+            0xffffd24a
+        };
+        let status_text = match entry.compatibility {
+            Compatibility::Current => tr("Current", "Актуален", "À jour", "Actual", "Aktuell"),
+            Compatibility::RebuildImages => tr(
+                "Update images",
+                "Обновить изображения",
+                "Mettre à jour",
+                "Actualizar",
+                "Aktualisieren",
+            ),
+            _ => tr(
+                "Unsupported",
+                "Не поддерживается",
+                "Non pris en charge",
+                "No compatible",
+                "Nicht unterstützt",
+            ),
+        };
+        draw.text(
+            status_text,
+            [row[0] + 44.0, row[1] + 30.0],
+            status_color,
+            false,
+        );
+    }
+
+    let selected = snapshot
+        .entries
+        .iter()
+        .find(|e| Some(&e.file) == st.caches.selected.as_ref());
+    let can_rebuild = selected.is_some_and(|e| {
+        e.world.is_some()
+            && matches!(
+                e.compatibility,
+                Compatibility::Current | Compatibility::RebuildImages
+            )
+    });
+    let can_view = can_rebuild
+        && in_world
+        && selected.is_some_and(|e| e.world.as_deref() != Some(st.world.as_str()));
+    let can_delete = !busy
+        && selected
+            .is_some_and(|e| e.deletion.is_some() && e.world.as_deref() != Some(st.world.as_str()));
+    draw_button(
+        draw,
+        ButtonIcon::Refresh,
+        cache_footer(width, height, 0),
+        if st.caches.confirm.is_some() {
+            tr(
+                "Confirm",
+                "Подтвердить",
+                "Confirmer",
+                "Confirmar",
+                "Bestätigen",
+            )
+        } else {
+            tr(
+                "Rebuild",
+                "Перестроить",
+                "Reconstruire",
+                "Reconstruir",
+                "Neu aufbauen",
+            )
+        },
+        mouse,
+        can_rebuild && !busy,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::View,
+        cache_footer(width, height, 1),
+        tr("View", "Просмотр", "Voir", "Ver", "Ansehen"),
+        mouse,
+        can_view && !busy,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Delete,
+        cache_footer(width, height, 2),
+        if st.caches.confirm_delete.is_some() {
+            tr(
+                "Confirm",
+                "Подтвердить",
+                "Confirmer",
+                "Confirmar",
+                "Bestätigen",
+            )
+        } else {
+            tr("Delete", "Удалить", "Supprimer", "Eliminar", "Löschen")
+        },
+        mouse,
+        can_delete,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Back,
+        cache_footer(width, height, 3),
+        tr("Back", "Назад", "Retour", "Atrás", "Zurück"),
+        mouse,
+        true,
+    );
+
+    if let Some(msg) = st.caches.message.as_deref() {
+        draw.text(
+            &fit_text(msg, width - 24.0, |s| draw.text_width(s)),
+            [12.0, height - 29.0],
+            0xffffd24a,
+            true,
+        );
+    }
+    let count = format!(
+        "{}: {}–{} / {}",
+        tr("Caches", "Кеши", "Caches", "Cachés", "Caches"),
+        if snapshot.entries.is_empty() {
+            0
+        } else {
+            start + 1
+        },
+        (start + rows).min(snapshot.entries.len()),
+        snapshot.entries.len()
+    );
+    draw.text(&count, [12.0, height - 15.0], INFO_MUTED, true);
+}
+
+fn draw_preview_screen(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    preview: &CachePreview,
+    mouse: [f32; 2],
+) {
+    let [sw, sh] = draw.size();
+    draw.fill([0.0, 0.0, sw, sh], 0xff181b20);
+    let rect = map_rect(sw, sh);
+    let view = large_view(0, preview.dimension, preview.layer(), &preview.camera, rect);
+    if let Some(atlas) = &preview.atlas {
+        draw_map_scene(draw, atlas, &view, rect);
+    }
+    if let Some(pos) = preview.position {
+        let converted = runtime::portal_coordinates(
+            pos.dimension,
+            preview.dimension,
+            [
+                f64::from(pos.block[0]),
+                f64::from(pos.block[1]),
+                f64::from(pos.block[2]),
+            ],
+        )
+        .map_or([f64::from(pos.block[0]), f64::from(pos.block[2])], |c| {
+            [c[0] as f64, c[2] as f64]
+        });
+        let sp = view.screen_at(converted);
+        let rad = (f64::from(pos.yaw.unwrap_or(0)) + 180.0).to_radians();
+        draw_classic_arrow(
+            draw,
+            [sp[0] as f32, sp[1] as f32],
+            [rad.sin() as f32, -rad.cos() as f32],
+            0xffb0b0b0,
+        );
+    }
+    for (wp, label) in preview.waypoints.iter().zip(&preview.labels) {
+        if wp.dimension != preview.dimension {
+            continue;
+        }
+        let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
+        let [px, py] = [sp[0] as f32, sp[1] as f32];
+        if !inside([px, py], rect) {
+            continue;
+        }
+        draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
+        draw.fill(
+            [px - 4.0, py - 4.0, 8.0, 8.0],
+            0xff00_0000 | (wp.color & 0x00ff_ffff),
+        );
+        let tw = draw.text_width(label);
+        draw.text(label, [px - tw * 0.5, py - 4.0], 0xff201800, false);
+    }
+    draw_button(
+        draw,
+        ButtonIcon::Back,
+        [8.0, 8.0, 74.0, 18.0],
+        tr("Back", "Назад", "Retour", "Atrás", "Zurück"),
+        mouse,
+        true,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Move,
+        [(sw - 154.0).max(8.0), 36.0, 146.0, 18.0],
+        tr(
+            "Move view to…",
+            "Перейти к…",
+            "Aller à…",
+            "Ir a…",
+            "Gehe zu…",
+        ),
+        mouse,
+        true,
+    );
+    let footer = [0.0, sh - 24.0, sw, 24.0];
+    draw.draw_menu_background(footer, true);
+    draw.tiled_sprite(
+        "gui/inworld_footer_separator",
+        [0.0, footer[1], sw, 2.0],
+        32.0,
+        u32::MAX,
+    );
+    let text = preview.error.as_deref().unwrap_or(&preview.name);
+    draw.text(
+        &fit_text(text, sw - 12.0, |s| draw.text_width(s)),
+        [6.0, footer[1] + 7.0],
+        0xffffffff,
+        true,
+    );
+    if let Some(menu) = preview.menu {
+        draw_context_menu(host, draw, menu, mouse, true);
+    }
+    if let Some(info) = preview.info {
+        draw_info_modal(draw, info, &preview.info_scroll, mouse);
+    }
+    if let Some(PreviewForm::Coordinates { text, invalid }) = &preview.form {
+        vanilla_modal_backdrop(draw);
+        let form = name_form_rect(sw, sh);
+        vanilla_popup(draw, form);
+        let field = [form[0] + 10.0, form[1] + 30.0, form[2] - 20.0, 18.0];
+        vanilla_text_field(draw, field, true);
+        draw.text(
+            &format!("{text}_"),
+            [field[0] + 4.0, field[1] + 4.0],
+            0xffffffff,
+            true,
+        );
+        draw.text(
+            if *invalid {
+                tr(
+                    "Enter valid X Z",
+                    "Введите допустимые X Z",
+                    "X Z valides",
+                    "X Z válidas",
+                    "Gültige X Z",
+                )
+            } else {
+                tr(
+                    "Enter X and Z, e.g. -120 64",
+                    "Введите X и Z, напр. -120 64",
+                    "X et Z, ex. -120 64",
+                    "X y Z, ej. -120 64",
+                    "X und Z, z. B. -120 64",
+                )
+            },
+            [form[0] + 10.0, form[1] + 54.0],
+            if *invalid { 0xffff5555 } else { INFO_MUTED },
+            true,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Input action handlers
+// ---------------------------------------------------------------------------
+
+fn handle_menu_click(
+    host: &dyn ClientHost,
+    controller: &runtime::Controller,
+    st: &mut State,
+    menu: Menu,
+    mouse: [f32; 2],
+    size: [f32; 2],
+) {
+    let items = menu_items(menu, false);
+    let (_, rows) = menu_layout(host, size, menu, &items);
+    for ((_, action), row) in items.iter().zip(rows) {
+        if !inside(mouse, row) {
+            continue;
+        }
+        st.menu = None;
+        match *action {
+            MenuAction::Information => {
+                st.info = Some(menu);
+                st.info_scroll = ListScroll::default();
+            }
+            MenuAction::Copy => {
+                st.pending_clipboard = Some(format!(
+                    "{} {} {}",
+                    menu.block[0],
+                    menu.height.unwrap_or(64),
+                    menu.block[1]
+                ));
+                st.notice = Some((
+                    tr(
+                        "Coordinates copied",
+                        "Координаты скопированы",
+                        "Coordonnées copiées",
+                        "Coordenadas copiadas",
+                        "Koordinaten kopiert",
+                    )
+                    .into(),
+                    Instant::now(),
+                ));
+            }
+            MenuAction::Share => {
+                let text = format!(
+                    "X {} Y {} Z {} ({})",
+                    menu.block[0],
+                    menu.height.unwrap_or(64),
+                    menu.block[1],
+                    menu.dimension.label()
+                );
+                st.share = Some(ShareDialog {
+                    message: text,
+                    players: sharing::recipients(host),
+                    scroll: ListScroll::default(),
+                });
+            }
+            MenuAction::Waypoint => {
+                st.mode = Mode::Name;
+                st.name_form = Some(NameForm {
+                    text: String::new(),
+                    color: runtime::WAYPOINT_COLORS[0],
+                    background: Mode::Map,
+                    dimension: menu.dimension,
+                    x: menu.block[0],
+                    y: menu.height.unwrap_or(64),
+                    z: menu.block[1],
+                    biome: None,
+                    rename: None,
+                });
+                runtime::set_text_input(true);
+            }
+            MenuAction::Edit => {
+                if let Some([wx, wz]) = menu.waypoint
+                    && let Some(dim) = menu.waypoint_dimension
+                    && let Some(wp) = st
+                        .waypoints
+                        .iter()
+                        .find(|w| w.dimension == dim && w.x == wx && w.z == wz)
+                {
+                    st.mode = Mode::Name;
+                    st.name_form = Some(NameForm {
+                        text: wp.name.clone(),
+                        color: wp.color,
+                        background: Mode::Map,
+                        dimension: wp.dimension,
+                        x: wp.x,
+                        y: wp.y,
+                        z: wp.z,
+                        biome: wp.biome.clone(),
+                        rename: Some((wp.dimension, wp.x, wp.z)),
+                    });
+                    runtime::set_text_input(true);
+                }
+            }
+            MenuAction::Delete => {
+                if let Some([wx, wz]) = menu.waypoint
+                    && let Some(dim) = menu.waypoint_dimension
+                {
+                    controller.remove_waypoint(&st.world, dim, wx, wz);
+                    reload_waypoints(controller, st);
+                }
+            }
+            MenuAction::Toggle3d => {
+                if let Some([wx, wz]) = menu.waypoint
+                    && let Some(dim) = menu.waypoint_dimension
+                    && let Some(wp) = st
+                        .waypoints
+                        .iter()
+                        .find(|w| w.dimension == dim && w.x == wx && w.z == wz)
+                {
+                    controller.set_waypoint_3d(&st.world, dim, wx, wz, !wp.show_3d);
+                    reload_waypoints(controller, st);
+                }
+            }
+            MenuAction::Teleport => {
+                let (tx, ty, tz) = if let Some([wx, wz]) = menu.waypoint
+                    && let Some(dim) = menu.waypoint_dimension
+                    && let Some(wp) = st
+                        .waypoints
+                        .iter()
+                        .find(|w| w.dimension == dim && w.x == wx && w.z == wz)
+                {
+                    (
+                        f64::from(wp.x) + 0.5,
+                        f64::from(wp.y),
+                        f64::from(wp.z) + 0.5,
+                    )
+                } else {
+                    (
+                        f64::from(menu.block[0]) + 0.5,
+                        f64::from(menu.height.unwrap_or(64)),
+                        f64::from(menu.block[1]) + 0.5,
+                    )
+                };
+                let cmd = if menu.dimension != st.actual_dimension {
+                    format!(
+                        "/execute in {} run tp @s {tx} {ty} {tz}",
+                        menu.dimension.id()
+                    )
+                } else {
+                    format!("/tp @s {tx} {ty} {tz}")
+                };
+                st.pending_teleport = Some(cmd);
+            }
+            MenuAction::MoveView => {}
+        }
+        return;
+    }
+    st.menu = None;
+}
+
+fn waypoints_press(
+    host: &dyn ClientHost,
+    controller: &runtime::Controller,
+    st: &mut State,
+    mouse: [f32; 2],
+    [width, height]: [f32; 2],
+    button: i32,
+) {
+    if button != 0 {
+        return;
+    }
+    if inside(mouse, [width - 260.0, 6.0, 120.0, 18.0]) {
+        let [x, y, z] = st.player_pos.map(|v| v.floor() as i32);
+        let biome = host
+            .local_player()
+            .and_then(|p| p.level(host))
+            .and_then(|l| l.client_biome(host, [x, y, z]));
+        st.mode = Mode::Name;
+        st.name_form = Some(NameForm {
+            text: String::new(),
+            color: runtime::WAYPOINT_COLORS[0],
+            background: Mode::Waypoints,
+            dimension: st.actual_dimension,
+            x,
+            y,
+            z,
+            biome,
+            rename: None,
+        });
+        runtime::set_text_input(true);
+        return;
+    }
+    if inside(mouse, [width - 132.0, 6.0, 120.0, 18.0]) {
+        st.mode = Mode::Map;
+        runtime::set_waypoint_background_transparent(false);
+        return;
+    }
+    let visible = waypoint_visible_rows(height);
+    let start = st
+        .waypoint_scroll
+        .offset(st.waypoints.len().saturating_sub(visible));
+    for i in start..(start + visible).min(st.waypoints.len()) {
+        let row = waypoint_row_rect(width, i - start);
+        if inside(mouse, waypoint_3d_rect(row)) {
+            let wp = &st.waypoints[i];
+            controller.set_waypoint_3d(&st.world, wp.dimension, wp.x, wp.z, !wp.show_3d);
+            reload_waypoints(controller, st);
+            return;
+        }
+        if inside(mouse, row) {
+            st.waypoint_selected = Some(i);
+            return;
+        }
+    }
+    let [edit, delete, show, share] = waypoint_actions(width, height);
+    let Some(idx) = st.waypoint_selected else {
+        return;
+    };
+    let Some(wp) = st.waypoints.get(idx).cloned() else {
+        return;
+    };
+    if inside(mouse, edit) {
+        st.mode = Mode::Name;
+        st.name_form = Some(NameForm {
+            text: wp.name,
+            color: wp.color,
+            background: Mode::Waypoints,
+            dimension: wp.dimension,
+            x: wp.x,
+            y: wp.y,
+            z: wp.z,
+            biome: wp.biome,
+            rename: Some((wp.dimension, wp.x, wp.z)),
+        });
+        runtime::set_text_input(true);
+    } else if inside(mouse, delete) {
+        controller.remove_waypoint(&st.world, wp.dimension, wp.x, wp.z);
+        reload_waypoints(controller, st);
+        st.waypoint_selected = None;
+    } else if inside(mouse, show) {
+        controller.choose_dimension(true, wp.dimension);
+        st.camera
+            .snap([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
+        st.mode = Mode::Map;
+        runtime::set_waypoint_background_transparent(false);
+    } else if inside(mouse, share) {
+        let shared = SharedWaypoint::from_waypoint(&wp);
+        st.share = Some(ShareDialog {
+            message: shared.encode(),
+            players: sharing::recipients(host),
+            scroll: ListScroll::default(),
+        });
+    }
+}
+
+fn name_press(
+    controller: &runtime::Controller,
+    st: &mut State,
+    mouse: [f32; 2],
+    [width, height]: [f32; 2],
+    button: i32,
+) {
+    if button != 0 {
+        return;
+    }
+    let rect = name_form_rect(width, height);
+    let (save, cancel) = name_form_buttons(rect);
+    if inside(mouse, save) {
+        save_name_form(controller, st);
+        return;
+    }
+    if inside(mouse, cancel) {
+        if let Some(form) = st.name_form.take() {
+            st.mode = form.background;
+            runtime::set_text_input(false);
+            runtime::set_waypoint_background_transparent(st.mode == Mode::Waypoints);
+        }
+        return;
+    }
+    if let Some(form) = &mut st.name_form {
+        for (i, &color) in runtime::WAYPOINT_COLORS.iter().enumerate() {
+            if inside(mouse, color_swatch_rect(rect, i)) {
+                form.color = color;
+                return;
+            }
+        }
+    }
+}
+
+fn save_name_form(controller: &runtime::Controller, st: &mut State) {
+    let Some(form) = st.name_form.take() else {
+        return;
+    };
+    let name = form.text.trim();
+    if !name.is_empty() && !st.world.is_empty() {
+        if let Some((dim, x, z)) = form.rename {
+            controller.update_waypoint(&st.world, dim, x, z, name, form.color);
+        } else {
+            controller.add_waypoint(Waypoint {
+                world: st.world.clone(),
+                dimension: form.dimension,
+                x: form.x,
+                y: form.y,
+                z: form.z,
+                name: name.to_owned(),
+                color: form.color,
+                icon: WaypointIcon::Letter,
+                biome: form.biome,
+                show_3d: true,
+            });
+        }
+        reload_waypoints(controller, st);
+    }
+    st.mode = form.background;
+    runtime::set_text_input(false);
+    runtime::set_waypoint_background_transparent(st.mode == Mode::Waypoints);
+}
+
+fn cache_press(
+    controller: &runtime::Controller,
+    st: &mut State,
+    mouse: [f32; 2],
+    [width, height]: [f32; 2],
+    button: i32,
+    title: bool,
+) {
+    if button != 0 {
+        return;
+    }
+    if inside(mouse, cache_footer(width, height, 3)) {
+        if title {
+            st.caches.title_open = false;
+        } else {
+            st.mode = Mode::Map;
+        }
+        return;
+    }
+    let Some(snapshot) = st.caches.displayed.clone() else {
+        return;
+    };
+    if inside(mouse, [width - 92.0, 10.0, 80.0, 18.0]) {
+        controller.caches.refresh(|_| Ok(()));
+        return;
+    }
+    let rows = cache_rows(height);
+    let max = snapshot.entries.len().saturating_sub(rows);
+    let start = st.caches.scroll.offset(max);
+    if inside(mouse, cache_page_button(width, false)) {
+        st.caches.scroll.scroll(rows as f64, max);
+        return;
+    }
+    if inside(mouse, cache_page_button(width, true)) {
+        st.caches.scroll.scroll(-(rows as f64), max);
+        return;
+    }
+    if inside(mouse, cache_scrollbar(width, height)) {
+        st.caches.scrollbar_grab = Some(mouse[1]);
+        cache_scroll_to(st, width, height, mouse[1], snapshot.entries.len());
+        return;
+    }
+    for (i, entry) in snapshot.entries.iter().skip(start).take(rows).enumerate() {
+        if inside(mouse, cache_row(width, i)) {
+            st.caches.selected = Some(entry.file.clone());
+            st.caches.confirm = None;
+            st.caches.confirm_delete = None;
+            return;
+        }
+    }
+    let Some(selected) = snapshot
+        .entries
+        .iter()
+        .find(|e| Some(&e.file) == st.caches.selected.as_ref())
+        .cloned()
+    else {
+        return;
+    };
+    if inside(mouse, cache_footer(width, height, 0))
+        && let Some(world) = selected.world.clone()
+    {
+        if st.caches.confirm.as_deref() == Some(&selected.file) {
+            st.caches.confirm = None;
+            st.caches.deleting = false;
+            match controller.maps.rebuild_images(&world, &selected.file) {
+                Ok(rx) => st.caches.operation = Some(rx),
+                Err(err) => st.caches.message = Some(err),
+            }
+        } else {
+            st.caches.confirm = Some(selected.file);
+            st.caches.confirm_delete = None;
+        }
+    } else if inside(mouse, cache_footer(width, height, 1))
+        && !title
+        && let Some(world) = selected.world.clone()
+    {
+        open_preview(controller, st, selected.file, world, selected.name);
+    } else if inside(mouse, cache_footer(width, height, 2))
+        && let Some(deletion) = selected.deletion.clone()
+    {
+        if st.caches.confirm_delete.as_deref() == Some(&selected.file) {
+            st.caches.confirm_delete = None;
+            st.caches.deleting = true;
+            match controller.maps.delete_cache(deletion, &st.world) {
+                Ok(rx) => st.caches.operation = Some(rx),
+                Err(err) => st.caches.message = Some(err),
+            }
+        } else {
+            st.caches.confirm_delete = Some(selected.file);
+            st.caches.confirm = None;
+        }
+    }
+}
+
+fn open_preview(
+    controller: &runtime::Controller,
+    st: &mut State,
+    file: String,
+    world: String,
+    name: String,
+) {
+    let Some(dir) = crate::data_dir().map(|p| p.join("cache")) else {
+        return;
+    };
+    let (tx, rx) = mpsc::channel();
+    let waypoints = controller.waypoints(&world);
+    let labels = runtime::waypoint_labels(&waypoints, controller.settings().waypoint_letters);
+    let preview_world = world.clone();
+    let preview_file = file.clone();
+    let _ = thread::spawn(
+        move || match Preview::open(&dir, &preview_file, &preview_world) {
+            Ok(preview) => {
+                let _ = tx.send(PreviewUpdate::Ready(preview.dimensions, preview.position));
+            }
+            Err(e) => {
+                let _ = tx.send(PreviewUpdate::Error(e.to_string()));
+            }
+        },
+    );
+    st.caches.preview = Some(CachePreview {
+        file,
+        world,
+        name,
+        response: rx,
+        dimensions: Vec::new(),
+        dimension: Dimension::Overworld,
+        layer_index: 0,
+        position: None,
+        camera: Camera::new([0.0, 0.0], 1.0),
+        last_frame: Instant::now(),
+        waypoints,
+        labels,
+        menu: None,
+        info: None,
+        info_scroll: ListScroll::default(),
+        form: None,
+        error: None,
+        atlas: None,
+        preview_worker: None,
+        last_prepare: Instant::now(),
+    });
+}
+
+fn preview_press(
+    _controller: &runtime::Controller,
+    st: &mut State,
+    mouse: [f32; 2],
+    [sw, sh]: [f32; 2],
+    button: i32,
+) {
+    let Some(preview) = &mut st.caches.preview else {
+        return;
+    };
+    if button == 0 && inside(mouse, [8.0, 8.0, 74.0, 18.0]) {
+        st.caches.preview = None;
+        return;
+    }
+    if button == 0 && inside(mouse, [(sw - 154.0).max(8.0), 36.0, 146.0, 18.0]) {
+        preview.form = Some(PreviewForm::Coordinates {
+            text: String::new(),
+            invalid: false,
+        });
+        runtime::set_text_input(true);
+        return;
+    }
+    if button == 1 {
+        let rect = map_rect(sw, sh);
+        let view = large_view(0, preview.dimension, preview.layer(), &preview.camera, rect);
+        let block = view.block_at(f64::from(mouse[0]), f64::from(mouse[1]));
+        preview.menu = Some(Menu {
+            at: mouse,
+            block,
+            dimension: preview.dimension,
+            height: None,
+            height_approximate: true,
+            waypoint: None,
+            waypoint_dimension: None,
+        });
+    }
+}
+
+fn share_press(st: &mut State, screen: &ScreenView<'_>, button: i32) {
+    if button != 0 {
+        return;
+    }
+    let Some(dialog) = &st.share else {
+        return;
+    };
+    let panel = ShareDialog::panel([screen.rect[2], screen.rect[3]]);
+    if inside(screen.mouse, ShareDialog::cancel(panel)) {
+        st.share = None;
+        return;
+    }
+    if inside(screen.mouse, ShareDialog::all(panel)) {
+        sharing::queue(&st.world, dialog.message.clone(), None);
+        st.share = None;
+        return;
+    }
+    let rows = ShareDialog::visible_rows(panel);
+    let start = dialog
+        .scroll
+        .offset(dialog.players.len().saturating_sub(rows));
+    for (r, name) in dialog.players.iter().skip(start).take(rows).enumerate() {
+        if inside(screen.mouse, ShareDialog::player(panel, r)) {
+            sharing::queue(&st.world, dialog.message.clone(), Some(name));
+            st.share = None;
+            return;
+        }
+    }
+}
+
+fn show_cache_manager(controller: &runtime::Controller, st: &mut State, title: bool) {
+    st.mode = Mode::Caches;
+    st.caches.title_open = title;
+    st.caches.preview = None;
+    st.caches.confirm = None;
+    st.caches.confirm_delete = None;
+    st.caches.message = None;
+    controller.caches.refresh(|_| Ok(()));
+    runtime::set_waypoint_background_transparent(false);
+    runtime::set_text_input(false);
+}
+
+fn reload_waypoints(controller: &runtime::Controller, st: &mut State) {
+    st.waypoints = if st.world.is_empty() {
+        Vec::new()
+    } else {
+        controller.waypoints(&st.world)
+    };
+    st.waypoint_labels =
+        runtime::waypoint_labels(&st.waypoints, controller.settings().waypoint_letters);
+    world_markers::publish(&st.waypoints, &st.waypoint_labels, false);
+}
+
+// ---------------------------------------------------------------------------
+// Layout & formatting helpers
+// ---------------------------------------------------------------------------
+
+fn effective_dimension(selected: Dimension, actual: Dimension) -> Dimension {
+    if selected == Dimension::Player {
+        actual
+    } else {
+        selected
+    }
+}
+
+fn active_layer(dimension: Dimension, player_y: f64) -> Layer {
+    if dimension == Dimension::Nether && player_y < 120.0 {
+        Layer::Below(player_y.floor() as i32 + 1)
+    } else {
+        Layer::Surface
+    }
+}
+
+fn map_rect(width: f32, height: f32) -> [f32; 4] {
+    [0.0, 0.0, width, (height - 34.0).max(1.0)]
+}
+
+fn large_view(
+    session: u64,
+    dimension: Dimension,
+    layer: Layer,
+    camera: &Camera,
+    rect: [f32; 4],
+) -> View {
+    View {
+        session,
+        dimension,
+        layer,
+        center: camera.center,
+        span: [
+            f64::from(rect[2]) * camera.zoom,
+            f64::from(rect[3]) * camera.zoom,
+        ],
+        width: rect[2].max(1.0) as usize,
+        height: rect[3].max(1.0) as usize,
+        angle: 0.0,
+        round: false,
+        large: true,
+    }
+}
+
+fn tab_rect(width: f32, index: usize) -> [f32; 4] {
+    let tab_w = 88.0_f32.min((width - 140.0) / 4.0).max(48.0);
+    [8.0 + index as f32 * (tab_w + 4.0), 8.0, tab_w, 18.0]
+}
+
+fn cache_map_button(width: f32) -> [f32; 4] {
+    [(width - 116.0).max(8.0), 8.0, 108.0, 18.0]
+}
+
+fn waypoint_visible_rows(height: f32) -> usize {
+    (((height - 84.0).max(0.0) / 42.0) as usize).max(1)
+}
+
+fn waypoint_row_rect(width: f32, row: usize) -> [f32; 4] {
+    [
+        12.0,
+        34.0 + row as f32 * 42.0,
+        (width - 24.0).max(1.0),
+        40.0,
+    ]
+}
+
+fn waypoint_3d_rect(row: [f32; 4]) -> [f32; 4] {
+    [row[0] + row[2] - 36.0, row[1] + 11.0, 30.0, 18.0]
+}
+
+fn waypoint_actions(width: f32, height: f32) -> [[f32; 4]; 4] {
+    let y = height - 42.0;
+    let w = ((width - 36.0) / 4.0).clamp(60.0, 120.0);
+    [
+        [12.0, y, w, 18.0],
+        [16.0 + w, y, w, 18.0],
+        [20.0 + w * 2.0, y, w, 18.0],
+        [24.0 + w * 3.0, y, w, 18.0],
+    ]
+}
+
+fn name_form_rect(vw: f32, vh: f32) -> [f32; 4] {
+    let w = 340.0_f32.min(vw - 24.0);
+    [
+        (vw - w) * 0.5,
+        vh * 0.5 - NAME_FORM_HEIGHT * 0.5,
+        w,
+        NAME_FORM_HEIGHT,
+    ]
+}
+
+fn color_swatch_rect(rect: [f32; 4], index: usize) -> [f32; 4] {
+    [
+        rect[0] + 10.0 + index as f32 * 22.0,
+        rect[1] + 61.0,
+        18.0,
+        18.0,
+    ]
+}
+
+fn name_form_buttons(rect: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+    (
+        [
+            rect[0] + rect[2] - 174.0,
+            rect[1] + rect[3] - 24.0,
+            80.0,
+            18.0,
+        ],
+        [
+            rect[0] + rect[2] - 90.0,
+            rect[1] + rect[3] - 24.0,
+            80.0,
+            18.0,
+        ],
+    )
+}
+
+fn info_rect(sw: f32, sh: f32) -> [f32; 4] {
+    let w = 320.0_f32.min(sw - 24.0);
+    let h = 156.0_f32.min(sh - 24.0);
+    [(sw - w) * 0.5, (sh - h) * 0.5, w, h]
+}
+
+fn info_close(rect: [f32; 4]) -> [f32; 4] {
+    [
+        rect[0] + rect[2] - 90.0,
+        rect[1] + rect[3] - 26.0,
+        80.0,
+        18.0,
+    ]
+}
+
+fn cache_rows(height: f32) -> usize {
+    (((height - 122.0).max(0.0) / 48.0) as usize).clamp(1, 16)
+}
+
+fn cache_row(width: f32, index: usize) -> [f32; 4] {
+    [
+        12.0,
+        42.0 + index as f32 * 48.0,
+        (width - 38.0).max(1.0),
+        46.0,
+    ]
+}
+
+fn cache_page_button(width: f32, forwards: bool) -> [f32; 4] {
+    [
+        width - if forwards { 122.0 } else { 150.0 },
+        10.0,
+        24.0,
+        18.0,
+    ]
+}
+
+fn cache_scrollbar(width: f32, height: f32) -> [f32; 4] {
+    [
+        width - 20.0,
+        42.0,
+        8.0,
+        cache_rows(height) as f32 * 48.0 - 2.0,
+    ]
+}
+
+fn cache_footer(width: f32, height: f32, index: usize) -> [f32; 4] {
+    let w = ((width - 36.0) / 4.0).clamp(58.0, 120.0);
+    [12.0 + index as f32 * (w + 4.0), height - 54.0, w, 18.0]
+}
+
+fn cache_scroll_to(st: &mut State, _width: f32, height: f32, mouse_y: f32, count: usize) {
+    let rows = cache_rows(height);
+    let max = count.saturating_sub(rows);
+    let track = cache_scrollbar(0.0, height);
+    let bar = ListScrollbar::new(
+        track[1],
+        track[3],
+        rows,
+        count,
+        st.caches.scroll.offset(max),
+    );
+    let frac = ((mouse_y - track[1]) / (track[3] - bar.thumb_height).max(1.0)).clamp(0.0, 1.0);
+    st.caches
+        .scroll
+        .jump((frac * max as f32).round() as usize, max);
+}
+
+fn menu_items(menu: Menu, preview: bool) -> Vec<(&'static str, MenuAction)> {
+    let mut items = Vec::new();
+    items.push((
+        tr(
+            "Chunk and region info",
+            "Инфо о чанке и регионе",
+            "Infos chunk/région",
+            "Info chunk/región",
+            "Chunk-/Regionsinfo",
+        ),
+        MenuAction::Information,
+    ));
+    if !preview {
+        items.push((
+            tr(
+                "Copy coordinates",
+                "Копировать координаты",
+                "Copier les coordonnées",
+                "Copiar coordenadas",
+                "Koordinaten kopieren",
+            ),
+            MenuAction::Copy,
+        ));
+        items.push((
+            tr(
+                "Share coordinates",
+                "Поделиться координатами",
+                "Partager",
+                "Compartir",
+                "Teilen",
+            ),
+            MenuAction::Share,
+        ));
+    }
+    if menu.waypoint.is_some() {
+        items.push((
+            tr(
+                "Edit waypoint",
+                "Изменить вейпоинт",
+                "Modifier",
+                "Editar",
+                "Bearbeiten",
+            ),
+            MenuAction::Edit,
+        ));
+        items.push((
+            tr(
+                "Delete waypoint",
+                "Удалить вейпоинт",
+                "Supprimer",
+                "Eliminar",
+                "Löschen",
+            ),
+            MenuAction::Delete,
+        ));
+        if !preview {
+            items.push((
+                tr(
+                    "Toggle 3D",
+                    "3D метка",
+                    "Marqueur 3D",
+                    "Marca 3D",
+                    "3D-Markierung",
+                ),
+                MenuAction::Toggle3d,
+            ));
+            items.push((
+                tr(
+                    "Teleport",
+                    "Телепорт",
+                    "Téléporter",
+                    "Teletransportar",
+                    "Teleportieren",
+                ),
+                MenuAction::Teleport,
+            ));
+        }
+    } else {
+        items.push((
+            tr(
+                "Create waypoint",
+                "Создать вейпоинт",
+                "Créer un repère",
+                "Crear marcador",
+                "Wegpunkt erstellen",
+            ),
+            MenuAction::Waypoint,
+        ));
+        if !preview {
+            items.push((
+                tr(
+                    "Teleport here",
+                    "Телепортироваться сюда",
+                    "Téléporter ici",
+                    "Teletransportar aquí",
+                    "Hierher teleportieren",
+                ),
+                MenuAction::Teleport,
+            ));
+        }
+    }
+    items
+}
+
+fn action_icon(action: MenuAction) -> ButtonIcon {
+    match action {
+        MenuAction::Information => ButtonIcon::Info,
+        MenuAction::Copy | MenuAction::Share => ButtonIcon::Copy,
+        MenuAction::Waypoint => ButtonIcon::Add,
+        MenuAction::Edit => ButtonIcon::Edit,
+        MenuAction::Delete => ButtonIcon::Delete,
+        MenuAction::Toggle3d => ButtonIcon::Toggle,
+        MenuAction::Teleport => ButtonIcon::Teleport,
+        MenuAction::MoveView => ButtonIcon::Move,
+    }
+}
+
+fn menu_layout(
+    host: &dyn ClientHost,
+    [sw, sh]: [f32; 2],
+    menu: Menu,
+    items: &[(&'static str, MenuAction)],
+) -> ([f32; 4], Vec<[f32; 4]>) {
+    let mut width = 148.0_f32;
+    for (label, _) in items {
+        width = width.max(
+            host.text_width(&mod_api::Text::literal(*label))
+                .unwrap_or(0) as f32
+                + 32.0,
+        );
+    }
+    let height = MENU_HEADER + items.len() as f32 * MENU_ROW + 6.0;
+    let x = menu.at[0].min(sw - width - 4.0).max(4.0);
+    let y = menu.at[1].min(sh - height - 4.0).max(4.0);
+    let rows = (0..items.len())
+        .map(|i| {
+            [
+                x + 4.0,
+                y + MENU_HEADER + i as f32 * MENU_ROW,
+                width - 8.0,
+                MENU_ROW,
+            ]
+        })
+        .collect();
+    ([x, y, width, height], rows)
+}
+
+fn waypoint_near(waypoints: &[Waypoint], dim: Dimension, block: [i32; 2]) -> Option<&Waypoint> {
+    waypoints.iter().find(|wp| {
+        wp.dimension == dim && (wp.x - block[0]).abs() <= 4 && (wp.z - block[1]).abs() <= 4
+    })
+}
+
+fn localized_biome(host: &dyn ClientHost, id: &str) -> String {
+    let path = id.split_once(':').map_or(id, |(_, p)| p);
+    let key = format!("biome.minecraft.{path}");
+    host.translate(&key)
+        .unwrap_or_else(|| path.replace('_', " "))
+}
+
+fn inside(point: [f32; 2], rect: [f32; 4]) -> bool {
+    point[0] >= rect[0]
+        && point[1] >= rect[1]
+        && point[0] < rect[0] + rect[2]
+        && point[1] < rect[1] + rect[3]
+}
+
+fn fit_text(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(text) <= max_width {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        out.push(ch);
+        if measure(&format!("{out}…")) > max_width {
+            out.pop();
+            break;
+        }
+    }
+    if !out.is_empty() {
+        out.push('…');
+    }
+    out
+}

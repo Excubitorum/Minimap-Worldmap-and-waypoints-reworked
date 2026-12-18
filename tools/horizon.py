@@ -112,6 +112,8 @@ def reuse_base(base, home):
 
 
 def compiled_mod(patch, mod_id):
+    if (patch / 'native-api' / mod_id).is_dir():
+        return patch / 'native-api' / mod_id
     if patch.name == 'fnr':
         return patch.parent / 'native-api' / mod_id
     return patch / 'staged' / mod_id
@@ -159,6 +161,8 @@ def build(args):
         f'rustc-{PIN[:12]}-*/patch-workspace',
         f'{PIN[:12]}-*/stage-*/fnr/patch-workspace',
     ) for p in prebuilt.glob(pattern)]
+    candidates += [p for p in prebuilt.glob(f'{PIN[:12]}-*/stage-*')
+                   if (p / 'native-api' / manifest['id']).is_dir()]
     # The registry build route uses its own stage. Match the current archive
     # before considering the timestamps of legacy or other registry builds.
     sources = {name: compiled_source(name, path) for name, path in files.items()
@@ -196,6 +200,20 @@ def audit(record):
         raise ValueError('sources changed after native build; run tools/horizon.py check')
     patch = Path(record['patch'])
     home = Path(record['launcher_home'])
+    manifest, files = package.inputs()
+    declared_mixins = manifest['native'].get('mixin', [])
+    if not declared_mixins:
+        staged = compiled_mod(patch, manifest['id'])
+        for name, source in files.items():
+            if name.endswith('.rs') or name == 'Cargo.lock':
+                if (staged / name).read_bytes() != compiled_source(name, source):
+                    raise ValueError(f'compiled mod payload differs: {name}')
+        for name, expected in COMPAT['source_sha256'].items():
+            if digest(Path(record['source']) / name) != expected:
+                raise ValueError(f'original pinned SDK export changed: {name}')
+        if 'uses.json' not in files:
+            raise ValueError('pure-SDK package is missing uses.json')
+        return dict(status='ok', pure_sdk=True, injections=0, source_payloads_match=True)
     tools = list((home / 'native/tools').glob(f'{COMPAT["horizon_mixins_revision"][:12]}/patched-*/bin/horizon-mixins*'))
     tool = next((p for p in tools if p.is_file() and p.name in ('horizon-mixins', 'horizon-mixins.exe')), None)
     if tool is None:
@@ -203,9 +221,8 @@ def audit(record):
     plan = ROOT / 'target/sdk-audit-plan.json'
     run([tool, 'plan', '--workspace', patch / 'patch-workspace', '--mods', patch / 'patch-mods', '--out', plan], log=ROOT / 'target/sdk-plan.log')
     data = json.loads(plan.read_text())
-    manifest, files = package.inputs()
     actual = data.get('injections', [])
-    if data['schema'] != COMPAT['mixin_schema'] or {row['injection_id'] for row in actual} != {row['id'] for row in manifest['native']['mixin']}:
+    if data['schema'] != COMPAT['mixin_schema'] or {row['injection_id'] for row in actual} != {row['id'] for row in declared_mixins}:
         raise ValueError('SDK Mixins plan does not match the declared injection set')
     staged = compiled_mod(patch, manifest['id'])
     for name, source in files.items():
@@ -258,7 +275,7 @@ def main():
             if sdk.exists():
                 shutil.rmtree(sdk)
             shutil.copytree(template_sdk, sdk, copy_function=copy_link)
-        run(['cargo', 'test', '--manifest-path', str(Path(record['project']) / 'Cargo.toml'), '--lib'],
+        run(['cargo', 'test', '--manifest-path', str(Path(record['project']) / 'Cargo.toml'), '--lib', '--offline'],
             dict(os.environ, RUSTUP_TOOLCHAIN=COMPAT['sdk_rust'], CARGO_TARGET_DIR=str(ROOT / 'target/sdk-api-tests')), ROOT / 'target/sdk-api-tests.log')
         record['sdk_crate_tests'] = True
     print(json.dumps(record, indent=2))

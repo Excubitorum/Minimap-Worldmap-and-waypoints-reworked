@@ -16,10 +16,10 @@ def main():
     before = Path(first['file']).read_bytes()
     assert package.package()['sha256'] == hashlib.sha256(before).hexdigest()
     manifest, sources = package.inputs()
-    # These integrations have moved to public hooks. Keep the released
-    # boundary from silently regaining their engine patches/helper payloads.
-    retired = {'map-key', 'map-disconnect', 'map-resources', 'waypoints-no-blur'}
-    assert retired.isdisjoint(row['id'] for row in manifest['native']['mixin'])
+    compat = json.loads((package.ROOT / 'compatibility.json').read_text())
+    # Pure-SDK boundary: no engine modules or mixin injections.
+    assert manifest['native'].get('mixin', []) == []
+    assert manifest['native'].get('module', []) == []
     assert {'src/key.rs', 'src/disconnect.rs', 'src/atlas.rs',
             'src/menu_background.rs'}.isdisjoint(sources)
     with zipfile.ZipFile(first['file']) as archive:
@@ -27,6 +27,11 @@ def main():
         assert set(archive.namelist()) == set(sources)
         assert 'horizon-native.json' not in archive.namelist()
         assert not any(n.endswith('.hnmod') or '/.horizon/' in n for n in archive.namelist())
+        assert 'uses.json' in archive.namelist()
+        uses = json.loads(archive.read('uses.json').decode())
+        assert uses['schema'] == 1
+        assert uses['made_for'] == compat['horizon_revision']
+        assert uses['entries']
         for name, source in sources.items():
             assert archive.read(name) == source.read_bytes(), name
         cargo = tomllib.loads(archive.read('Cargo.toml').decode())

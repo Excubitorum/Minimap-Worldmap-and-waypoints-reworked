@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.19 — pure official Horizon SDK and vanilla UI
+
+- Complete the migration to Horizon's official `api = "0.2"` native SDK with zero `[[native.module]]` entries and zero `[[native.mixin]]` injections.
+- Pack `uses.json` for Horizon's API-surface compatibility check (`cargo-horizon-mod fits`) so future Nightly updates can rebuild the mod automatically without an exact engine-revision pin whenever the API items it uses remain unchanged.
+- Target Horizon Nightly `2026-12-13 · 7ec3f5b` and Launcher `0.2.110`.
+- Restyle the map screens, dialogs, and cache manager with vanilla Minecraft sprites (menu backgrounds, separators, scrollers, text fields, popups, tooltips, buttons, and row outlines) while keeping all colour icons, thumbnails, and map markers.
+- Replace engine-internal rendering/sampling with `native/textures.rs` (bounded dynamic GUI textures within the 4 MiB / 1024×1024 budget), `native/sampler.rs` (public chunk/LOD/tint reads), and `native/frontend.rs` (pure `ClientHost` + `DrawContext` UI).
+- Document accepted pure-SDK trade-offs: title-screen cache manager uses `W`/`S` badges because `create_dynamic_texture` is `WorldOnly`; no title-screen gamepad mixins; top-right minimap offsets below `hud_layer_bounds("minecraft:effects")`; `.mwwr` cache without direct `.mca` reads; `/tp` via `send_chat`.
+
 ## 0.7.18 — reuse local save terrain
 
 - Target the signed SDK for Horizon Nightly `2026-11-22 · f1bb66f` (21:01 UTC).

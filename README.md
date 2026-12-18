@@ -1,14 +1,21 @@
 # Minimap, Worldmap and waypoints reworked
 
 A native Horizon mod by daniliammo, continued as [Gurov08ruS](https://github.com/Gurov08ruS).
-Version **0.7.18** uses Horizon's signed native SDK and the modern
-flat **`.hmod`** format. It includes the cache manager, LOD colour fixes and
-configurable two-letter waypoint markers. Earlier **0.6.1** packages use the legacy `.hnmod` format for the older game.
+Version **0.7.19** runs **100% on Horizon's official `api = "0.2"` native SDK** (zero engine modules, zero mixin injections) in the modern flat **`.hmod`** format with `uses.json` for cross-version compatibility across Nightly updates. It includes the cache manager, LOD colour fixes, vanilla Minecraft UI styling (keeping all icons and thumbnails), and configurable two-letter waypoint markers. Earlier **0.6.1** packages use the legacy `.hnmod` format for the older game.
 Use the current `.hmod` source package with the current launcher. See [CHANGELOG.md](CHANGELOG.md).
 
 <p align="center">
   <img src="assets/icon.png" width="128" alt="Minimap, Worldmap and waypoints reworked mod icon">
 </p>
+
+## New in 0.7.19
+
+Built against Horizon Nightly **2026-12-13 · `7ec3f5b`** and Launcher **0.2.110**.
+
+- **Official Horizon SDK only (no exact-version pin):** All four `[[native.module]]` entries and all twelve `[[native.mixin]]` injections have been removed. The package carries `uses.json`, allowing Horizon Launcher to check API compatibility and rebuild the mod automatically on future Nightly builds without pinning to a single game commit.
+- **Dynamic textures, sampling, and UI via public SDK:** New `native/textures.rs`, `native/sampler.rs`, and `native/frontend.rs` drive the minimap, world map, waypoints, dialogs, and cache manager exclusively through `ClientHost` and `DrawContext`.
+- **Vanilla Minecraft UI:** Menus, lists, separators, scrollers, text fields, popups, tooltips, buttons, and selected-row highlights use Horizon's resource-pack-aware vanilla sprites while preserving all colour icons, world/server badges, biome/portal pictograms, and player markers.
+- **Pure-SDK trade-offs:** Because `create_dynamic_texture` is `WorldOnly`, cache thumbnails and offline preview render inside a world while the title-screen cache manager lists, deletes, and rebuilds caches with fallback `W`/`S` badges. Title-screen gamepad mixins and direct `.mca` deduplication are removed; the top-right minimap avoids `hud_layer_bounds("minecraft:effects")`; and waypoint teleportation sends `/tp` through `send_chat` (enforced by server permissions).
 
 ## New in 0.7.18
 

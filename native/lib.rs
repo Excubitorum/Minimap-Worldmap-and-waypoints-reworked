@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use mod_api::{self, Hooks, KeyRegistration, Registrar, RegistrationContext, SettingSpec};
 pub mod appearance;
+pub mod frontend;
 pub mod palette;
 pub mod runtime;
+pub mod sampler;
 pub mod sharing;
+pub mod textures;
 pub mod world_markers;
 use mod_api::*;
 
 #[derive(Default)]
 struct Mod;
 use std::{
-    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
         Mutex, OnceLock,
@@ -23,28 +25,7 @@ type Settings = runtime::minimap::Settings;
 static INITIAL: OnceLock<Settings> = OnceLock::new();
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static MIRROR: OnceLock<Mutex<Settings>> = OnceLock::new();
-static REFRESH_OPTIONS: AtomicBool = AtomicBool::new(false);
 static OPEN_CACHES: AtomicBool = AtomicBool::new(false);
-type ArrivedChunks = BTreeMap<runtime::Dimension, BTreeSet<(i32, i32)>>;
-static ARRIVED_CHUNKS: Mutex<ArrivedChunks> = Mutex::new(BTreeMap::new());
-
-/// Routes public screen callbacks into the state shared with the terrain
-/// renderer and the controller's Back action.
-pub struct ScreenFrontend {
-    pub draw:
-        fn(&runtime::Controller, &dyn ClientHost, &mut dyn DrawContext, &ScreenView<'_>, bool),
-    pub press: fn(&runtime::Controller, &dyn ClientHost, &ScreenView<'_>, bool, i32) -> bool,
-    pub drag: fn(&runtime::Controller, &ScreenView<'_>, bool, i32, [f32; 2]) -> bool,
-    pub scroll: fn(&runtime::Controller, &dyn ClientHost, &ScreenView<'_>, bool, [f64; 2]) -> bool,
-    pub key: fn(&runtime::Controller, &dyn ClientHost, &ScreenView<'_>, bool, &str) -> bool,
-    pub character: fn(bool, char) -> bool,
-}
-
-static SCREEN_FRONTEND: OnceLock<ScreenFrontend> = OnceLock::new();
-
-pub fn install_screen_frontend(frontend: ScreenFrontend) {
-    SCREEN_FRONTEND.get_or_init(|| frontend);
-}
 
 fn screen_scope(host: &dyn ClientHost, screen: &ScreenView<'_>) -> Option<bool> {
     if !host.on(runtime::MOD_ID) {
@@ -95,35 +76,6 @@ fn persist_preferences(host: &dyn ClientHost, controller: &runtime::Controller, 
         host.set_setting(runtime::MOD_ID, key, value);
     }
     *kept = current;
-    if !writes.is_empty() {
-        REFRESH_OPTIONS.store(true, Ordering::Release);
-    }
-}
-
-pub fn take_refresh_options() -> bool {
-    REFRESH_OPTIONS.swap(false, Ordering::AcqRel)
-}
-
-pub fn take_open_caches() -> bool {
-    OPEN_CACHES.swap(false, Ordering::AcqRel)
-}
-
-pub fn note_client_chunk(dimension: &str, [x, z]: [i32; 2]) {
-    let dimension = runtime::Dimension::from_id(dimension);
-    if dimension != runtime::Dimension::Player {
-        ARRIVED_CHUNKS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(dimension)
-            .or_default()
-            .insert((x, z));
-    }
-}
-
-pub fn take_client_chunks(dimension: runtime::Dimension) -> BTreeSet<(i32, i32)> {
-    std::mem::take(&mut *ARRIVED_CHUNKS.lock().unwrap_or_else(|e| e.into_inner()))
-        .remove(&dimension)
-        .unwrap_or_default()
 }
 
 pub fn world_identity(host: &dyn ClientHost) -> Option<String> {
@@ -275,7 +227,7 @@ impl Hooks for Mod {
 
     fn client_chunk_load(&self, host: &mut dyn ClientHost, event: &mut ClientChunkLoadEvent<'_>) {
         if host.on(runtime::MOD_ID) {
-            note_client_chunk(event.dimension, event.chunk);
+            frontend::note_chunk_load(event.chunk);
         }
     }
 
@@ -373,6 +325,10 @@ impl Hooks for Mod {
         }
         if let Some(controller) = controller() {
             persist_preferences(host, controller, false);
+            if OPEN_CACHES.swap(false, Ordering::AcqRel) {
+                frontend::open_cache_manager_from_settings(host, controller);
+            }
+            frontend::update(host, controller);
         }
         sharing::flush(host);
         let playing = host.playing();
@@ -408,6 +364,22 @@ impl Hooks for Mod {
         }
     }
 
+    fn render_frame(&self, host: &dyn ClientHost, _event: &mut RenderFrameEvent) -> Flow {
+        if host.on(runtime::MOD_ID) && frontend::is_gui_only(host) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        if host.on(runtime::MOD_ID)
+            && let Some(controller) = controller()
+        {
+            frontend::draw_minimap(host, event.draw, controller.settings());
+        }
+    }
+
     fn gui_layer_post(&self, host: &dyn ClientHost, event: &mut GuiLayerPostEvent<'_>) {
         // This layer ends immediately before the built-in minimap and corner HUD.
         if event.layer == "minecraft:boss_overlay"
@@ -420,10 +392,9 @@ impl Hooks for Mod {
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
         if let Some(title) = screen_scope(host, event.screen)
-            && let Some(frontend) = SCREEN_FRONTEND.get()
             && let Some(controller) = controller()
         {
-            (frontend.draw)(controller, host, event.draw, event.screen, title);
+            frontend::draw_screen(controller, host, event.draw, event.screen, title);
         }
     }
 
@@ -433,9 +404,8 @@ impl Hooks for Mod {
         event: &mut ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
         if let Some(title) = screen_scope(host, event.screen)
-            && let Some(frontend) = SCREEN_FRONTEND.get()
             && let Some(controller) = controller()
-            && (frontend.press)(controller, host, event.screen, title, event.button)
+            && frontend::press(controller, host, event.screen, title, event.button)
         {
             Flow::Cancel
         } else {
@@ -449,9 +419,7 @@ impl Hooks for Mod {
         event: &mut ScreenMouseDraggedPreEvent<'_>,
     ) -> Flow {
         if let Some(title) = screen_scope(host, event.screen)
-            && let Some(input) = SCREEN_FRONTEND.get()
-            && let Some(controller) = controller()
-            && (input.drag)(controller, event.screen, title, event.button, event.delta)
+            && frontend::drag(event.screen, title, event.button, event.delta)
         {
             Flow::Cancel
         } else {
@@ -465,9 +433,8 @@ impl Hooks for Mod {
         event: &mut ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         if let Some(title) = screen_scope(host, event.screen)
-            && let Some(input) = SCREEN_FRONTEND.get()
             && let Some(controller) = controller()
-            && (input.scroll)(controller, host, event.screen, title, event.scroll)
+            && frontend::scroll(controller, host, event.screen, title, event.scroll)
         {
             Flow::Cancel
         } else {
@@ -481,9 +448,8 @@ impl Hooks for Mod {
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
         if let Some(title) = screen_scope(host, event.screen)
-            && let Some(input) = SCREEN_FRONTEND.get()
             && let Some(controller) = controller()
-            && (input.key)(controller, host, event.screen, title, event.key)
+            && frontend::key(controller, host, event.screen, title, event.key)
         {
             Flow::Cancel
         } else {
@@ -497,8 +463,7 @@ impl Hooks for Mod {
         event: &mut ScreenCharTypedPreEvent<'_>,
     ) -> Flow {
         if let Some(title) = screen_scope(host, event.screen)
-            && let Some(input) = SCREEN_FRONTEND.get()
-            && (input.character)(title, event.c)
+            && frontend::character(title, event.c)
         {
             Flow::Cancel
         } else {
@@ -518,11 +483,8 @@ impl Hooks for Mod {
         let _ = event;
         world_markers::clear();
         sharing::update_world("");
+        frontend::on_disconnect();
         runtime::CLIENT_EVENTS.disconnected();
-        ARRIVED_CHUNKS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
     }
     fn client_resources_reloaded(
         &self,
@@ -533,13 +495,15 @@ impl Hooks for Mod {
         if host.on(runtime::MOD_ID) {
             appearance::refresh(host);
         }
+        frontend::on_resources_reloaded();
         runtime::CLIENT_EVENTS.resources_reloaded();
     }
     fn client_stopping(
         &self,
-        _host: &mut dyn mod_api::ClientHost,
+        host: &mut dyn mod_api::ClientHost,
         _event: &mut mod_api::ClientStoppingEvent,
     ) {
+        textures::clear_now(host);
         palette::shutdown();
         runtime::shutdown();
     }

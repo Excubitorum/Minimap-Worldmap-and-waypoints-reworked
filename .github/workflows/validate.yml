@@ -55,7 +55,7 @@ jobs:
       - name: Prepare the pinned launcher and installed Nightly
         run: |
           mkdir -p target/ci/launcher target/ci/nightly-index
-          gh release download 'launcher@0.2.103' --repo horizon-rust/horizon --pattern horizon-launcher-linux-x86_64.AppImage --dir target/ci/launcher --clobber
+          gh release download 'launcher@0.2.110' --repo horizon-rust/horizon --pattern horizon-launcher-linux-x86_64.AppImage --dir target/ci/launcher --clobber
           chmod +x target/ci/launcher/horizon-launcher-linux-x86_64.AppImage
           cd target/ci/launcher
           ./horizon-launcher-linux-x86_64.AppImage --appimage-extract > extract.log

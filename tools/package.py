@@ -34,7 +34,11 @@ def inputs():
              'src/sharing.rs': ROOT / 'native/sharing.rs',
              'src/world_markers.rs': ROOT / 'native/world_markers.rs',
              'src/appearance.rs': ROOT / 'native/appearance.rs',
+             'src/textures.rs': ROOT / 'native/textures.rs',
+             'src/sampler.rs': ROOT / 'native/sampler.rs',
+             'src/frontend.rs': ROOT / 'native/frontend.rs',
              'src/runtime.rs': BUNDLE / 'runtime.rs',
+             'uses.json': ROOT / 'native/uses.json',
              'icon.png': ROOT / 'assets/icon.png'}
     for row in native.get('module', []) + native.get('mixin', []):
         path = row.get('source', row.get('helper'))
@@ -63,6 +67,9 @@ def inputs():
     for name, path in files.items():
         if path.is_symlink() or not path.is_file():
             raise ValueError(f'payload must be a regular source file: {name}')
+    uses = json.loads((ROOT / 'native/uses.json').read_text())
+    if uses.get('schema') != 1 or uses.get('made_for') != compat['horizon_revision'] or not uses.get('entries'):
+        raise ValueError('native/uses.json does not match compatibility.json pin')
     return manifest, files
 
 

@@ -1,21 +1,21 @@
 {
-  "horizon_revision": "f1bb66f353cf67f2aa4665293fc75c8d91186fc7",
+  "horizon_revision": "7ec3f5b46c2cd06bff377e8080bffef3e7edff19",
   "source_sha256": {
-    "crates/horizon-client-render/src/lod.rs": "918dc36d030d228fe23ef37aba0441abf6b67a922b25d5d42420f3fcff3e21d2",
-    "crates/horizon-client/src/game.rs": "b5adab542ec673a8ea926bc90fcaab6a15193be24a0bbafeba5213b504a2cf21",
-    "crates/horizon-client/src/game/native_hooks/base.rs": "5c0dba16163288c3b546e8590f868b8b2780d84ab7111464927d60bbc63e5e72",
+    "crates/horizon-client-render/src/lod.rs": "399a666ac88244fcfa49650ed648f0ee965262c219ec3db94f1b8956453bff69",
+    "crates/horizon-client/src/game.rs": "d6c30f33f7884bd37a99ede658eed5ef3b7059d694a375ac803f0191d90e9f00",
+    "crates/horizon-client/src/game/native_hooks/base.rs": "b795964fb88966b702652ee6ccb078cd02e2b325153b52f4cb1781197d9e1dec",
     "crates/horizon-client/src/game/native_hooks/gui_render_post.rs": "f494f2a3006d24accab291f3b676f9c92a6c94a328faa401713a8229b7690f7a",
     "crates/horizon-client/src/game/native_hooks/render_frame_pre.rs": "1cc3249385b7666bc72df39f6ad4e40e2cfd256db07a7e1b2b1f2a6d09d9c08e",
     "crates/horizon-client/src/game/native_hooks/render_gui_post.rs": "7fc72e25d73e462a1781ab824754e2dc8fc585001407fc5a593e6f2a48e5d10b",
-    "crates/horizon-client/src/game/network/remote/mod.rs": "f8f753ea6be95b00f17d3c4c2e8163115994fae94449a6de016a506dfbbfce69",
+    "crates/horizon-client/src/game/network/remote/mod.rs": "af96366c64d90a43756906b4475001a2070c873c96a4273d472c1e963b5ed857",
     "crates/horizon-client/src/game/interface/extras.rs": "7a527a1008b1eee355b785833e7c50ce790e52a6d02287637ad1477e6bcf4c35",
-    "crates/horizon-client/src/game/items/potions.rs": "ff56adc254c891aa41918bbd30f26a956a02cb162c724fb4fa63766ab79e897a",
-    "crates/horizon-client/src/game/interface/pad_menu.rs": "b886b3cbd970bd9e235253e307529e5596cfa768e246b902543800c1f0777c5b",
-    "crates/horizon-client/src/game/interface/pad/mod.rs": "3998cbf15ae6dfd692079cfd6ef15daf56eab3f62824bac5a453dce111480936",
+    "crates/horizon-client/src/game/items/potions.rs": "06c8ca8b8ec0b29f995dd0a1f7be01a88f3233e0de60493ef9e1dbdf2ef9b5da",
+    "crates/horizon-client/src/game/interface/pad_menu.rs": "8858c7a6361747c661df3b7bc97b5e86f77949963896efc0eeba32206b0e7fc0",
+    "crates/horizon-client/src/game/interface/pad/mod.rs": "2350aa7549cb00eb4615e79053f983283d5289da0484b50ebfd9e5d68fa15214",
     "crates/horizon-client/src/game/interface/pad_actions.rs": "37aaafa32d3de3936f4056102c8c1389a4013b05b9ce8927b00992bfc005cbbc",
-    "crates/horizon-client/src/save.rs": "c712fb1cd642a7be0bc9516f8da083836a7831259a7b479229a01e558938740a",
-    "crates/horizon-world/src/region.rs": "eaa75566528e440d0d9ecdc9316847a1c92a51a88450b49edd1964957e1ec5d7",
-    "crates/horizon-client-render/src/chunk.rs": "8c3cb6c80d5bb7f43c531c4b439580a5e85b7a00b3b03dcd74e9977d94bd960a"
+    "crates/horizon-client/src/save.rs": "95a5b7a7c8d0469a13a23fc5d3e8103d8a441a7c1f688d79dc85dc470cd0f012",
+    "crates/horizon-world/src/region.rs": "02179fc38e41300e9156dbe02a4836f455ca18d4d26ccd107a09702d8f163e8e",
+    "crates/horizon-client-render/src/chunk.rs": "bd66aa67651f9732fec9567948513e044a82f69a9cbd7c57322687f9613fcbed"
   },
   "horizon_repository": "https://github.com/horizon-rust/horizon",
   "horizon_mixins_repository": "https://github.com/horizon-rust/horizon-mixins",
@@ -24,5 +24,5 @@
   "sdk_package_format": 6,
   "game": "26.3",
   "mixin_schema": 6,
-  "nightly_version": "nightly-2026-11-22-f1bb66f"
+  "nightly_version": "nightly-2026-12-13-7ec3f5b"
 }
