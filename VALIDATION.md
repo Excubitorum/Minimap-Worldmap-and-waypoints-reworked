@@ -12,17 +12,17 @@ schema 1, 722 entries). `cargo-horizon-mod build` reported
 Validation results:
 - `cargo fmt --all -- --check` and `rustfmt --edition 2024 --check --config skip_children=true native/*.rs` — passed.
 - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
-- `cargo test --workspace --locked --offline` — passed (144 runtime tests, 1 audit test, 3 manual benchmarks ignored).
-- SDK crate `cargo test --lib --offline` (Rust `1.99.1`) — passed (158 tests, 0 failed, 3 ignored), including new regressions for full-queue nearest-chunk prioritization, expanded fallback palette, biome-aware LOD surface fallbacks, grayscale-base biome tinting without double-tinting, linear-to-sRGB LUT accuracy, and minimap material-colour/round-clipping preservation.
+- `cargo test --workspace --locked --offline` — passed (145 runtime tests, 1 audit test, 3 manual benchmarks ignored).
+- SDK crate `cargo test --lib --offline` (Rust `1.99.1`) — passed (159 tests, 0 failed, 3 ignored), including regressions for default-zoom level-0 detail, far-pan/return survival, full-queue nearest-chunk prioritization, expanded fallback palette, biome-aware LOD surface fallbacks, grayscale-base biome tinting without double-tinting, linear-to-sRGB LUT accuracy, and minimap material-colour/round-clipping preservation.
 - `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, deterministic packaging, `uses.json` schema/pin check, 5 locales, installer fixture).
 - `cargo-horizon-mod check target/minimap_worldmap_waypoints_reworked-0.8.0.hmod --json` — passed (`"ok":true`, `"kind":"native-mod"`).
 - `cargo-horizon-mod fits target/minimap_worldmap_waypoints_reworked-0.8.0.hmod --build 7ec3f5b46c2cd06bff377e8080bffef3e7edff19` — passed (`made for`).
-- `python3 tools/horizon.py test` & `python3 tools/test_stage.py` — passed (`native-7ec3f5b-d2478e8dec4b`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`, `original_checkout_unchanged: true`).
+- `python3 tools/horizon.py test` & `python3 tools/test_stage.py` — passed (`native-7ec3f5b-1472405b44cc`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`, `original_checkout_unchanged: true`).
 
 Live in-game GUI rendering, visual comparison with resource packs, live LOD/region streaming in a real world, and macOS/Windows execution remain unverified in this headless environment (no licensed account sign-in in the isolated launcher).
 
-Archive `target/minimap_worldmap_waypoints_reworked-0.8.0.hmod`, 432,082 bytes.
-SHA-256 `ec71126a5f19d7ba0b4537abb130261a4f37782e115601ec96933710c39c5c95`.
+Archive `target/minimap_worldmap_waypoints_reworked-0.8.0.hmod`, 434,039 bytes.
+SHA-256 `c037e7ae859396b30201e5122a9b632ef242013157e380dd4855a6bd77813774`.
 
 ## 0.7.19 — pure official Horizon SDK (`uses.json`) and vanilla UI
 

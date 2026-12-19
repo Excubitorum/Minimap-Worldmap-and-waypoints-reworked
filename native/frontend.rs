@@ -447,14 +447,19 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
 
         let view_dim = effective_dimension(settings.world_dimension, st.actual_dimension);
         let layer = active_layer(view_dim, st.player_pos[1]);
-        let current_view = if st.world_map_open && st.mode == Mode::Map {
+        let (current_view, target_view) = if st.world_map_open && st.mode == Mode::Map {
             let rect = map_rect(st.last_gui_size[0], st.last_gui_size[1]);
-            Some(large_view(st.session, view_dim, layer, &st.camera, rect))
+            (
+                Some(large_view(st.session, view_dim, layer, &st.camera, rect)),
+                Some(large_target_view(
+                    st.session, view_dim, layer, &st.camera, rect,
+                )),
+            )
         } else {
-            None
+            (None, None)
         };
-        if let Some(ref view) = current_view {
-            controller.maps.request(view.clone());
+        if let (Some(view), Some(target)) = (&current_view, &target_view) {
+            controller.maps.request_ahead(view.clone(), target.clone());
         } else if settings.enabled {
             let mini_dim = effective_dimension(settings.mini_dimension, st.actual_dimension);
             let mini_layer = active_layer(mini_dim, st.player_pos[1]);
@@ -3264,6 +3269,30 @@ fn large_view(
         span: [
             f64::from(rect[2]) * camera.zoom,
             f64::from(rect[3]) * camera.zoom,
+        ],
+        width: rect[2].max(1.0) as usize,
+        height: rect[3].max(1.0) as usize,
+        angle: 0.0,
+        round: false,
+        large: true,
+    }
+}
+
+fn large_target_view(
+    session: u64,
+    dimension: Dimension,
+    layer: Layer,
+    camera: &Camera,
+    rect: [f32; 4],
+) -> View {
+    View {
+        session,
+        dimension,
+        layer,
+        center: camera.target,
+        span: [
+            f64::from(rect[2]) * camera.zoom_target,
+            f64::from(rect[3]) * camera.zoom_target,
         ],
         width: rect[2].max(1.0) as usize,
         height: rect[3].max(1.0) as usize,

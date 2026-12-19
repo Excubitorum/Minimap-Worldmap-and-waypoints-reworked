@@ -2411,6 +2411,46 @@ macro_rules! define_tests {
                 assert_eq!(&tile.pixels[4..7], &[0x38, 0x70, 0x40]);
                 assert_eq!(tile.heights[1], 45);
             }
+
+            #[test]
+            fn default_world_map_zoom_keeps_level_zero_detail_and_survives_far_pan_return() {
+                let mut cache = Cache::default();
+                cache.limit = 64 * 1024 * 1024;
+                let d = Dimension::Overworld;
+                for x in -4..4 {
+                    for z in -4..4 {
+                        cache.insert(d, Layer::Surface, [x, z], saved_tile());
+                        cache
+                            .save(
+                                record_key(d, Layer::Surface, x, z),
+                                cache.tiles[&(d, Layer::Surface, x, z)].1.clone(),
+                            )
+                            .unwrap();
+                    }
+                }
+                let mut near = view(d);
+                near.large = true;
+                near.width = 960;
+                near.height = 540;
+                near.span = [960.0, 540.0];
+                assert_eq!(Cache::overview_level(&near), 0);
+                finish_overviews(&mut cache, &near);
+                let first = cache.visual_atlas(&near, &near, None);
+                assert!(first.chunks.contains(&[0, 0]));
+                assert!(first.pages.len() <= 14);
+
+                let mut far = near.clone();
+                far.center = [200_000.0, 200_000.0];
+                far.span = [96_000.0, 54_000.0];
+                finish_overviews(&mut cache, &far);
+                let away = cache.visual_atlas(&far, &far, Some(&first));
+                assert!(away.chunks.is_empty());
+
+                finish_overviews(&mut cache, &near);
+                let returned = cache.visual_atlas(&near, &near, Some(&away));
+                assert!(returned.chunks.contains(&[0, 0]));
+                assert!(returned.pages.len() <= 14);
+            }
         }
     };
 }

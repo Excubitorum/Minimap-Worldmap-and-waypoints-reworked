@@ -257,16 +257,19 @@ fn parse_region_filename(name: &str) -> Option<[i32; 2]> {
     Some([rx.parse().ok()?, rz.parse().ok()?])
 }
 
+const MAX_QUEUED_REGIONS: usize = 32;
+
 /// Manages viewport-driven background Anvil `.mca` region decoding for the active local world.
 pub struct RegionReader {
     generation: Arc<AtomicU64>,
     focus: Arc<AtomicI64>,
+    active_bounds: Arc<Mutex<[i32; 4]>>,
     active_workers: Arc<AtomicUsize>,
-    remaining_regions: Arc<AtomicUsize>,
     palette: Arc<RwLock<PaletteTable>>,
     current_key: Option<(u64, PathBuf, Dimension, Layer, u64)>,
     available: HashMap<[i32; 2], PathBuf>,
-    enqueued: HashSet<[i32; 2]>,
+    in_flight: Arc<Mutex<HashSet<[i32; 2]>>>,
+    completed: Arc<Mutex<HashMap<[i32; 2], Option<[i32; 2]>>>>,
     queue: Arc<Mutex<Vec<([i32; 2], PathBuf)>>>,
 }
 
@@ -281,12 +284,13 @@ impl RegionReader {
         Self {
             generation: Arc::new(AtomicU64::new(0)),
             focus: Arc::new(AtomicI64::new(0)),
+            active_bounds: Arc::new(Mutex::new([0, 0, 0, 0])),
             active_workers: Arc::new(AtomicUsize::new(0)),
-            remaining_regions: Arc::new(AtomicUsize::new(0)),
             palette: Arc::new(RwLock::new(PaletteTable::default())),
             current_key: None,
             available: HashMap::new(),
-            enqueued: HashSet::new(),
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
+            completed: Arc::new(Mutex::new(HashMap::new())),
             queue: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -297,15 +301,25 @@ impl RegionReader {
 
     pub fn is_loading(&self) -> bool {
         self.active_workers.load(Ordering::Acquire) > 0
-            && self.remaining_regions.load(Ordering::Acquire) > 0
+            && !self
+                .in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
     }
 
     pub fn reset(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
-        self.remaining_regions.store(0, Ordering::Release);
         self.current_key = None;
         self.available.clear();
-        self.enqueued.clear();
+        self.in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.completed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
@@ -324,6 +338,7 @@ impl RegionReader {
         min_y: i32,
     ) {
         self.focus.store(pack_chunk(focus_chunk), Ordering::Relaxed);
+        *self.active_bounds.lock().unwrap_or_else(|e| e.into_inner()) = visible_regions;
         let Some(save_dir) = save_dir else {
             if self.current_key.is_some() {
                 self.reset();
@@ -358,37 +373,80 @@ impl RegionReader {
         }
 
         let [min_rx, max_rx, min_rz, max_rz] = visible_regions;
-        let mut newly_added = 0usize;
+        let focus_region = [focus_chunk[0].div_euclid(32), focus_chunk[1].div_euclid(32)];
+
+        // Prune queued regions that are now off-screen so workers immediately follow the camera.
         {
             let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            for (&rc, path) in &self.available {
-                if rc[0] >= min_rx
-                    && rc[0] <= max_rx
-                    && rc[1] >= min_rz
-                    && rc[1] <= max_rz
-                    && self.enqueued.insert(rc)
-                {
-                    guard.push((rc, path.clone()));
-                    newly_added += 1;
+            let mut flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            guard.retain(|(rc, _)| {
+                let keep = rc[0] >= min_rx.saturating_sub(1)
+                    && rc[0] <= max_rx.saturating_add(1)
+                    && rc[1] >= min_rz.saturating_sub(1)
+                    && rc[1] <= max_rz.saturating_add(1);
+                if !keep {
+                    flight.remove(rc);
                 }
+                keep
+            });
+        }
+
+        // Collect nearest visible regions that are missing or were evicted from RAM.
+        let mut candidates: Vec<(i64, [i32; 2], PathBuf)> = Vec::new();
+        {
+            let flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            let completed = self.completed.lock().unwrap_or_else(|e| e.into_inner());
+            for (&rc, path) in &self.available {
+                if rc[0] < min_rx || rc[0] > max_rx || rc[1] < min_rz || rc[1] > max_rz {
+                    continue;
+                }
+                if flight.contains(&rc) {
+                    continue;
+                }
+                if let Some(sample) = completed.get(&rc) {
+                    match sample {
+                        None => continue,
+                        Some(chunk) if maps.contains(dimension, layer, *chunk) => continue,
+                        Some(_) => {}
+                    }
+                }
+                let dx = i64::from(rc[0] - focus_region[0]);
+                let dz = i64::from(rc[1] - focus_region[1]);
+                candidates.push((dx * dx + dz * dz, rc, path.clone()));
             }
         }
-        if newly_added == 0 {
+        if candidates.is_empty() {
             return;
         }
-        self.remaining_regions
-            .fetch_add(newly_added, Ordering::AcqRel);
+        candidates.sort_unstable_by_key(|c| c.0);
+
+        let queued_now = {
+            let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            let mut flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            let room = MAX_QUEUED_REGIONS.saturating_sub(guard.len());
+            for (_, rc, path) in candidates.into_iter().take(room) {
+                if flight.insert(rc) {
+                    guard.push((rc, path));
+                }
+            }
+            guard.len()
+        };
+        if queued_now == 0 {
+            return;
+        }
 
         let max_workers = thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
         let active = self.active_workers.load(Ordering::Acquire);
-        let need = max_workers.saturating_sub(active).min(newly_added);
+        let need = max_workers.saturating_sub(active).min(queued_now);
         let my_gen = self.generation.load(Ordering::Acquire);
 
         for idx in 0..need {
             let generation = Arc::clone(&self.generation);
             let focus = Arc::clone(&self.focus);
+            let active_bounds = Arc::clone(&self.active_bounds);
             let active_workers = Arc::clone(&self.active_workers);
-            let remaining_regions = Arc::clone(&self.remaining_regions);
+            let in_flight = Arc::clone(&self.in_flight);
+            let completed = Arc::clone(&self.completed);
             let palette = Arc::clone(&self.palette);
             let queue = Arc::clone(&self.queue);
             active_workers.fetch_add(1, Ordering::AcqRel);
@@ -432,7 +490,7 @@ impl RegionReader {
                         let Some((rc, path)) = next else {
                             break;
                         };
-                        process_region_file(
+                        let (first_chunk, aborted) = process_region_file(
                             &path,
                             rc,
                             maps,
@@ -443,9 +501,19 @@ impl RegionReader {
                             &generation,
                             my_gen,
                             &focus,
+                            &active_bounds,
                             &palette,
                         );
-                        remaining_regions.fetch_sub(1, Ordering::AcqRel);
+                        if !aborted && generation.load(Ordering::Acquire) == my_gen {
+                            completed
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(rc, first_chunk);
+                        }
+                        in_flight
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&rc);
                     }
                 });
         }
@@ -571,12 +639,15 @@ fn process_region_file(
     generation: &AtomicU64,
     my_gen: u64,
     focus: &AtomicI64,
+    active_bounds: &Mutex<[i32; 4]>,
     palette: &RwLock<PaletteTable>,
-) {
+) -> (Option<[i32; 2]>, bool) {
     let Ok(bytes) = std::fs::read(path) else {
-        return;
+        return (None, false);
     };
     let focus_chunk = unpack_chunk(focus.load(Ordering::Relaxed));
+    let first_chunk: std::cell::Cell<Option<[i32; 2]>> = std::cell::Cell::new(None);
+    let aborted = std::cell::Cell::new(false);
     visit_region_bytes(
         &bytes,
         region,
@@ -584,10 +655,39 @@ fn process_region_file(
         min_y,
         focus_chunk,
         palette,
-        |chunk| maps.contains(dimension, layer, chunk),
-        || generation.load(Ordering::Acquire) != my_gen,
-        |chunk, tile| maps.submit_ready(session, dimension, layer, chunk, tile),
+        |chunk| {
+            if first_chunk.get().is_none() {
+                first_chunk.set(Some(chunk));
+            }
+            maps.contains(dimension, layer, chunk)
+        },
+        || {
+            if generation.load(Ordering::Acquire) != my_gen {
+                aborted.set(true);
+                return true;
+            }
+            let b = *active_bounds.lock().unwrap_or_else(|e| e.into_inner());
+            let out_of_view = region[0] < b[0].saturating_sub(1)
+                || region[0] > b[1].saturating_add(1)
+                || region[1] < b[2].saturating_sub(1)
+                || region[1] > b[3].saturating_add(1);
+            if out_of_view {
+                aborted.set(true);
+            }
+            out_of_view
+        },
+        |chunk, tile| {
+            if first_chunk.get().is_none() {
+                first_chunk.set(Some(chunk));
+            }
+            let ok = maps.submit_ready(session, dimension, layer, chunk, tile);
+            if !ok {
+                aborted.set(true);
+            }
+            ok
+        },
     );
+    (first_chunk.get(), aborted.get())
 }
 
 struct NbtSection {

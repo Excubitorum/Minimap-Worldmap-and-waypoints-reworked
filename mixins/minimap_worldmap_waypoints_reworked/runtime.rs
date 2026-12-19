@@ -6278,6 +6278,7 @@ pub mod maps {
                 worker: Some(worker),
             })
         }
+        #[cfg(test)]
         fn submit(
             &self,
             tile: Arc<Tile>,
@@ -7641,11 +7642,27 @@ pub mod maps {
             if pending > self.limit / 4 {
                 self.flush()?;
             }
-            while self.bytes() > self.limit / 2 {
+            let limit = if self.backing.is_some() {
+                self.limit / 2
+            } else {
+                self.limit
+            };
+            let active_view = self.overviews.goal.map(|(_, d, l, r, _, _, _)| (d, l, r));
+            while self.bytes() > limit {
                 let fine = self
                     .tiles
                     .iter()
-                    .min_by_key(|(_, (stamp, _))| *stamp)
+                    .min_by_key(|(key, (stamp, _))| {
+                        let visible = active_view.is_some_and(|(d, l, r)| {
+                            key.0 == d
+                                && key.1 == l
+                                && intersects(
+                                    r,
+                                    [i64::from(key.2) * 16, i64::from(key.3) * 16, 16, 16],
+                                )
+                        });
+                        (visible, *stamp)
+                    })
                     .map(|(key, (stamp, _))| (*key, *stamp));
                 let coarse = self
                     .lod_tiles
@@ -7686,8 +7703,11 @@ pub mod maps {
             {
                 return None;
             }
-            let capacity =
-                ((self.limit / 2).clamp(32 * 1024 * 1024, 64 * 1024 * 1024) / 1680).max(1);
+            let capacity = if self.backing.is_some() {
+                ((self.limit / 2).clamp(32 * 1024 * 1024, 64 * 1024 * 1024) / 1680).max(1)
+            } else {
+                (self.limit.clamp(64 * 1024 * 1024, 128 * 1024 * 1024) / 1680).max(1)
+            };
             if let Some((_, tile)) = self.overviews.tiles.get(&key) {
                 let tile = tile.clone();
                 self.overviews.remember(key, tile.clone(), capacity);
@@ -7753,7 +7773,7 @@ pub mod maps {
         fn rebuild_overview(
             &mut self,
             key: RecordKey,
-            shading: Option<&Shading>,
+            _shading: Option<&Shading>,
         ) -> io::Result<()> {
             let Some(d) = record_dimension(key) else {
                 return Ok(());
@@ -7761,17 +7781,8 @@ pub mod maps {
             let layer = overview_layer(key);
             let node = footprint(key);
             let mut image = if node.level == 0 {
-                if let Some(tile) = self.tile_at((d, layer, node.x, node.z)) {
-                    let pixels = shading
-                        .and_then(|s| {
-                            s.submit(
-                                tile.clone(),
-                                self.tile_at((d, layer, node.x, node.z.saturating_sub(1))),
-                                self.tile_at((d, layer, node.x.saturating_sub(1), node.z)),
-                            )
-                        })
-                        .and_then(|r| r.recv().ok())
-                        .unwrap_or_else(|| self.shaded_chunk(d, layer, [node.x, node.z]));
+                if self.tile_at((d, layer, node.x, node.z)).is_some() {
+                    let pixels = self.shaded_chunk(d, layer, [node.x, node.z]);
                     Overview {
                         pixels,
                         coverage: [u16::MAX; 256],
@@ -7839,7 +7850,11 @@ pub mod maps {
             {
                 self.overviews.wanted.insert(key);
             }
-            let capacity = (self.limit / 2).clamp(32 * 1024 * 1024, 64 * 1024 * 1024) / 1680;
+            let capacity = if self.backing.is_some() {
+                (self.limit / 2).clamp(32 * 1024 * 1024, 64 * 1024 * 1024) / 1680
+            } else {
+                self.limit.clamp(64 * 1024 * 1024, 128 * 1024 * 1024) / 1680
+            };
             self.overviews.bad.remove(&key);
             self.overviews.remember(key, Arc::new(image), capacity);
             self.clock += 1;
@@ -7862,10 +7877,10 @@ pub mod maps {
             let scale = (view.span[0] / view.width.max(1) as f64)
                 .max(view.span[1] / view.height.max(1) as f64);
             let mut level = scale.max(1.).log2().floor().clamp(0., 22.) as u8;
-            let region = view.atlas_region();
+            let visible = view.visible_region();
             while level < 22 {
                 let size = (16_i64 << level) as f64;
-                if (region[2] as f64 / size + 2.) * (region[3] as f64 / size + 2.) <= 3584. {
+                if (visible[2] as f64 / size + 2.) * (visible[3] as f64 / size + 2.) <= 3200. {
                     break;
                 }
                 level += 1;
@@ -8111,8 +8126,8 @@ pub mod maps {
                 self.overviews.modified = true;
             }
             let rebuilding = Instant::now();
-            for _ in 0..256 {
-                if rebuilding.elapsed() >= Duration::from_millis(6) {
+            for _ in 0..2048 {
+                if rebuilding.elapsed() >= Duration::from_millis(20) {
                     break;
                 }
                 let next = self
@@ -8187,6 +8202,8 @@ pub mod maps {
             let _timing = super::profiling::measure("visual-atlas");
             let previous =
                 previous.filter(|p| p.scope == (view.session, view.dimension, view.layer));
+            let visible = view.visible_region();
+            let target_visible = target.visible_region();
             let region = view.atlas_region();
             let future = target.atlas_region();
             let level = Self::overview_level(view);
@@ -8210,17 +8227,29 @@ pub mod maps {
                 .map(|(key, (_, tile))| (*key, tile.clone()))
                 .collect();
             candidates.sort_unstable_by_key(|(k, _)| {
+                let bounds = footprint(*k).bounds();
+                let onscreen = intersects(visible, bounds);
+                let on_target = intersects(target_visible, bounds);
+                let cx = bounds[0] + bounds[2] / 2;
+                let cz = bounds[1] + bounds[3] / 2;
+                let dist = (i128::from(cx) - view.center[0] as i128).pow(2)
+                    + (i128::from(cz) - view.center[1] as i128).pow(2);
+                let priority = if onscreen && k[5] == i32::from(level) {
+                    0
+                } else if on_target && k[5] == i32::from(fine) {
+                    1
+                } else if onscreen && k[5] >= i32::from(level) {
+                    2
+                } else if k[5] >= i32::from(level.max(fine)) + 4 {
+                    3
+                } else if k[5] == i32::from(level) {
+                    4
+                } else {
+                    5
+                };
                 (
-                    if k[5] >= i32::from(level.max(fine)) + 4 {
-                        0
-                    } else if k[5] == i32::from(fine) && intersects(future, footprint(*k).bounds())
-                    {
-                        1
-                    } else if k[5] == i32::from(level) {
-                        2
-                    } else {
-                        3
-                    },
+                    priority,
+                    dist,
                     std::cmp::Reverse(k[5]),
                     k[1],
                     std::cmp::Reverse(k[2]),
@@ -9573,6 +9602,8 @@ pub mod maps {
                     let mut serial = 0;
                     let mut atlas = None::<AtlasCache>;
                     let mut last_commit = Instant::now();
+                    let mut last_coverage = Instant::now() - Duration::from_secs(1);
+                    let mut coverage_dirty = false;
                     let mut paused = false;
                     let mut lease_retry = None::<Instant>;
                     let mut blocked_format=None;
@@ -9726,7 +9757,7 @@ pub mod maps {
                             }
                         }
                         let mut jobs: Vec<_> = first.into_iter().collect();
-                        jobs.extend(rx.try_iter().take(127));
+                        jobs.extend(rx.try_iter().take(511));
                         for job in jobs {
                             let job = match job {
                                 Job::Delete { selection, active_world, reply } => {
@@ -9853,20 +9884,22 @@ pub mod maps {
                             let chunk=[at[0].div_euclid(16),at[1].div_euclid(16)];
                             let tag=(session,d,layer,chunk);
                             if last_probe!=Some(tag) {
-                                cache.tile_at((d,layer,chunk[0],chunk[1]));
-                                if layer==Layer::Surface {
-                                    for level in 0..=22 {
-                                        let size=16_i64<<level;
-                                        let k=LodKey{x:i64::from(at[0]).div_euclid(size) as i32,z:i64::from(at[1]).div_euclid(size) as i32,level};
-                                        if let Some(tile)=cache.coarse_at(d,k) && k.cell(at).is_some_and(|i|tile.pixels[i*4+3]!=0){break;}
+                                if cache.backing.is_some() {
+                                    cache.tile_at((d,layer,chunk[0],chunk[1]));
+                                    if layer==Layer::Surface {
+                                        for level in 0..=22 {
+                                            let size=16_i64<<level;
+                                            let k=LodKey{x:i64::from(at[0]).div_euclid(size) as i32,z:i64::from(at[1]).div_euclid(size) as i32,level};
+                                            if let Some(tile)=cache.coarse_at(d,k) && k.cell(at).is_some_and(|i|tile.pixels[i*4+3]!=0){break;}
+                                        }
                                     }
+                                    let mut summary=cache.coverage();summary.session=current;
+                                    let mut points=BTreeMap::new();
+                                    for ((d,_,_,_),tile) in &summary.detailed_data {for (at,kind) in &tile.portals {points.insert((*d,at[0],at[2],*kind),*at);}}
+                                    *portal_points.lock().unwrap_or_else(|e|e.into_inner())=points;
+                                    *residency.lock().unwrap_or_else(|e|e.into_inner())=summary.detailed.clone();
+                                    *coverage_state.lock().unwrap_or_else(|e|e.into_inner())=Arc::new(summary);
                                 }
-                                let mut summary=cache.coverage();summary.session=current;
-                                let mut points=BTreeMap::new();
-                                for ((d,_,_,_),tile) in &summary.detailed_data {for (at,kind) in &tile.portals {points.insert((*d,at[0],at[2],*kind),*at);}}
-                                *portal_points.lock().unwrap_or_else(|e|e.into_inner())=points;
-                                *residency.lock().unwrap_or_else(|e|e.into_inner())=summary.detailed.clone();
-                                *coverage_state.lock().unwrap_or_else(|e|e.into_inner())=Arc::new(summary);
                                 last_probe=Some(tag);
                             }
                         }
@@ -9877,6 +9910,7 @@ pub mod maps {
                             *errors.lock().unwrap_or_else(|e|e.into_inner())=Some(format!("Cache write failed; sampling paused: {e}"));
                         }
                         changed|=before!=cache.clock;
+                        coverage_dirty |= changed;
                         let same = result
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -9921,18 +9955,27 @@ pub mod maps {
                                 Some(format!("Damaged cache record skipped: {error}"));
                         }
                         if current == active.load(Ordering::Acquire) {
-                            let mut summary = cache.coverage();
-                            summary.session = current;
-                            let mut points = BTreeMap::new();
-                            for ((d, _, _, _), tile) in &summary.detailed_data {
-                                for (at, kind) in &tile.portals {
-                                    points.insert((*d, at[0], at[2], *kind), *at);
+                            if coverage_dirty
+                                && (!cache.visual_work()
+                                    || last_coverage.elapsed() >= Duration::from_millis(150))
+                            {
+                                let mut summary = cache.coverage();
+                                summary.session = current;
+                                let mut points = BTreeMap::new();
+                                for ((d, _, _, _), tile) in &summary.detailed_data {
+                                    for (at, kind) in &tile.portals {
+                                        points.insert((*d, at[0], at[2], *kind), *at);
+                                    }
                                 }
+                                *portal_points.lock().unwrap_or_else(|e| e.into_inner()) = points;
+                                *residency.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    summary.detailed.clone();
+                                *coverage_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Arc::new(summary);
+                                last_coverage = Instant::now();
+                                coverage_dirty = false;
                             }
-                            *portal_points.lock().unwrap_or_else(|e| e.into_inner()) = points;
-                            *residency.lock().unwrap_or_else(|e| e.into_inner()) = summary.detailed.clone();
-                            *coverage_state.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(summary);
-                            cache.overviews.displayed|=frame.known>0;
+                            cache.overviews.displayed |= frame.known > 0;
                             *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
                         }
                     }

@@ -24,14 +24,15 @@ use std::{
 const MAX_CHUNKS_PER_FRAME_HUD: usize = 24;
 const MAX_CHUNKS_PER_FRAME_MAP: usize = 96;
 const CHUNK_BATCH_SIZE: usize = 8;
-const MAX_LOD_TILES_PER_POLL: usize = 32;
-const MAX_LOD_REQUESTS: usize = 256;
-const MAX_LOD_CANDIDATES_PER_LEVEL: usize = 32;
+const MAX_LOD_TILES_PER_POLL: usize = 12;
+const MAX_LOD_REQUESTS: usize = 128;
+const MAX_LOD_CANDIDATES_PER_LEVEL: usize = 24;
 const MAX_PNG_DECODES_PER_FRAME: usize = 24;
-const FRAME_SAMPLING_BUDGET_HUD: Duration = Duration::from_millis(4);
-const FRAME_SAMPLING_BUDGET_MAP: Duration = Duration::from_millis(8);
-const LOD_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const FRAME_SAMPLING_BUDGET_HUD: Duration = Duration::from_millis(3);
+const FRAME_SAMPLING_BUDGET_MAP: Duration = Duration::from_millis(6);
+const LOD_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const LOD_MISS_COOLDOWN: Duration = Duration::from_secs(2);
+const EVICT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 const DEFAULT_WATER_COLOR: u32 = 0x3f76e4;
 
 const CURATED_PALETTE_BLOCKS: &[&str] = &[
@@ -241,6 +242,7 @@ pub struct Sampler {
     submitted_lod: BTreeMap<(Dimension, LodKey), u64>,
     lod_miss_until: BTreeMap<(Dimension, LodKey), Instant>,
     last_lod_poll: Instant,
+    last_evict_check: Instant,
     /// Fast O(1) lookup by `BlockState` (`Copy + Eq + Hash`) — zero string allocs per block.
     state_cache: HashMap<BlockState, BlockInfo>,
     /// Resource-pack texture color cache keyed by texture path.
@@ -273,6 +275,7 @@ impl Sampler {
             submitted_lod: BTreeMap::new(),
             lod_miss_until: BTreeMap::new(),
             last_lod_poll: Instant::now() - LOD_POLL_INTERVAL,
+            last_evict_check: Instant::now() - EVICT_CHECK_INTERVAL,
             state_cache: HashMap::with_capacity(512),
             texture_cache: HashMap::with_capacity(512),
             tint_cache: HashMap::with_capacity(512),
@@ -476,18 +479,18 @@ impl Sampler {
             let save_dir = crate::local_save_dir(host);
             let region_dim = view.map_or(dimension, |v| v.dimension);
             let region_layer = view.map_or(layer, |v| v.layer);
+            let frx = focus_chunk[0].div_euclid(32);
+            let frz = focus_chunk[1].div_euclid(32);
             let visible_regions = if let Some(v) = view {
                 let half_x = (v.span[0] * 0.5).max(256.0);
                 let half_z = (v.span[1] * 0.5).max(256.0);
-                let min_rx = ((v.center[0] - half_x) / 512.0).floor() as i32 - 1;
-                let max_rx = ((v.center[0] + half_x) / 512.0).floor() as i32 + 1;
-                let min_rz = ((v.center[1] - half_z) / 512.0).floor() as i32 - 1;
-                let max_rz = ((v.center[1] + half_z) / 512.0).floor() as i32 + 1;
+                let min_rx = (((v.center[0] - half_x) / 512.0).floor() as i32).max(frx - 4);
+                let max_rx = (((v.center[0] + half_x) / 512.0).floor() as i32).min(frx + 4);
+                let min_rz = (((v.center[1] - half_z) / 512.0).floor() as i32).max(frz - 4);
+                let max_rz = (((v.center[1] + half_z) / 512.0).floor() as i32).min(frz + 4);
                 [min_rx, max_rx, min_rz, max_rz]
             } else {
-                let rx = focus_chunk[0].div_euclid(32);
-                let rz = focus_chunk[1].div_euclid(32);
-                [rx - 1, rx + 1, rz - 1, rz + 1]
+                [frx - 1, frx + 1, frz - 1, frz + 1]
             };
             self.regions.tick(
                 maps,
@@ -524,6 +527,27 @@ impl Sampler {
                     self.loaded.remove(&change.pos);
                     self.queued_chunks.remove(&change.pos);
                     self.sampled_chunks.remove(&(dimension, layer, change.pos));
+                }
+            }
+        }
+
+        // If RAM eviction dropped a still-loaded chunk (e.g. after zooming out far and returning),
+        // re-queue it so loaded chunks always stay visible and sharp.
+        if self.last_evict_check.elapsed() >= EVICT_CHECK_INTERVAL {
+            self.last_evict_check = Instant::now();
+            let mut evicted = Vec::new();
+            for &pos in &self.loaded {
+                if self.sampled_chunks.contains(&(dimension, layer, pos))
+                    && !self.queued_chunks.contains(&pos)
+                    && !maps.contains(dimension, layer, pos)
+                {
+                    evicted.push(pos);
+                }
+            }
+            for pos in evicted {
+                self.sampled_chunks.remove(&(dimension, layer, pos));
+                if self.queued_chunks.insert(pos) {
+                    self.pending_chunks.push(pos);
                 }
             }
         }

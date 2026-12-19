@@ -13,6 +13,9 @@ use std::{
 };
 
 const MAX_ATLAS_PAGES: usize = 14;
+const PAGE_WIDTH: u32 = 1024;
+const PAGE_HEIGHT: u32 = 64;
+const PAGE_BYTES: usize = (PAGE_WIDTH * PAGE_HEIGHT * 4) as usize;
 const MAX_THUMBS: usize = 16;
 const THUMB_SIDE: u32 = 64;
 const MINIMAP_ID: &str = "minimap";
@@ -225,42 +228,54 @@ fn free_all_thumbs(host: &mut dyn ClientHost, s: &mut Store) -> bool {
 fn sync_atlas(host: &mut dyn ClientHost, atlas: &TerrainAtlas) {
     let count = atlas.pages.len().min(MAX_ATLAS_PAGES);
     let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
-    if s.pages.len() > count {
-        for slot in s.pages.drain(count..).flatten() {
-            let _ = host.free_dynamic_texture(&slot.handle.id);
-        }
-    }
     while s.pages.len() < count {
         s.pages.push(None);
     }
+    let mut padded = Vec::new();
     for index in 0..count {
         let page = &atlas.pages[index];
         let (w, h) = (page.width as u32, page.height as u32);
-        if w == 0 || h == 0 || w > 1024 || h > 1024 || page.pixels.len() != (w * h * 4) as usize {
+        if w != PAGE_WIDTH || h == 0 || h > PAGE_HEIGHT || page.pixels.len() != (w * h * 4) as usize
+        {
             continue;
         }
-        let unchanged = s.pages[index].as_ref().is_some_and(|slot| {
-            Arc::ptr_eq(&slot.source, page) && slot.handle.width == w && slot.handle.height == h
-        });
+        let unchanged = s.pages[index]
+            .as_ref()
+            .is_some_and(|slot| Arc::ptr_eq(&slot.source, page));
         if unchanged {
             continue;
         }
+        // Always upload fixed 1024x64 pages so Horizon's dynamic-texture atlas updates
+        // every page in place with zero fragmentation or NoSlot errors on size growth.
+        let bytes: &[u8] = if h == PAGE_HEIGHT {
+            &page.pixels
+        } else {
+            padded.clear();
+            padded.resize(PAGE_BYTES, 0);
+            padded[..page.pixels.len()].copy_from_slice(&page.pixels);
+            &padded
+        };
         if let Some(slot) = s.pages[index].as_mut() {
             if host
-                .update_dynamic_texture(&slot.handle.id, w, h, &page.pixels)
+                .update_dynamic_texture(&slot.handle.id, PAGE_WIDTH, PAGE_HEIGHT, bytes)
                 .is_ok()
             {
-                slot.handle.width = w;
-                slot.handle.height = h;
+                slot.handle.width = PAGE_WIDTH;
+                slot.handle.height = PAGE_HEIGHT;
                 slot.source = page.clone();
+                continue;
             }
-        } else if let Some(handle) = make_handle(&format!("page_{index}"), w, h) {
+            let id = slot.handle.id.clone();
+            let _ = host.free_dynamic_texture(&id);
+            s.pages[index] = None;
+        }
+        if let Some(handle) = make_handle(&format!("page_{index}"), PAGE_WIDTH, PAGE_HEIGHT) {
             let created = host
-                .create_dynamic_texture(&handle.id, w, h, &page.pixels)
+                .create_dynamic_texture(&handle.id, PAGE_WIDTH, PAGE_HEIGHT, bytes)
                 .is_ok()
                 || (free_all_thumbs(host, &mut s)
                     && host
-                        .create_dynamic_texture(&handle.id, w, h, &page.pixels)
+                        .create_dynamic_texture(&handle.id, PAGE_WIDTH, PAGE_HEIGHT, bytes)
                         .is_ok());
             if created {
                 s.pages[index] = Some(PageSlot {
