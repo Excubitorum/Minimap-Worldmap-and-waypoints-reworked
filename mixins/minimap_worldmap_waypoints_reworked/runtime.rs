@@ -109,7 +109,7 @@ pub mod profiling {
 const SIZES: [u16; 7] = [64, 96, 128, 160, 192, 224, 256];
 
 /// Stable SDK keys and the historical preference field each key controls.
-pub const SDK_SETTING_ROWS: [(&str, usize); 21] = [
+pub const SDK_SETTING_ROWS: [(&str, usize); 22] = [
     ("enabled", 0),
     ("corner", 1),
     ("size", 2),
@@ -131,6 +131,7 @@ pub const SDK_SETTING_ROWS: [(&str, usize); 21] = [
     ("direction_style", 16),
     ("labels_on_hover", 17),
     ("waypoint_letters", 20),
+    ("performance_panel", 24),
 ];
 /// Persist only changes made by the map. A reset also writes values equal
 /// to the startup defaults so the SDK cannot resurrect legacy preferences.
@@ -1267,6 +1268,8 @@ pub mod minimap {
         /// Draw a waypoint's 3D label (distance, or name and distance) only while
         /// the crosshair is on its marker, instead of always.
         pub labels_on_hover: bool,
+        /// Show the live RAM/VRAM budget and rendering performance overlay.
+        pub performance_panel: bool,
     }
 
     impl Default for Settings {
@@ -1294,6 +1297,7 @@ pub mod minimap {
                 directions: false,
                 direction_style: DirectionStyle::default(),
                 labels_on_hover: true,
+                performance_panel: false,
             }
         }
     }
@@ -1353,6 +1357,9 @@ pub mod minimap {
                     }
                     "labels_on_hover" => {
                         value.labels_on_hover = raw.parse().unwrap_or(value.labels_on_hover)
+                    }
+                    "performance_panel" => {
+                        value.performance_panel = raw.parse().unwrap_or(value.performance_panel)
                     }
                     "cache_ram_mib" => {
                         if let Ok(n) = raw.parse::<u16>()
@@ -1421,7 +1428,7 @@ pub mod minimap {
 
         pub fn encode(self) -> String {
             format!(
-                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\n",
+                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\n",
                 self.enabled,
                 self.corner.name(),
                 self.size_px,
@@ -1444,13 +1451,14 @@ pub mod minimap {
                 self.player_marker.name(),
                 self.player_arrow.name(),
                 self.player_spear.name(),
+                self.performance_panel,
             )
         }
 
         /// Ordered choices for the SDK settings page, relative to this mod's
         /// historical defaults. Actions and the RAM slider have no choices.
         pub fn options(button: usize) -> Vec<Self> {
-            if matches!(button, 6 | 18 | 19) || button > 23 {
+            if matches!(button, 6 | 18 | 19) || button > 24 {
                 return Vec::new();
             }
             let initial = Self::default();
@@ -1490,6 +1498,16 @@ pub mod minimap {
                 21 => return Some(self.player_marker.label().into()),
                 22 => return Some(self.player_arrow.label().into()),
                 23 => return Some(self.player_spear.label().into()),
+                24 => {
+                    return Some(
+                        if self.performance_panel {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
                 _ => {}
             }
             self.labels().get(button).map(|label| {
@@ -1517,7 +1535,7 @@ pub mod minimap {
                 5 => self.rotate_with_player = !self.rotate_with_player,
                 6 => {
                     *self = Self::default();
-                    return 0x7ffbf | (0xf << 20);
+                    return 0x7ffbf | (0x1f << 20);
                 }
                 7 => {
                     self.mini_dimension = super::cycle(self.mini_dimension, &super::Dimension::ALL)
@@ -1547,6 +1565,7 @@ pub mod minimap {
                 21 => self.player_marker = super::cycle(self.player_marker, &PlayerMarkerKind::ALL),
                 22 => self.player_arrow = super::cycle(self.player_arrow, &ArrowStyle::ALL),
                 23 => self.player_spear = super::cycle(self.player_spear, &SpearStyle::ALL),
+                24 => self.performance_panel = !self.performance_panel,
                 _ => return 0,
             }
             1 << button
@@ -1554,6 +1573,9 @@ pub mod minimap {
 
         // Only locally edited fields override settings loaded asynchronously.
         pub(super) fn overlay(&mut self, edited: Self, mask: u32) {
+            if mask & (1 << 24) != 0 {
+                self.performance_panel = edited.performance_panel;
+            }
             if mask & (1 << 21) != 0 {
                 self.player_marker = edited.player_marker;
             }
@@ -6199,6 +6221,10 @@ pub mod maps {
         pub draw_order: Vec<usize>,
     }
     impl TerrainAtlas {
+        pub fn matches_scope(&self, session: u64, dimension: Dimension, layer: Layer) -> bool {
+            self.scope == (session, dimension, layer)
+        }
+
         #[cfg(test)]
         pub fn test_atlas(
             pages: Vec<Arc<AtlasPage>>,
@@ -7425,6 +7451,7 @@ pub mod maps {
         paged: bool,
         lod_levels: BTreeMap<Dimension, u32>,
         overviews: Overviews,
+        evicted_tiles: Vec<Key>,
     }
     impl Cache {
         fn merge_transient(&mut self, transient: &Cache) -> io::Result<()> {
@@ -7672,6 +7699,7 @@ pub mod maps {
                 match (fine, coarse) {
                     (Some((key, a)), Some((_, b))) if a <= b => {
                         self.tiles.remove(&key);
+                        self.evicted_tiles.push(key);
                     }
                     (_, Some((key, _))) => {
                         self.lod_tiles.remove(&key);
@@ -7679,11 +7707,15 @@ pub mod maps {
                     }
                     (Some((key, _)), _) => {
                         self.tiles.remove(&key);
+                        self.evicted_tiles.push(key);
                     }
                     _ => break,
                 }
             }
             Ok(())
+        }
+        fn take_evicted_tiles(&mut self) -> Vec<Key> {
+            std::mem::take(&mut self.evicted_tiles)
         }
         fn clear_payloads(&mut self) {
             self.lod_current_colors.clear();
@@ -7880,7 +7912,7 @@ pub mod maps {
             let visible = view.visible_region();
             while level < 22 {
                 let size = (16_i64 << level) as f64;
-                if (visible[2] as f64 / size + 2.) * (visible[3] as f64 / size + 2.) <= 3200. {
+                if (visible[2] as f64 / size + 2.) * (visible[3] as f64 / size + 2.) <= 2600. {
                     break;
                 }
                 level += 1;
@@ -8257,7 +8289,7 @@ pub mod maps {
             });
             let mut nodes: BTreeMap<LodKey, Option<Arc<Overview>>> = BTreeMap::new();
             let mut derived = BTreeSet::new();
-            for (record, tile) in candidates.into_iter().take(3584) {
+            for (record, tile) in candidates.into_iter().take(3072) {
                 let key = footprint(record);
                 if record[1] == 2 {
                     nodes.entry(key).or_insert(Some(tile));
@@ -8291,7 +8323,7 @@ pub mod maps {
                         nodes.insert(key, None);
                         continue;
                     }
-                    if nodes.len() >= 3584 {
+                    if nodes.len() >= 3072 {
                         continue;
                     }
                     if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(key) {
@@ -8325,7 +8357,7 @@ pub mod maps {
                         })
                     })
             });
-            let selected: BTreeSet<_> = nodes.keys().copied().collect();
+            let mut selected: BTreeSet<_> = nodes.keys().copied().collect();
             let mut ancestors = BTreeSet::new();
             for key in &selected {
                 let mut key = *key;
@@ -8338,8 +8370,60 @@ pub mod maps {
                     ancestors.insert(key);
                 }
             }
+            // Drop coarse tiles completely occluded by finer tiles BEFORE allocating atlas
+            // slots so they never waste page space or trigger slot repacking/flicker.
+            let mut entry_meta: BTreeMap<LodKey, (bool, Vec<[i64; 4]>)> = BTreeMap::new();
+            let mut occluded = Vec::new();
+            for &key in &selected {
+                let detail = record_key(view.dimension, view.layer, key.x, key.z);
+                let is_detail = key.level == 0
+                    && derived.contains(&key)
+                    && (self
+                        .tiles
+                        .contains_key(&(view.dimension, view.layer, key.x, key.z))
+                        || self.backing.as_ref().is_some_and(|b| {
+                            let b = b.borrow();
+                            b.store.version(detail).is_some() && !b.unreadable.contains(&detail)
+                        }));
+                let fragments = if is_detail {
+                    Vec::new()
+                } else {
+                    let mut fragments = Vec::new();
+                    let mut stack = vec![key];
+                    while let Some(part) = stack.pop() {
+                        if part != key && selected.contains(&part) {
+                            continue;
+                        }
+                        let bounds = part.bounds();
+                        if ancestors.contains(&part) && part.level > 0 {
+                            for z in 0..2 {
+                                for x in 0..2 {
+                                    stack.push(LodKey {
+                                        x: part.x * 2 + x,
+                                        z: part.z * 2 + z,
+                                        level: part.level - 1,
+                                    });
+                                }
+                            }
+                        } else {
+                            fragments.push(bounds);
+                        }
+                    }
+                    fragments
+                };
+                if !is_detail && fragments.is_empty() {
+                    occluded.push(key);
+                } else {
+                    entry_meta.insert(key, (is_detail, fragments));
+                }
+            }
+            for key in occluded {
+                nodes.remove(&key);
+                selected.remove(&key);
+                derived.remove(&key);
+            }
             let compact =
-                previous.is_some_and(|p| nodes.len() * 4 < p.locations.len() || p.pages.len() > 14);
+                previous.is_some_and(|p| nodes.len() * 4 < p.locations.len() || p.pages.len() > 12);
             let mut locations: BTreeMap<_, _> = previous
                 .filter(|_| !compact)
                 .map(|p| {
@@ -8362,7 +8446,7 @@ pub mod maps {
                 locations.insert(VisualKey::Lod(*key), next);
                 used.insert(next);
             }
-            if used.last().is_some_and(|&s| s >= 14 * 256) {
+            if used.last().is_some_and(|&s| s >= 12 * 256) {
                 locations.clear();
                 used.clear();
                 for (slot, key) in selected.iter().enumerate() {
@@ -8481,37 +8565,7 @@ pub mod maps {
                     }
                 }
                 sources.insert(VisualKey::Lod(key), signature);
-                let mut fragments = Vec::new();
-                let mut stack = vec![key];
-                while let Some(part) = stack.pop() {
-                    if part != key && selected.contains(&part) {
-                        continue;
-                    }
-                    let bounds = part.bounds();
-                    if ancestors.contains(&part) && part.level > 0 {
-                        for z in 0..2 {
-                            for x in 0..2 {
-                                stack.push(LodKey {
-                                    x: part.x * 2 + x,
-                                    z: part.z * 2 + z,
-                                    level: part.level - 1,
-                                });
-                            }
-                        }
-                    } else {
-                        fragments.push(bounds);
-                    }
-                }
-                let detail = record_key(view.dimension, view.layer, key.x, key.z);
-                let is_detail = key.level == 0
-                    && derived.contains(&key)
-                    && (self
-                        .tiles
-                        .contains_key(&(view.dimension, view.layer, key.x, key.z))
-                        || self.backing.as_ref().is_some_and(|b| {
-                            let b = b.borrow();
-                            b.store.version(detail).is_some() && !b.unreadable.contains(&detail)
-                        }));
+                let (is_detail, fragments) = entry_meta.remove(&key).unwrap_or((false, Vec::new()));
                 if is_detail {
                     chunks.push([key.x, key.z]);
                     slots.push(slot);
@@ -9398,14 +9452,18 @@ pub mod maps {
         }
     }
     // Keep flat and lit slopes at the material's colour. Relief only darkens
-    // slopes in shadow and the cut face of an underground layer.
+    // slopes in shadow and the cut face of an underground layer, using a soft
+    // asymptotic curve so steep hills stay readable rather than crushing to black.
     fn terrain_shade(height: i32, north: i32, west: i32, wall: bool) -> f32 {
         if wall {
-            return 0.55;
+            return 0.72;
         }
-        let north = north.saturating_sub(height).clamp(-64, 64) as f32;
-        let west = west.saturating_sub(height).clamp(-64, 64) as f32;
-        (1.0 - north * 0.085 - west * 0.05).clamp(0.65, 1.0)
+        let drop = north.saturating_sub(height).clamp(0, 64) as f32 * 0.65
+            + west.saturating_sub(height).clamp(0, 64) as f32 * 0.35;
+        if drop <= 0.0 {
+            return 1.0;
+        }
+        (1.0 - 0.22 * (drop / (drop + 3.5))).clamp(0.78, 1.0)
     }
 
     const MAX_LOD_IN_FLIGHT: usize = 32;
@@ -9458,6 +9516,22 @@ pub mod maps {
         limit: usize,
         persist: bool,
     }
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct MapStats {
+        pub ram_bytes: usize,
+        pub overview_bytes: usize,
+        pub read_cache_bytes: usize,
+        pub ram_limit_bytes: usize,
+        pub detailed_tiles: usize,
+        pub lod_tiles: usize,
+        pub overview_tiles: usize,
+        pub dirty_overviews: usize,
+        pub last_step_us: u32,
+        pub last_atlas_us: u32,
+        pub atlas_rebuilds: u64,
+        pub persistent_backing: bool,
+    }
+
     type SavedSourceSlot = Arc<Mutex<Option<(u64, SavedTileSource)>>>;
     type PositionSlot = Arc<Mutex<BTreeMap<u64, LastPosition>>>;
     pub struct Service {
@@ -9480,6 +9554,7 @@ pub mod maps {
         resident: Arc<Mutex<BTreeSet<Key>>>,
         coverage: Arc<Mutex<Arc<Coverage>>>,
         portals: Arc<Mutex<PortalMap>>,
+        stats: Arc<Mutex<MapStats>>,
     }
     impl Default for Service {
         fn default() -> Self {
@@ -9508,6 +9583,8 @@ pub mod maps {
             let resident = Arc::new(Mutex::new(BTreeSet::new()));
             let portals = Arc::new(Mutex::new(BTreeMap::new()));
             let coverage = Arc::new(Mutex::new(Arc::new(Coverage::default())));
+            let stats = Arc::new(Mutex::new(MapStats::default()));
+            let worker_stats = stats.clone();
             let binding = Arc::new(Mutex::new(None::<Binding>));
             let status = Arc::new(Mutex::new(None::<String>));
             let (input, result, active) = (latest.clone(), output.clone(), session.clone());
@@ -9603,6 +9680,10 @@ pub mod maps {
                     let mut atlas = None::<AtlasCache>;
                     let mut last_commit = Instant::now();
                     let mut last_coverage = Instant::now() - Duration::from_secs(1);
+                    let mut last_stats = Instant::now() - Duration::from_secs(1);
+                    let mut last_step_us: u32 = 0;
+                    let mut last_atlas_us: u32 = 0;
+                    let mut atlas_rebuilds: u64 = 0;
                     let mut coverage_dirty = false;
                     let mut paused = false;
                     let mut lease_retry = None::<Instant>;
@@ -9653,6 +9734,7 @@ pub mod maps {
                             // Drop the old lease even after a failed write. Keep
                             // its error visible through disconnect.
                             cache = Cache::default();
+                            residency.lock().unwrap_or_else(|e| e.into_inner()).clear();
                             blocked_format = None;
                             lease_retry = None;
                             if let Some(binding) = &wanted {
@@ -9817,7 +9899,12 @@ pub mod maps {
                                     if session != active.load(Ordering::Acquire) {
                                         continue;
                                     }
-                                    if !cache.insert(dimension, layer, chunk, tile) {
+                                    let inserted = cache.insert(dimension, layer, chunk, tile);
+                                    residency
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert((dimension, layer, chunk[0], chunk[1]));
+                                    if !inserted {
                                         continue;
                                     }
                                     changed = true;
@@ -9854,6 +9941,21 @@ pub mod maps {
                                 paused = true;
                                 *errors.lock().unwrap_or_else(|e| e.into_inner()) =
                                     Some(format!("Cache write failed; sampling paused: {e}"));
+                            }
+                            let evicted = cache.take_evicted_tiles();
+                            if !evicted.is_empty() {
+                                let mut res = residency.lock().unwrap_or_else(|e| e.into_inner());
+                                for key in evicted {
+                                    let persisted = cache.backing.as_ref().is_some_and(|b| {
+                                        b.borrow()
+                                            .store
+                                            .version(record_key(key.0, key.1, key.2, key.3))
+                                            .is_some()
+                                    });
+                                    if !persisted {
+                                        res.remove(&key);
+                                    }
+                                }
                             }
                         }
                         if !paused && let Err(error) = cache.sweep_saved() {
@@ -9905,12 +10007,51 @@ pub mod maps {
                         }
                         let target=prediction.lock().unwrap_or_else(|e|e.into_inner()).clone().filter(|v|v.session==view.session&&v.dimension==view.dimension&&v.layer==view.layer&&v.large==view.large).unwrap_or_else(||view.clone());
                         let before=cache.clock;
+                        let step_started = Instant::now();
                         if !paused && let Err(e)=cache.presentation_step(&view,&target,shading.as_ref()) {
                             paused=true;
                             *errors.lock().unwrap_or_else(|e|e.into_inner())=Some(format!("Cache write failed; sampling paused: {e}"));
                         }
+                        if cache.clock != before || cache.visual_work() {
+                            last_step_us = step_started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+                        }
+                        let evicted = cache.take_evicted_tiles();
+                        if !evicted.is_empty() {
+                            let mut res = residency.lock().unwrap_or_else(|e| e.into_inner());
+                            for key in evicted {
+                                let persisted = cache.backing.as_ref().is_some_and(|b| {
+                                    b.borrow()
+                                        .store
+                                        .version(record_key(key.0, key.1, key.2, key.3))
+                                        .is_some()
+                                });
+                                if !persisted {
+                                    res.remove(&key);
+                                }
+                            }
+                        }
                         changed|=before!=cache.clock;
                         coverage_dirty |= changed;
+                        if changed || last_stats.elapsed() >= Duration::from_millis(250) {
+                            *worker_stats.lock().unwrap_or_else(|e| e.into_inner()) = MapStats {
+                                ram_bytes: cache.bytes(),
+                                overview_bytes: cache.overviews.tiles.len() * 1680,
+                                read_cache_bytes: cache
+                                    .backing
+                                    .as_ref()
+                                    .map_or(0, |b| b.borrow().read_bytes),
+                                ram_limit_bytes: cache.limit,
+                                detailed_tiles: cache.tiles.len(),
+                                lod_tiles: cache.lod_tiles.len(),
+                                overview_tiles: cache.overviews.tiles.len(),
+                                dirty_overviews: cache.overviews.dirty.len(),
+                                last_step_us,
+                                last_atlas_us,
+                                atlas_rebuilds,
+                                persistent_backing: cache.backing.is_some(),
+                            };
+                            last_stats = Instant::now();
+                        }
                         let same = result
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -9938,7 +10079,20 @@ pub mod maps {
                         }
                         serial += 1;
                         let frame = {
+                            let prev_ptr = atlas.as_ref().map(|a| Arc::as_ptr(&a.terrain) as usize);
+                            let atlas_started = Instant::now();
                             let terrain = cache.prepared_atlas(&view, &target, &mut atlas);
+                            if prev_ptr != Some(Arc::as_ptr(&terrain) as usize) {
+                                last_atlas_us = atlas_started
+                                    .elapsed()
+                                    .as_micros()
+                                    .min(u128::from(u32::MAX))
+                                    as u32;
+                                atlas_rebuilds = atlas_rebuilds.saturating_add(1);
+                                let mut s = worker_stats.lock().unwrap_or_else(|e| e.into_inner());
+                                s.last_atlas_us = last_atlas_us;
+                                s.atlas_rebuilds = atlas_rebuilds;
+                            }
                             Arc::new(Frame {
                                 raster_source: None,
                                 serial,
@@ -10001,6 +10155,7 @@ pub mod maps {
                 resident,
                 coverage,
                 portals,
+                stats,
                 binding,
                 upgrade,
                 status,
@@ -10054,6 +10209,9 @@ pub mod maps {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
                 .map(|message| super::localize_message(&message))
+        }
+        pub fn stats(&self) -> MapStats {
+            *self.stats.lock().unwrap_or_else(|e| e.into_inner())
         }
         pub fn needs_upgrade(&self, world: &str) -> bool {
             self.upgrade

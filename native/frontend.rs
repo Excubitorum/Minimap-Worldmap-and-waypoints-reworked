@@ -230,6 +230,10 @@ struct State {
     world_map_open: bool,
     pending_teleport: Option<String>,
     pending_clipboard: Option<String>,
+    perf_last_tick: Instant,
+    perf_frame_ms: f32,
+    perf_update_ms: f32,
+    perf_fps: f32,
 }
 
 impl Default for State {
@@ -265,6 +269,10 @@ impl Default for State {
             world_map_open: false,
             pending_teleport: None,
             pending_clipboard: None,
+            perf_last_tick: Instant::now(),
+            perf_frame_ms: 16.6,
+            perf_update_ms: 0.0,
+            perf_fps: 60.0,
         }
     }
 }
@@ -325,6 +333,20 @@ pub fn open_cache_manager_from_settings(
 }
 
 pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controller) {
+    let update_started = Instant::now();
+    {
+        let mut st = state();
+        let frame_dt_ms = (update_started
+            .saturating_duration_since(st.perf_last_tick)
+            .as_secs_f32()
+            * 1000.0)
+            .clamp(0.1, 250.0);
+        st.perf_last_tick = update_started;
+        st.perf_frame_ms = st.perf_frame_ms * 0.9 + frame_dt_ms * 0.1;
+        if st.perf_frame_ms > 0.01 {
+            st.perf_fps = 1000.0 / st.perf_frame_ms;
+        }
+    }
     let pending_events = runtime::CLIENT_EVENTS.take();
     if pending_events.disconnected {
         on_disconnect();
@@ -499,12 +521,14 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
             st.sampler = sampler;
         }
 
-        // Sync latest terrain atlas pages & compose minimap texture.
-        if let Some(frame) = controller.maps.frame()
+        // Sync latest terrain atlas pages & compose minimap texture (unless previewing a cache).
+        if !(st.mode == Mode::Caches && st.caches.preview.is_some())
+            && let Some(frame) = controller.maps.frame()
             && let Some(atlas) = &frame.atlas
         {
             let ptr = Arc::as_ptr(atlas) as usize;
-            let atlas_changed = ptr != st.last_atlas_ptr;
+            let atlas_changed = ptr != st.last_atlas_ptr
+                || textures::uploaded_atlas().is_none_or(|u| !Arc::ptr_eq(&u, atlas));
             if atlas_changed {
                 st.last_atlas_ptr = ptr;
                 textures::queue_atlas(atlas.clone());
@@ -556,6 +580,9 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
 
     // Upload queued dynamic textures through the mutable ClientHost.
     textures::flush(host);
+    let elapsed_ms = update_started.elapsed().as_secs_f32() * 1000.0;
+    let mut st = state();
+    st.perf_update_ms = st.perf_update_ms * 0.85 + elapsed_ms * 0.15;
 }
 
 fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing: bool) {
@@ -675,11 +702,23 @@ fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing:
 // Minimap HUD (called from render_gui_post)
 // ---------------------------------------------------------------------------
 
-pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings: Settings) {
-    if !settings.enabled || !host.playing() || host.mod_screen() == Some(runtime::MOD_ID) {
+pub fn draw_minimap(
+    controller: &runtime::Controller,
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    settings: Settings,
+) {
+    if !host.playing() || host.mod_screen() == Some(runtime::MOD_ID) {
         return;
     }
     let [sw, sh] = draw.size();
+    if !settings.enabled {
+        if settings.performance_panel {
+            let st = state();
+            draw_performance_panel(draw, controller, &st, &settings, [6.0, 6.0], [sw, sh]);
+        }
+        return;
+    }
     let max_size = (sw.min(sh) - 16.0).max(64.0);
     let size = f32::from(settings.size_px.clamp(64, 256)).min(max_size);
     let margin = 6.0;
@@ -783,6 +822,15 @@ pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings:
         draw.fill([lx - 2.0, ly - 1.0, tw + 4.0, 10.0], 0x90000000);
         draw.text(&line, [lx, ly], 0xffffffff, true);
         ly += 10.0;
+    }
+
+    if settings.performance_panel {
+        let origin = if settings.corner == Corner::TopLeft {
+            [6.0, (sh - 118.0).max(ly + 6.0)]
+        } else {
+            [6.0, 6.0]
+        };
+        draw_performance_panel(draw, controller, &st, &settings, origin, [sw, sh]);
     }
 
     if crate::is_cleanup_running() {
@@ -1583,11 +1631,11 @@ fn draw_map_screen(
     let view = large_view(st.session, dim, layer, &st.camera, rect);
 
     let mut has_terrain = false;
-    if let Some(frame) = controller.maps.frame()
-        && let Some(atlas) = &frame.atlas
+    if let Some(atlas) =
+        textures::uploaded_atlas().filter(|a| a.matches_scope(st.session, dim, layer))
     {
-        has_terrain = frame.known > 0;
-        draw_map_scene(draw, atlas, &view, rect);
+        has_terrain = !atlas.chunks.is_empty() || !atlas.coarse.is_empty();
+        draw_map_scene(draw, &atlas, &view, rect);
     }
     if !has_terrain && !crate::is_cleanup_running() {
         draw_loading_banner(
@@ -1794,6 +1842,11 @@ fn draw_map_screen(
         true,
     );
 
+    // Performance overlay (optional toggle in Mod Settings).
+    if settings.performance_panel {
+        draw_performance_panel(draw, controller, st, settings, [8.0, 30.0], [sw, sh]);
+    }
+
     // Context menu / chunk info / notice.
     if let Some(menu) = st.menu {
         draw_context_menu(host, draw, menu, mouse, false);
@@ -1802,6 +1855,179 @@ fn draw_map_screen(
         draw_info_modal(draw, info, &st.info_scroll, mouse);
     }
     draw_notice(draw, controller, st);
+}
+
+fn budget_bar_color(ratio: f32) -> u32 {
+    if ratio >= 0.90 {
+        0xffe05252
+    } else if ratio >= 0.70 {
+        0xffe8b24a
+    } else {
+        0xff5cc976
+    }
+}
+
+fn draw_performance_panel(
+    draw: &mut dyn DrawContext,
+    controller: &runtime::Controller,
+    st: &State,
+    settings: &Settings,
+    origin: [f32; 2],
+    screen: [f32; 2],
+) {
+    let map_stats = controller.maps.stats();
+    let tex_stats = textures::stats();
+    let smp_stats = st.sampler.stats();
+
+    let mib = 1024.0 * 1024.0;
+    let ram_limit_bytes = if map_stats.ram_limit_bytes > 0 {
+        map_stats.ram_limit_bytes
+    } else {
+        usize::from(settings.cache_ram_mib.clamp(16, 512)) * 1024 * 1024
+    };
+    let ram_used_mib = map_stats.ram_bytes as f64 / mib;
+    let ram_limit_mib = ram_limit_bytes as f64 / mib;
+    let overview_mib = map_stats.overview_bytes as f64 / mib;
+    let ram_ratio = (map_stats.ram_bytes as f32 / ram_limit_bytes.max(1) as f32).clamp(0.0, 1.0);
+
+    let vram_used_mib = tex_stats.vram_used_bytes as f64 / mib;
+    let vram_limit_mib = tex_stats.vram_limit_bytes.max(1) as f64 / mib;
+    let vram_ratio = (tex_stats.vram_used_bytes as f32 / tex_stats.vram_limit_bytes.max(1) as f32)
+        .clamp(0.0, 1.0);
+
+    let title = tr(
+        "Map Performance",
+        "Производительность карты",
+        "Performances de la carte",
+        "Rendimiento del mapa",
+        "Kartenleistung",
+    );
+    let ram_line = format!(
+        "{}: {:.1}/{:.0} MiB (+{:.1} mip)",
+        tr("RAM", "ОЗУ", "RAM", "RAM", "RAM"),
+        ram_used_mib,
+        ram_limit_mib,
+        overview_mib,
+    );
+    let vram_line = format!(
+        "{}: {:.2}/{:.2} MiB ({}/{} pg, {}/{} px)",
+        tr("VRAM", "Видеопамять", "VRAM", "VRAM", "VRAM"),
+        vram_used_mib,
+        vram_limit_mib,
+        tex_stats.atlas_pages,
+        tex_stats.atlas_max_pages,
+        tex_stats.half_page_rows_used,
+        tex_stats.half_page_rows_max,
+    );
+    let perf_line = format!(
+        "FPS: {:.0} ({:.1} ms)  {}: {:.2} ms",
+        st.perf_fps.clamp(0.0, 9999.0),
+        st.perf_frame_ms,
+        tr("Mod", "Мод", "Mod", "Mod", "Mod"),
+        st.perf_update_ms,
+    );
+    let worker_line = format!(
+        "{}: {:.2} ms  {}: {:.2} ms  R:{} U:{}",
+        tr("Step", "Шаг", "Étape", "Paso", "Schritt"),
+        map_stats.last_step_us as f64 / 1000.0,
+        tr("Atlas", "Атлас", "Atlas", "Atlas", "Atlas"),
+        map_stats.last_atlas_us as f64 / 1000.0,
+        map_stats.atlas_rebuilds,
+        tex_stats.page_uploads,
+    );
+    let terrain_line = if smp_stats.regions_total > 0 {
+        format!(
+            "{}: {} (draw {})  LOD: {}  Q: {}  MCA: {}/{}",
+            tr("Chunks", "Чанки", "Chunks", "Chunks", "Chunks"),
+            map_stats.detailed_tiles,
+            tex_stats.atlas_chunks,
+            map_stats.lod_tiles,
+            smp_stats.pending_chunks + map_stats.dirty_overviews,
+            smp_stats.regions_done,
+            smp_stats.regions_total,
+        )
+    } else {
+        format!(
+            "{}: {} (draw {})  LOD: {}  Q: {}",
+            tr("Chunks", "Чанки", "Chunks", "Chunks", "Chunks"),
+            map_stats.detailed_tiles,
+            tex_stats.atlas_chunks,
+            map_stats.lod_tiles,
+            smp_stats.pending_chunks + map_stats.dirty_overviews,
+        )
+    };
+
+    let all_lines = [
+        title,
+        ram_line.as_str(),
+        vram_line.as_str(),
+        perf_line.as_str(),
+        worker_line.as_str(),
+        terrain_line.as_str(),
+    ];
+    let max_text_w = all_lines
+        .iter()
+        .map(|line| draw.text_width(line))
+        .fold(168.0_f32, f32::max);
+    let pad = 6.0;
+    let pw = (max_text_w + pad * 2.0).min((screen[0] - 12.0).max(120.0));
+    let ph = 86.0;
+    let px = origin[0].clamp(4.0, (screen[0] - pw - 4.0).max(4.0));
+    let py = origin[1].clamp(4.0, (screen[1] - ph - 4.0).max(4.0));
+
+    // Dark translucent background + subtle 1px border.
+    draw.fill([px, py, pw, ph], 0xc810141a);
+    draw.fill([px, py, pw, 1.0], 0x90586c80);
+    draw.fill([px, py + ph - 1.0, pw, 1.0], 0x90586c80);
+    draw.fill([px, py, 1.0, ph], 0x90586c80);
+    draw.fill([px + pw - 1.0, py, 1.0, ph], 0x90586c80);
+
+    let bar_w = (pw - pad * 2.0).max(20.0);
+    let mut y = py + 5.0;
+    draw.text(title, [px + pad, y], 0xff9cd3ff, true);
+    y += 11.0;
+
+    draw.text(
+        &fit_text(&ram_line, bar_w, |s| draw.text_width(s)),
+        [px + pad, y],
+        0xffe8edf2,
+        true,
+    );
+    y += 9.5;
+    draw.fill([px + pad, y, bar_w, 3.0], 0xff252c36);
+    draw.fill(
+        [px + pad, y, (bar_w * ram_ratio).max(1.0), 3.0],
+        budget_bar_color(ram_ratio),
+    );
+    y += 6.0;
+
+    draw.text(
+        &fit_text(&vram_line, bar_w, |s| draw.text_width(s)),
+        [px + pad, y],
+        0xffe8edf2,
+        true,
+    );
+    y += 9.5;
+    draw.fill([px + pad, y, bar_w, 3.0], 0xff252c36);
+    draw.fill(
+        [px + pad, y, (bar_w * vram_ratio).max(1.0), 3.0],
+        budget_bar_color(vram_ratio),
+    );
+    y += 6.5;
+
+    for (line, color) in [
+        (&perf_line, 0xffd7e5f2),
+        (&worker_line, 0xffc0cedc),
+        (&terrain_line, 0xffc0cedc),
+    ] {
+        draw.text(
+            &fit_text(line, bar_w, |s| draw.text_width(s)),
+            [px + pad, y],
+            color,
+            true,
+        );
+        y += 10.5;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2564,8 +2790,11 @@ fn draw_preview_screen(
     draw.fill([0.0, 0.0, sw, sh], 0xff181b20);
     let rect = map_rect(sw, sh);
     let view = large_view(0, preview.dimension, preview.layer(), &preview.camera, rect);
-    if let Some(atlas) = &preview.atlas {
-        draw_map_scene(draw, atlas, &view, rect);
+    if let Some(atlas) = textures::uploaded_atlas()
+        .filter(|a| a.matches_scope(0, preview.dimension, preview.layer()))
+        .or_else(|| preview.atlas.clone())
+    {
+        draw_map_scene(draw, &atlas, &view, rect);
     }
     if let Some(pos) = preview.position {
         let converted = runtime::portal_coordinates(

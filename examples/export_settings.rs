@@ -43,6 +43,14 @@ fn main() {
                     "Speermaterial",
                 )
                 .to_owned(),
+                24 => rt::tr(
+                    "Performance panel",
+                    "Панель производительности",
+                    "Panneau de performance",
+                    "Panel de rendimiento",
+                    "Leistungsanzeige",
+                )
+                .to_owned(),
                 _ => base.labels()[button].split_once(':').map_or_else(
                     || base.labels()[button].clone(),
                     |(name, _)| name.to_owned(),

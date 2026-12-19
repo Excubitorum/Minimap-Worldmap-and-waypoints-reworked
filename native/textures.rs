@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Per-mod dynamic GUI texture management built on Horizon's public SDK.
 //!
-//! Stays strictly within the 4 MiB / 1024-image / 1024×1024 per-mod budget:
-//! - Up to 14 terrain atlas pages (`1024×64` RGBA, 256 KiB each = 3.5 MiB)
-//! - 1 composite minimap texture (up to `256×256` RGBA = 256 KiB)
-//! - Up to 16 cache world/server thumbnails (`64×64` RGBA, 16 KiB each = 256 KiB)
+//! Stays strictly within the 4 MiB / 1024-image / 1056×1056 per-mod half-page budget:
+//! - Up to 12 terrain atlas pages (`1024×64` RGBA, 256 KiB each = 3.0 MiB; 12 × 65 = 780 px)
+//! - 1 composite minimap texture (up to `256×256` RGBA = 256 KiB; + 257 px = 1037 <= 1056 px)
+//! - Up to 16 cache world/server thumbnails (`64×64` RGBA, 16 KiB each = 256 KiB; beside minimap)
 use crate::runtime::{MOD_ID, maps::TerrainAtlas};
 use mod_api::{ClientHost, DrawContext, Identifier};
 use std::{
@@ -12,14 +12,35 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-const MAX_ATLAS_PAGES: usize = 14;
+const MAX_ATLAS_PAGES: usize = 12;
 const PAGE_WIDTH: u32 = 1024;
 const PAGE_HEIGHT: u32 = 64;
 const PAGE_BYTES: usize = (PAGE_WIDTH * PAGE_HEIGHT * 4) as usize;
 const MAX_THUMBS: usize = 16;
 const THUMB_SIDE: u32 = 64;
+const HORIZON_MOD_VRAM_LIMIT: usize = 4 * 1024 * 1024;
+const HORIZON_HALF_PAGE_ROWS: u32 = 32 * 33;
 const MINIMAP_ID: &str = "minimap";
 const LINEAR_LUT_LEN: usize = 4096;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TextureStats {
+    pub atlas_pages: usize,
+    pub atlas_max_pages: usize,
+    pub atlas_bytes: usize,
+    pub minimap_bytes: usize,
+    pub minimap_side: u32,
+    pub thumb_count: usize,
+    pub thumb_bytes: usize,
+    pub vram_used_bytes: usize,
+    pub vram_limit_bytes: usize,
+    pub half_page_rows_used: u32,
+    pub half_page_rows_max: u32,
+    pub page_uploads: u64,
+    pub minimap_uploads: u64,
+    pub atlas_chunks: usize,
+    pub atlas_coarse: usize,
+}
 
 fn srgb_to_linear_lut() -> &'static [f32; 256] {
     static LUT: OnceLock<[f32; 256]> = OnceLock::new();
@@ -63,12 +84,15 @@ struct ThumbSlot {
 #[derive(Default)]
 struct Store {
     pages: Vec<Option<PageSlot>>,
+    uploaded_atlas: Option<Arc<TerrainAtlas>>,
     minimap: Option<DynamicHandle>,
     minimap_bytes: Vec<u8>,
     thumbs: BTreeMap<String, ThumbSlot>,
     thumb_order: Vec<String>,
     thumb_counter: u64,
     atlas_generation: u64,
+    page_uploads: u64,
+    minimap_uploads: u64,
     /// Pending updates queued by read-only draw callbacks, applied on next mutable host call.
     pending_atlas: Option<Arc<TerrainAtlas>>,
     pending_thumbs: Vec<(String, Vec<u8>)>,
@@ -139,6 +163,55 @@ pub fn page_handle(index: usize) -> Option<DynamicHandle> {
     s.pages.get(index)?.as_ref().map(|slot| slot.handle.clone())
 }
 
+/// Return the exact `TerrainAtlas` snapshot currently uploaded to dynamic GPU textures.
+/// Drawing geometry from this snapshot guarantees tile slots & UVs match GPU pixels.
+pub fn uploaded_atlas() -> Option<Arc<TerrainAtlas>> {
+    let s = store().lock().unwrap_or_else(|e| e.into_inner());
+    s.uploaded_atlas.clone()
+}
+
+/// Snapshot current dynamic GPU texture usage, half-page packing rows, and upload counts.
+pub fn stats() -> TextureStats {
+    let s = store().lock().unwrap_or_else(|e| e.into_inner());
+    let atlas_pages = s.pages.iter().filter(|slot| slot.is_some()).count();
+    let atlas_bytes = atlas_pages * PAGE_BYTES;
+    let (minimap_side, minimap_bytes) = s.minimap.as_ref().map_or((0, 0), |h| {
+        (
+            h.width.max(h.height),
+            (h.width as usize) * (h.height as usize) * 4,
+        )
+    });
+    let thumb_count = s.thumbs.len();
+    let thumb_bytes = thumb_count * (THUMB_SIDE as usize) * (THUMB_SIDE as usize) * 4;
+    let half_page_rows_used = (atlas_pages as u32) * (PAGE_HEIGHT + 1)
+        + if minimap_side > 0 {
+            minimap_side + 1
+        } else {
+            0
+        };
+    let (atlas_chunks, atlas_coarse) = s
+        .uploaded_atlas
+        .as_ref()
+        .map_or((0, 0), |a| (a.chunks.len(), a.coarse.len()));
+    TextureStats {
+        atlas_pages,
+        atlas_max_pages: MAX_ATLAS_PAGES,
+        atlas_bytes,
+        minimap_bytes,
+        minimap_side,
+        thumb_count,
+        thumb_bytes,
+        vram_used_bytes: atlas_bytes + minimap_bytes + thumb_bytes,
+        vram_limit_bytes: HORIZON_MOD_VRAM_LIMIT,
+        half_page_rows_used,
+        half_page_rows_max: HORIZON_HALF_PAGE_ROWS,
+        page_uploads: s.page_uploads,
+        minimap_uploads: s.minimap_uploads,
+        atlas_chunks,
+        atlas_coarse,
+    }
+}
+
 /// Look up the live handle for the composite minimap texture.
 pub fn minimap_handle() -> Option<DynamicHandle> {
     let s = store().lock().unwrap_or_else(|e| e.into_inner());
@@ -192,6 +265,7 @@ pub fn clear_now(host: &mut dyn ClientHost) {
         let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
         s.pending_clear = false;
         s.pending_atlas = None;
+        s.uploaded_atlas = None;
         s.pending_minimap = None;
         s.pending_thumbs.clear();
         s.thumb_order.clear();
@@ -225,7 +299,7 @@ fn free_all_thumbs(host: &mut dyn ClientHost, s: &mut Store) -> bool {
     true
 }
 
-fn sync_atlas(host: &mut dyn ClientHost, atlas: &TerrainAtlas) {
+fn sync_atlas(host: &mut dyn ClientHost, atlas: &Arc<TerrainAtlas>) {
     let count = atlas.pages.len().min(MAX_ATLAS_PAGES);
     let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
     while s.pages.len() < count {
@@ -263,6 +337,7 @@ fn sync_atlas(host: &mut dyn ClientHost, atlas: &TerrainAtlas) {
                 slot.handle.width = PAGE_WIDTH;
                 slot.handle.height = PAGE_HEIGHT;
                 slot.source = page.clone();
+                s.page_uploads = s.page_uploads.wrapping_add(1);
                 continue;
             }
             let id = slot.handle.id.clone();
@@ -283,9 +358,11 @@ fn sync_atlas(host: &mut dyn ClientHost, atlas: &TerrainAtlas) {
                     source: page.clone(),
                 });
                 s.atlas_generation = s.atlas_generation.wrapping_add(1);
+                s.page_uploads = s.page_uploads.wrapping_add(1);
             }
         }
     }
+    s.uploaded_atlas = Some(atlas.clone());
 }
 
 fn upload_minimap(host: &mut dyn ClientHost, width: u32, height: u32, rgba: Vec<u8>) {
@@ -307,14 +384,21 @@ fn upload_minimap(host: &mut dyn ClientHost, width: u32, height: u32, rgba: Vec<
                 handle.height = height;
             }
             s.minimap_bytes = rgba;
+            s.minimap_uploads = s.minimap_uploads.wrapping_add(1);
         }
-    } else if let Some(handle) = make_handle(MINIMAP_ID, width, height)
-        && host
+    } else if let Some(handle) = make_handle(MINIMAP_ID, width, height) {
+        let created = host
             .create_dynamic_texture(&handle.id, width, height, &rgba)
             .is_ok()
-    {
-        s.minimap = Some(handle);
-        s.minimap_bytes = rgba;
+            || (free_all_thumbs(host, &mut s)
+                && host
+                    .create_dynamic_texture(&handle.id, width, height, &rgba)
+                    .is_ok());
+        if created {
+            s.minimap = Some(handle);
+            s.minimap_bytes = rgba;
+            s.minimap_uploads = s.minimap_uploads.wrapping_add(1);
+        }
     }
 }
 
@@ -569,6 +653,28 @@ pub fn retain_thumbnails(files: &[String]) {
 mod tests {
     use super::*;
     use crate::runtime::maps::{AtlasPage, TerrainAtlas};
+
+    #[test]
+    fn dynamic_texture_budget_fits_horizon_half_page_without_noslot() {
+        // Horizon gives each mod a 1056x1056 half-page (32 * 33) and adds 1px padding per side.
+        const HORIZON_HALF: u32 = 32 * 33;
+        const MAX_MINIMAP_SIDE: u32 = 256;
+        let pages_height = MAX_ATLAS_PAGES as u32 * (PAGE_HEIGHT + 1);
+        let minimap_height = MAX_MINIMAP_SIDE + 1;
+        assert!(
+            pages_height + minimap_height <= HORIZON_HALF,
+            "pages ({pages_height}) + minimap ({minimap_height}) exceed half-page {HORIZON_HALF}"
+        );
+        // Thumbnails sit beside the minimap inside the remaining width (1056 - 257 = 799 px).
+        let beside_cols = (HORIZON_HALF - minimap_height) / (THUMB_SIDE + 1);
+        let beside_rows = minimap_height / (THUMB_SIDE + 1);
+        assert!(beside_cols * beside_rows >= MAX_THUMBS as u32);
+        // Total byte budget stays below Horizon's 4 MiB per-mod limit.
+        let total_bytes = MAX_ATLAS_PAGES * PAGE_BYTES
+            + (MAX_MINIMAP_SIDE * MAX_MINIMAP_SIDE * 4) as usize
+            + MAX_THUMBS * (THUMB_SIDE * THUMB_SIDE * 4) as usize;
+        assert!(total_bytes <= 4 * 1024 * 1024);
+    }
 
     #[test]
     fn linear_to_srgb_lut_matches_gamma_curve_and_endpoints() {

@@ -1,28 +1,28 @@
 # Validation
 
-## 0.8.0 — pure-SDK renderer overhaul, multi-level LOD, and palette/atlas fixes
+## 0.8.0 — pure-SDK renderer overhaul, multi-level LOD, colour/stability fixes, and performance panel
 
 Linux, signed Horizon Nightly `nightly-2026-12-13-7ec3f5b`
 (`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`), SDK Rust `1.99.1` and launcher
 `0.2.110`. Pure official SDK (`api = "0.2"`, zero `[[native.module]]` entries,
-zero `[[native.mixin]]` injections), shipping `native/uses.json` (99,870 bytes,
-schema 1, 722 entries). `cargo-horizon-mod build` reported
+zero `[[native.mixin]]` injections), shipping `native/uses.json` (100,082 bytes,
+schema 1, 724 entries). `cargo-horizon-mod build` reported
 `Nightly compatibility: portable`.
 
 Validation results:
 - `cargo fmt --all -- --check` and `rustfmt --edition 2024 --check --config skip_children=true native/*.rs` — passed.
 - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
-- `cargo test --workspace --locked --offline` — passed (145 runtime tests, 1 audit test, 3 manual benchmarks ignored).
-- SDK crate `cargo test --lib --offline` (Rust `1.99.1`) — passed (159 tests, 0 failed, 3 ignored), including regressions for default-zoom level-0 detail, far-pan/return survival, full-queue nearest-chunk prioritization, expanded fallback palette, biome-aware LOD surface fallbacks, grayscale-base biome tinting without double-tinting, linear-to-sRGB LUT accuracy, and minimap material-colour/round-clipping preservation.
-- `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, deterministic packaging, `uses.json` schema/pin check, 5 locales, installer fixture).
+- `cargo test --workspace --locked --offline` — passed (146 runtime tests, 1 audit test, 3 manual benchmarks ignored).
+- SDK crate `cargo test --lib --offline` (Rust `1.99.1`) — passed (161 tests, 0 failed, 3 ignored), including regressions for `TintSource::Fixed` / `DryFoliage` tree tinting (spruce/birch/leaf litter), softer asymptotic relief shading, Horizon `1056×1056` dynamic-texture half-page 12-page packing budget, `performance_panel` setting toggle/roundtrip/reset, default-zoom level-0 detail, far-pan/return survival, full-queue nearest-chunk prioritization, expanded fallback palette, biome-aware LOD surface fallbacks, linear-to-sRGB LUT accuracy, and minimap material-colour/round-clipping preservation.
+- `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, deterministic packaging, `uses.json` schema/pin check, 5 locales / 98 keys each, installer fixture).
 - `cargo-horizon-mod check target/minimap_worldmap_waypoints_reworked-0.8.0.hmod --json` — passed (`"ok":true`, `"kind":"native-mod"`).
 - `cargo-horizon-mod fits target/minimap_worldmap_waypoints_reworked-0.8.0.hmod --build 7ec3f5b46c2cd06bff377e8080bffef3e7edff19` — passed (`made for`).
-- `python3 tools/horizon.py test` & `python3 tools/test_stage.py` — passed (`native-7ec3f5b-1472405b44cc`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`, `original_checkout_unchanged: true`).
+- `python3 tools/horizon.py check`, `python3 tools/horizon.py test`, and `python3 tools/test_stage.py` — passed (`native-7ec3f5b-f968e6465c8e`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`, `original_checkout_unchanged: true`).
 
-Live in-game GUI rendering, visual comparison with resource packs, live LOD/region streaming in a real world, and macOS/Windows execution remain unverified in this headless environment (no licensed account sign-in in the isolated launcher).
+Live in-game GUI rendering, visual comparison with resource packs, live LOD/region streaming in a real world, live performance overlay visual inspection, and macOS/Windows execution remain unverified in this headless environment (no licensed account sign-in in the isolated launcher).
 
-Archive `target/minimap_worldmap_waypoints_reworked-0.8.0.hmod`, 434,039 bytes.
-SHA-256 `c037e7ae859396b30201e5122a9b632ef242013157e380dd4855a6bd77813774`.
+Archive `target/minimap_worldmap_waypoints_reworked-0.8.0.hmod`, 440,376 bytes.
+SHA-256 `201ae333e08253d53879fb4e56a6fccd9311a6dfb00fc5602531b98572251917`.
 
 ## 0.7.19 — pure official Horizon SDK (`uses.json`) and vanilla UI
 

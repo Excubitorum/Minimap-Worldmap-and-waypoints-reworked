@@ -383,6 +383,10 @@
       "hash": "c410f99e8447cb5f20d3e7bd6173c752"
     },
     {
+      "id": "handle:LevelRef::loaded_chunks",
+      "hash": "eb552980130d53596c576931400d540f"
+    },
+    {
       "id": "handle:LevelRef::world_border",
       "hash": "998981cac4c9a972c11091a9481e4a4f"
     },
@@ -3828,6 +3832,10 @@
         "Eq",
         "PartialEq"
       ]
+    },
+    {
+      "id": "type:TintSource.DryFoliage",
+      "hash": "66568112c62678ced10909647d0a2e32"
     },
     {
       "id": "type:TintSource.Fixed",

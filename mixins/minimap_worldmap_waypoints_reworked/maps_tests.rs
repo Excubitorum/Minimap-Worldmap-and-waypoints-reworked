@@ -2437,7 +2437,7 @@ macro_rules! define_tests {
                 finish_overviews(&mut cache, &near);
                 let first = cache.visual_atlas(&near, &near, None);
                 assert!(first.chunks.contains(&[0, 0]));
-                assert!(first.pages.len() <= 14);
+                assert!(first.pages.len() <= 12);
 
                 let mut far = near.clone();
                 far.center = [200_000.0, 200_000.0];
@@ -2449,7 +2449,7 @@ macro_rules! define_tests {
                 finish_overviews(&mut cache, &near);
                 let returned = cache.visual_atlas(&near, &near, Some(&away));
                 assert!(returned.chunks.contains(&[0, 0]));
-                assert!(returned.pages.len() <= 14);
+                assert!(returned.pages.len() <= 12);
             }
         }
     };

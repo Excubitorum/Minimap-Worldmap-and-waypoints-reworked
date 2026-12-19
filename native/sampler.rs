@@ -32,7 +32,7 @@ const FRAME_SAMPLING_BUDGET_HUD: Duration = Duration::from_millis(3);
 const FRAME_SAMPLING_BUDGET_MAP: Duration = Duration::from_millis(6);
 const LOD_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const LOD_MISS_COOLDOWN: Duration = Duration::from_secs(2);
-const EVICT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+const EVICT_CHECK_INTERVAL: Duration = Duration::from_millis(1500);
 const DEFAULT_WATER_COLOR: u32 = 0x3f76e4;
 
 const CURATED_PALETTE_BLOCKS: &[&str] = &[
@@ -153,6 +153,7 @@ const CURATED_PALETTE_BLOCKS: &[&str] = &[
     "minecraft:nether_gold_ore",
     "minecraft:lily_pad",
     "minecraft:vine",
+    "minecraft:leaf_litter",
 ];
 
 /// Cached block metadata resolved strictly through the public SDK.
@@ -193,7 +194,9 @@ impl BlockInfo {
             match self.tint_source {
                 Some(TintSource::Grass) => TintKind::Grass,
                 Some(TintSource::Foliage) => TintKind::Foliage,
+                Some(TintSource::DryFoliage) => TintKind::DryFoliage,
                 Some(TintSource::Water) => TintKind::Water,
+                Some(TintSource::Fixed(rgb)) => TintKind::Fixed(rgb),
                 _ => infer_tint_from_name(&self.name),
             }
         }
@@ -229,6 +232,10 @@ fn infer_tint_from_name(name: &str) -> TintKind {
         | "minecraft:dark_oak_leaves"
         | "minecraft:mangrove_leaves"
         | "minecraft:vine" => TintKind::Foliage,
+        "minecraft:spruce_leaves" => TintKind::Fixed(0x61_9961),
+        "minecraft:birch_leaves" => TintKind::Fixed(0x80_a755),
+        "minecraft:lily_pad" => TintKind::Fixed(0x20_8030),
+        "minecraft:leaf_litter" => TintKind::DryFoliage,
         _ => TintKind::None,
     }
 }
@@ -264,6 +271,17 @@ impl Default for Sampler {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SamplerStats {
+    pub loaded_chunks: usize,
+    pub pending_chunks: usize,
+    pub submitted_lod: usize,
+    pub regions_queued: usize,
+    pub regions_done: usize,
+    pub regions_total: usize,
+    pub regions_workers: usize,
+}
+
 impl Sampler {
     pub fn new() -> Self {
         Self {
@@ -295,6 +313,19 @@ impl Sampler {
 
     pub fn is_loading_regions(&self) -> bool {
         self.regions.is_loading()
+    }
+
+    pub fn stats(&self) -> SamplerStats {
+        let r = self.regions.stats();
+        SamplerStats {
+            loaded_chunks: self.loaded.len(),
+            pending_chunks: self.pending_chunks.len(),
+            submitted_lod: self.submitted_lod.len(),
+            regions_queued: r.queued + r.in_flight,
+            regions_done: r.completed,
+            regions_total: r.total,
+            regions_workers: r.active_workers,
+        }
     }
 
     pub fn reset(&mut self) {
@@ -738,26 +769,25 @@ impl Sampler {
             info.height
         };
         let slice = &pixels[..info.line_size * rows as usize];
-        let mut sum = [0.0f64; 3];
-        let mut weight = 0.0f64;
+        let mut sum = [0u64; 3];
+        let mut weight = 0u64;
         for px in slice.chunks_exact(info.color_type.samples()) {
             let [r, g, b, a] = palette::pixel_rgba(px);
             if a == 0 {
                 continue;
             }
-            let w = f64::from(a) / 255.0;
-            sum[0] += (f64::from(r) / 255.0).powf(2.2) * w;
-            sum[1] += (f64::from(g) / 255.0).powf(2.2) * w;
-            sum[2] += (f64::from(b) / 255.0).powf(2.2) * w;
+            let w = u64::from(a);
+            sum[0] += u64::from(r) * w;
+            sum[1] += u64::from(g) * w;
+            sum[2] += u64::from(b) * w;
             weight += w;
         }
-        if weight <= 0.0 {
+        if weight == 0 {
             return None;
         }
-        let to_srgb = |c: f64| -> u32 {
-            ((c / weight).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u32
-        };
-        let rgb = (to_srgb(sum[0]) << 16) | (to_srgb(sum[1]) << 8) | to_srgb(sum[2]);
+        let rgb = (((sum[0] / weight) as u32) << 16)
+            | (((sum[1] / weight) as u32) << 8)
+            | ((sum[2] / weight) as u32);
         self.texture_cache.insert(texture.to_owned(), rgb);
         Some(rgb)
     }
@@ -776,7 +806,10 @@ impl Sampler {
                 ..Block::default()
             };
         }
-        let live_tint = if info.tint_index >= 0 {
+        let tint_kind = info.tint_kind();
+        let live_tint = if let TintKind::Fixed(fixed) = tint_kind {
+            Some(fixed)
+        } else if info.tint_index >= 0 {
             if let Some(b) = biome {
                 let key = (state, b.to_owned());
                 if let Some(&cached) = self.tint_cache.get(&key) {
@@ -790,7 +823,7 @@ impl Sampler {
                         .palette()
                         .write()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert_biome_tint(info.tint_kind(), b.to_owned(), tint);
+                        .insert_biome_tint(tint_kind, b.to_owned(), tint);
                     Some(tint)
                 } else {
                     None
@@ -801,7 +834,6 @@ impl Sampler {
         } else {
             None
         };
-        let tint_kind = info.tint_kind();
         let rgb = if info.water {
             live_tint.unwrap_or_else(|| {
                 default_biome_tint(TintKind::Water, biome.unwrap_or("minecraft:plains"))
@@ -1161,25 +1193,27 @@ impl Sampler {
 }
 
 fn average_rgba_srgb(rgba: &[u8]) -> Option<u32> {
-    let mut sum = [0.0f64; 3];
-    let mut weight = 0.0f64;
+    let mut sum = [0u64; 3];
+    let mut weight = 0u64;
     for px in rgba.chunks_exact(4) {
         let a = px[3];
         if a == 0 {
             continue;
         }
-        let w = f64::from(a) / 255.0;
-        sum[0] += (f64::from(px[0]) / 255.0).powf(2.2) * w;
-        sum[1] += (f64::from(px[1]) / 255.0).powf(2.2) * w;
-        sum[2] += (f64::from(px[2]) / 255.0).powf(2.2) * w;
+        let w = u64::from(a);
+        sum[0] += u64::from(px[0]) * w;
+        sum[1] += u64::from(px[1]) * w;
+        sum[2] += u64::from(px[2]) * w;
         weight += w;
     }
-    if weight <= 0.0 {
+    if weight == 0 {
         return None;
     }
-    let to_srgb =
-        |c: f64| -> u32 { ((c / weight).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u32 };
-    Some((to_srgb(sum[0]) << 16) | (to_srgb(sum[1]) << 8) | to_srgb(sum[2]))
+    Some(
+        (((sum[0] / weight) as u32) << 16)
+            | (((sum[1] / weight) as u32) << 8)
+            | ((sum[2] / weight) as u32),
+    )
 }
 
 pub(crate) fn biome_surface_fallback(biome: &str, top_y: i32) -> &'static str {
@@ -1236,14 +1270,14 @@ pub(crate) fn fallback_block_color(name: &str) -> u32 {
         | "minecraft:dark_oak_leaves"
         | "minecraft:mangrove_leaves"
         | "minecraft:vine" => 0xb0b0b0,
-        // Fixed-color foliage
-        "minecraft:spruce_leaves" => 0x567f56,
-        "minecraft:birch_leaves" => 0x769c4f,
+        // Fixed-tint & dry-foliage blocks also carry a neutral grayscale base so tint multiplication is consistent.
+        "minecraft:spruce_leaves" | "minecraft:birch_leaves" | "minecraft:leaf_litter" => 0xb0b0b0,
+        "minecraft:lily_pad" => 0xc0c0c0,
+        // Pre-tinted foliage
         "minecraft:cherry_leaves" => 0xeb9ec2,
         "minecraft:azalea_leaves" => 0x628b3d,
         "minecraft:flowering_azalea_leaves" => 0x79914c,
         "minecraft:pale_oak_leaves" => 0x7b807a,
-        "minecraft:lily_pad" => 0x208030,
         // Soils & ground
         "minecraft:dirt" | "minecraft:coarse_dirt" | "minecraft:rooted_dirt" => 0x866043,
         "minecraft:dirt_path" => 0x9c8249,

@@ -162,7 +162,7 @@ macro_rules! define_tests {
                         let before=selected;assert!(!selected.select_option(button,options.len()));assert_eq!(selected,before);
                     }
                 }
-                for action in [6,18,19,24,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
+                for action in [6,18,19,25,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
             }
             #[test]
             fn changing_marker_variants_activates_the_shape_and_preserves_saved_choices() {
@@ -581,6 +581,23 @@ macro_rules! define_tests {
                     Settings::decode("labels_on_hover=false")
                         .encode()
                         .contains("labels_on_hover=false")
+                );
+            }
+
+            #[test]
+            fn performance_panel_setting_roundtrips_toggle_and_reset() {
+                let mut settings = Settings::default();
+                assert!(!settings.performance_panel);
+                assert_eq!(minimap::apply(&mut settings, 24), 1 << 24);
+                assert!(settings.performance_panel);
+                assert_eq!(Settings::decode(&settings.encode()), settings);
+                let mask = minimap::apply(&mut settings, 6);
+                assert_eq!(mask & (1 << 24), 1 << 24);
+                assert!(!settings.performance_panel);
+                assert!(
+                    Settings::decode("performance_panel=true")
+                        .encode()
+                        .contains("performance_panel=true")
                 );
             }
 

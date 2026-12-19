@@ -20,18 +20,22 @@ use std::{
         atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 const SECTOR_BYTES: usize = 4096;
 const MAX_CHUNK_COMPRESSED: usize = 4 * 1024 * 1024;
 const MAX_CHUNK_UNCOMPRESSED: usize = 16 * 1024 * 1024;
+const REGION_RECHECK_COOLDOWN: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TintKind {
     None,
     Grass,
     Foliage,
+    DryFoliage,
     Water,
+    Fixed(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -74,7 +78,7 @@ impl PaletteTable {
     }
 
     pub fn insert_biome_tint(&mut self, kind: TintKind, biome: String, rgb: u32) {
-        if kind != TintKind::None {
+        if !matches!(kind, TintKind::None | TintKind::Fixed(_)) {
             self.biome_tints.insert((kind, biome), rgb);
         }
     }
@@ -91,6 +95,9 @@ impl PaletteTable {
     pub fn tinted_rgb(&self, entry: &PaletteBlock, biome: Option<&str>) -> u32 {
         if entry.water {
             self.biome_tint(TintKind::Water, biome).unwrap_or(0x3f76e4)
+        } else if let TintKind::Fixed(tint) = entry.tint {
+            let ch = |shift: u32| ((entry.rgb >> shift) & 255) * ((tint >> shift) & 255) / 255;
+            (ch(16) << 16) | (ch(8) << 8) | ch(0)
         } else if entry.tint != TintKind::None {
             let tint = self.biome_tint(entry.tint, biome).unwrap_or(0xffffff);
             let ch = |shift: u32| ((entry.rgb >> shift) & 255) * ((tint >> shift) & 255) / 255;
@@ -125,8 +132,10 @@ impl PaletteTable {
     }
 
     fn biome_tint(&self, kind: TintKind, biome: Option<&str>) -> Option<u32> {
-        if kind == TintKind::None {
-            return None;
+        match kind {
+            TintKind::None => return None,
+            TintKind::Fixed(rgb) => return Some(rgb),
+            _ => {}
         }
         if let Some(b) = biome
             && let Some(&rgb) = self.biome_tints.get(&(kind, b.to_owned()))
@@ -178,6 +187,10 @@ fn infer_tint_kind(name: &str) -> TintKind {
         | "minecraft:dark_oak_leaves"
         | "minecraft:mangrove_leaves"
         | "minecraft:vine" => TintKind::Foliage,
+        "minecraft:spruce_leaves" => TintKind::Fixed(0x61_9961),
+        "minecraft:birch_leaves" => TintKind::Fixed(0x80_a755),
+        "minecraft:lily_pad" => TintKind::Fixed(0x20_8030),
+        "minecraft:leaf_litter" => TintKind::DryFoliage,
         _ => TintKind::None,
     }
 }
@@ -186,6 +199,16 @@ pub(crate) fn default_biome_tint(kind: TintKind, biome: &str) -> u32 {
     let b = biome.strip_prefix("minecraft:").unwrap_or(biome);
     match kind {
         TintKind::None => 0xffffff,
+        TintKind::Fixed(rgb) => rgb,
+        TintKind::DryFoliage => match b {
+            "desert" | "savanna" | "savanna_plateau" | "windswept_savanna" | "badlands"
+            | "eroded_badlands" | "wooded_badlands" => 0x9e814d,
+            "jungle" | "sparse_jungle" | "bamboo_jungle" => 0x627337,
+            "swamp" | "mangrove_swamp" => 0x6a7039,
+            "snowy_plains" | "snowy_taiga" | "snowy_slopes" | "frozen_peaks" | "jagged_peaks"
+            | "grove" | "ice_spikes" => 0x6e6a55,
+            _ => 0x7b5334,
+        },
         TintKind::Water => match b {
             "warm_ocean" => 0x43d5ee,
             "lukewarm_ocean" | "deep_lukewarm_ocean" => 0x45adf2,
@@ -269,7 +292,7 @@ pub struct RegionReader {
     current_key: Option<(u64, PathBuf, Dimension, Layer, u64)>,
     available: HashMap<[i32; 2], PathBuf>,
     in_flight: Arc<Mutex<HashSet<[i32; 2]>>>,
-    completed: Arc<Mutex<HashMap<[i32; 2], Option<[i32; 2]>>>>,
+    completed: Arc<Mutex<HashMap<[i32; 2], (Option<[i32; 2]>, Instant)>>>,
     queue: Arc<Mutex<Vec<([i32; 2], PathBuf)>>>,
 }
 
@@ -277,6 +300,15 @@ impl Default for RegionReader {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RegionStats {
+    pub queued: usize,
+    pub in_flight: usize,
+    pub completed: usize,
+    pub total: usize,
+    pub active_workers: usize,
 }
 
 impl RegionReader {
@@ -297,6 +329,24 @@ impl RegionReader {
 
     pub fn palette(&self) -> &Arc<RwLock<PaletteTable>> {
         &self.palette
+    }
+
+    pub fn stats(&self) -> RegionStats {
+        RegionStats {
+            queued: self.queue.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            in_flight: self
+                .in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len(),
+            completed: self
+                .completed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len(),
+            total: self.available.len(),
+            active_workers: self.active_workers.load(Ordering::Acquire),
+        }
     }
 
     pub fn is_loading(&self) -> bool {
@@ -392,6 +442,7 @@ impl RegionReader {
         }
 
         // Collect nearest visible regions that are missing or were evicted from RAM.
+        let now = Instant::now();
         let mut candidates: Vec<(i64, [i32; 2], PathBuf)> = Vec::new();
         {
             let flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
@@ -403,9 +454,12 @@ impl RegionReader {
                 if flight.contains(&rc) {
                     continue;
                 }
-                if let Some(sample) = completed.get(&rc) {
+                if let Some((sample, finished_at)) = completed.get(&rc) {
                     match sample {
                         None => continue,
+                        Some(_) if now.duration_since(*finished_at) < REGION_RECHECK_COOLDOWN => {
+                            continue;
+                        }
                         Some(chunk) if maps.contains(dimension, layer, *chunk) => continue,
                         Some(_) => {}
                     }
@@ -508,7 +562,7 @@ impl RegionReader {
                             completed
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .insert(rc, first_chunk);
+                                .insert(rc, (first_chunk, Instant::now()));
                         }
                         in_flight
                             .lock()
@@ -1342,7 +1396,7 @@ mod tests {
 
     #[test]
     fn tinted_rgb_applies_biome_tint_without_double_tinting() {
-        let table = PaletteTable::default();
+        let mut table = PaletteTable::default();
         let grass = table.resolve_public("minecraft:grass_block");
         assert_eq!(grass.tint, TintKind::Grass);
         let plains = table.tinted_rgb(&grass, Some("minecraft:plains"));
@@ -1355,11 +1409,65 @@ mod tests {
         let desert = table.tinted_rgb(&grass, Some("minecraft:desert"));
         assert_ne!(plains, desert);
 
+        // Fixed-tint leaves (spruce & birch) must resolve to green, never grayscale.
         let spruce = table.resolve_public("minecraft:spruce_leaves");
-        assert_eq!(spruce.tint, TintKind::None);
+        assert_eq!(spruce.tint, TintKind::Fixed(0x61_9961));
+        let spruce_rgb = table.tinted_rgb(&spruce, Some("minecraft:taiga"));
+        let [sr, sg, sb] = spruce_rgb.to_be_bytes()[1..].try_into().unwrap();
+        assert!(
+            sg > sr && sg > sb,
+            "expected green spruce leaves, got #{spruce_rgb:06x}"
+        );
+
+        // Resource-pack grayscale PNGs with Fixed / DryFoliage tints must also stay coloured.
+        table.insert_block(
+            "minecraft:birch_leaves".to_owned(),
+            PaletteBlock {
+                rgb: 0x888888,
+                alpha: 0,
+                water: false,
+                air: false,
+                hidden: false,
+                aquatic: false,
+                portal: None,
+                tint: TintKind::Fixed(0x80_a755),
+            },
+        );
+        let birch = table.resolve_public("minecraft:birch_leaves");
+        let birch_rgb = table.tinted_rgb(&birch, Some("minecraft:birch_forest"));
+        let [br, bg, bb] = birch_rgb.to_be_bytes()[1..].try_into().unwrap();
+        assert!(
+            bg > br && bg > bb,
+            "expected green birch leaves from grayscale PNG, got #{birch_rgb:06x}"
+        );
+
+        table.insert_block(
+            "minecraft:leaf_litter".to_owned(),
+            PaletteBlock {
+                rgb: 0x888888,
+                alpha: 0,
+                water: false,
+                air: false,
+                hidden: false,
+                aquatic: false,
+                portal: None,
+                tint: TintKind::DryFoliage,
+            },
+        );
+        let dry = table.resolve_public("minecraft:leaf_litter");
+        let dry_rgb = table.tinted_rgb(&dry, Some("minecraft:forest"));
+        let [dr, _dg, db] = dry_rgb.to_be_bytes()[1..].try_into().unwrap();
+        assert!(
+            dr > db,
+            "expected warm dry foliage tint, got #{dry_rgb:06x}"
+        );
+
+        // Untinted cherry leaves keep their raw pink texture colour.
+        let cherry = table.resolve_public("minecraft:cherry_leaves");
+        assert_eq!(cherry.tint, TintKind::None);
         assert_eq!(
-            table.tinted_rgb(&spruce, Some("minecraft:taiga")),
-            spruce.rgb
+            table.tinted_rgb(&cherry, Some("minecraft:cherry_grove")),
+            cherry.rgb
         );
     }
 
