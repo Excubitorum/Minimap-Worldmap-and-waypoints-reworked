@@ -1,6 +1,6 @@
 [package]
 name = "minimap_worldmap_waypoints_reworked"
-version = "0.7.19"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.99"
 license = "GPL-3.0-only"
@@ -10,4 +10,5 @@ license = "GPL-3.0-only"
 # launcher builds against its own copy of the same build). Any other registry dependency must be
 # pinned with `horizon-launcher native-lock .` before building.
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+flate2 = "=1.1.11"
 png = "=0.18.1"

@@ -3,7 +3,7 @@
   "mwwr.action.reset": "Reset…",
   "mwwr.key.waypoints": "Waypoints",
   "mwwr.key.world_map": "Open world map",
-  "mwwr.setting.cache_manager": "Map caches",
+  "mwwr.setting.cache_manager": "Saved maps",
   "mwwr.setting.cache_ram_mib": "Map RAM (MiB)",
   "mwwr.setting.corner": "Position",
   "mwwr.setting.death_waypoint_auto_remove": "Remove death waypoints when reached",

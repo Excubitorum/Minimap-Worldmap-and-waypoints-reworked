@@ -3,7 +3,7 @@
   "mwwr.action.reset": "Restablecer…",
   "mwwr.key.waypoints": "Marcadores",
   "mwwr.key.world_map": "Abrir mapa del mundo",
-  "mwwr.setting.cache_manager": "Cachés de mapas",
+  "mwwr.setting.cache_manager": "Mapas guardados",
   "mwwr.setting.cache_ram_mib": "RAM del mapa (MiB)",
   "mwwr.setting.corner": "Posición",
   "mwwr.setting.death_waypoint_auto_remove": "Eliminar marcadores de muerte al acercarse",

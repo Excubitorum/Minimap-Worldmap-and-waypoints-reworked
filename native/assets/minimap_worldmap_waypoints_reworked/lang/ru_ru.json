@@ -3,7 +3,7 @@
   "mwwr.action.reset": "Сбросить…",
   "mwwr.key.waypoints": "Вейпоинты",
   "mwwr.key.world_map": "Открыть большую карту",
-  "mwwr.setting.cache_manager": "Кеши карт",
+  "mwwr.setting.cache_manager": "Сохранённые карты",
   "mwwr.setting.cache_ram_mib": "RAM карты (МиБ)",
   "mwwr.setting.corner": "Положение",
   "mwwr.setting.death_waypoint_auto_remove": "Удалять вейпоинты смерти при приближении",

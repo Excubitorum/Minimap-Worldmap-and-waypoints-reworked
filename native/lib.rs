@@ -3,6 +3,7 @@ use mod_api::{self, Hooks, KeyRegistration, Registrar, RegistrationContext, Sett
 pub mod appearance;
 pub mod frontend;
 pub mod palette;
+pub mod regions;
 pub mod runtime;
 pub mod sampler;
 pub mod sharing;
@@ -23,9 +24,15 @@ use std::{
 type Settings = runtime::minimap::Settings;
 
 static INITIAL: OnceLock<Settings> = OnceLock::new();
+static INSTANCE_DIR: OnceLock<PathBuf> = OnceLock::new();
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static MIRROR: OnceLock<Mutex<Settings>> = OnceLock::new();
 static OPEN_CACHES: AtomicBool = AtomicBool::new(false);
+static CLEANUP_RUNNING: AtomicBool = AtomicBool::new(false);
+
+pub fn is_cleanup_running() -> bool {
+    CLEANUP_RUNNING.load(Ordering::Acquire)
+}
 
 fn screen_scope(host: &dyn ClientHost, screen: &ScreenView<'_>) -> Option<bool> {
     if !host.on(runtime::MOD_ID) {
@@ -55,6 +62,11 @@ fn mirror(controller: &runtime::Controller) -> &Mutex<Settings> {
 
 pub fn data_dir() -> Option<&'static std::path::Path> {
     DATA_DIR.get().map(PathBuf::as_path)
+}
+
+pub fn local_save_dir(host: &dyn ClientHost) -> Option<PathBuf> {
+    let folder = host.client_session().client_server()?.save_folder?;
+    Some(INSTANCE_DIR.get()?.join("saves").join(folder))
 }
 
 fn controller() -> Option<&'static runtime::Controller> {
@@ -113,6 +125,7 @@ fn native_path(directory: &mod_api::InstanceDirectory) -> Option<std::path::Path
 impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
         if let Some(root) = cx.instance_dir().ok().and_then(native_path) {
+            let _ = INSTANCE_DIR.set(root.clone());
             let _ = DATA_DIR.set(
                 root.join("horizon-mods/.horizon-mod-data")
                     .join(runtime::MOD_ID),
@@ -178,7 +191,24 @@ impl Hooks for Mod {
     fn client_setup(&self, host: &mut dyn ClientHost, _event: &mut ClientSetupEvent) {
         if host.on(runtime::MOD_ID) {
             appearance::refresh(host);
-            controller();
+            if let Some(ctrl) = controller()
+                && let Some(dir) = data_dir()
+            {
+                let cache_dir = dir.join("cache");
+                CLEANUP_RUNNING.store(true, Ordering::Release);
+                if std::thread::Builder::new()
+                    .name("mwwr-local-cache-cleanup".into())
+                    .spawn(move || {
+                        if runtime::cache_manager::cleanup_local_world_caches(&cache_dir) > 0 {
+                            ctrl.caches.refresh(|_| Ok(()));
+                        }
+                        CLEANUP_RUNNING.store(false, Ordering::Release);
+                    })
+                    .is_err()
+                {
+                    CLEANUP_RUNNING.store(false, Ordering::Release);
+                }
+            }
         }
     }
 
@@ -361,14 +391,6 @@ impl Hooks for Mod {
             {
                 runtime::request_screen(request);
             }
-        }
-    }
-
-    fn render_frame(&self, host: &dyn ClientHost, _event: &mut RenderFrameEvent) -> Flow {
-        if host.on(runtime::MOD_ID) && frontend::is_gui_only(host) {
-            Flow::Cancel
-        } else {
-            Flow::Continue
         }
     }
 

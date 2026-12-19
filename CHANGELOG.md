@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 — fast pure-SDK renderer, complete chunk/LOD coverage, and accurate colours
+
+- **Fast batched terrain & palette loading:** Batch-warm ~120 common terrain block colours once per resource-pack revision via `block_sprites` + `sprite_pixels` (with `resource` PNG fallback), batch `client_surface_columns` (8 chunks per SDK call) with full-queue nearest-chunk prioritization, and gate background `.mca` local-world region decoding on the warmed palette so local saves stream without gray patches.
+- **Complete loaded-chunk coverage without drops:** Respect `MapService::submit` backpressure by re-queuing chunks when the worker channel is full instead of dropping them, remove unloaded/edited chunks from `sampled_chunks` on incremental `level_chunk_deltas`, and remove the dead server-only `loaded_chunks`/`sections` branch.
+- **Full multi-level LOD discovery:** Probe Horizon LOD levels `0..=10` around the viewport zoom level with a per-level quota (up to 256 tiles per poll) and a 2-second miss cooldown so missing near tiles never starve distant LODs; batch `client_far_surface` across ready footprints, add biome-aware surface fallbacks, and record submitted tiles only when accepted.
+- **No missing pages, seams, or washed-out colours:** Cap `visual_atlas` / `overview_level` within the 14-page (`3,584`-tile) pure-SDK dynamic texture budget (evicting thumbnails on `NoSlot`), remove the `0.5`-texel UV inset in `draw_tile_quad` and snap quad boundaries to consistent pixel edges, fix double-tinted muddy grass/leaves by using neutral grayscale fallback bases plus an expanded Minecraft 26.3 block palette, and remove the `0.84` gamma washout so flat terrain matches true material colours.
+- **Faster minimap & cached biome footer:** Replace per-pixel `powf(1.0 / 2.2)` in `compose_minimap` with a 4096-entry linear-to-sRGB LUT and last-chunk cache, size the minimap dynamic texture to `size_px`, and show cached detailed/LOD biomes under the world-map cursor even outside loaded chunks.
+
 ## 0.7.19 — pure official Horizon SDK and vanilla UI
 
 - Complete the migration to Horizon's official `api = "0.2"` native SDK with zero `[[native.module]]` entries and zero `[[native.mixin]]` injections.

@@ -3290,11 +3290,11 @@ impl Controller {
         ));
         labels.push(
             tr(
-                "Map caches…",
-                "Кеши карт…",
-                "Caches des cartes…",
-                "Cachés de mapas…",
-                "Karten-Caches…",
+                "Saved maps…",
+                "Сохранённые карты…",
+                "Cartes enregistrées…",
+                "Mapas guardados…",
+                "Gespeicherte Karten…",
             )
             .into(),
         );
@@ -5209,6 +5209,31 @@ pub mod cache_manager {
         Ok(path)
     }
 
+    /// Remove legacy `.mwwr` cache files belonging to local single-player saves
+    /// (`save:...`), leaving server caches (`server:...`) and all other files untouched.
+    pub fn cleanup_local_world_caches(directory: &Path) -> usize {
+        let Ok(snapshot) = scan(directory) else {
+            return 0;
+        };
+        let mut removed = 0usize;
+        for entry in snapshot.entries {
+            let is_local = entry
+                .world
+                .as_deref()
+                .is_some_and(|w| w.starts_with("save:"))
+                || (entry.world.is_none() && entry.file.starts_with("save-"));
+            if !is_local {
+                continue;
+            }
+            if let Some(selection) = entry.deletion
+                && container::delete_selected(directory, &selection).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     pub fn scan(directory: &Path) -> io::Result<Snapshot> {
         let files = match fs::read_dir(directory) {
             Ok(files) => files,
@@ -6172,6 +6197,32 @@ pub mod maps {
         pub prepared_tiles: usize,
         pub pages: Vec<Arc<AtlasPage>>,
         pub draw_order: Vec<usize>,
+    }
+    impl TerrainAtlas {
+        #[cfg(test)]
+        pub fn test_atlas(
+            pages: Vec<Arc<AtlasPage>>,
+            chunks: Vec<[i32; 2]>,
+            slots: Vec<usize>,
+            draw_order: Vec<usize>,
+        ) -> Self {
+            Self {
+                pixels: Vec::new(),
+                height: 64,
+                chunks,
+                coarse: Vec::new(),
+                region: [0, 0, 16, 16],
+                width: 1024,
+                slots,
+                sources: BTreeMap::new(),
+                locations: BTreeMap::new(),
+                derived: BTreeSet::new(),
+                scope: (0, Dimension::Overworld, Layer::Surface),
+                prepared_tiles: 0,
+                pages,
+                draw_order,
+            }
+        }
     }
     pub struct AtlasPage {
         pub pixels: Vec<u8>,
@@ -7814,7 +7865,7 @@ pub mod maps {
             let region = view.atlas_region();
             while level < 22 {
                 let size = (16_i64 << level) as f64;
-                if (region[2] as f64 / size + 2.) * (region[3] as f64 / size + 2.) <= 32768. {
+                if (region[2] as f64 / size + 2.) * (region[3] as f64 / size + 2.) <= 3584. {
                     break;
                 }
                 level += 1;
@@ -8177,7 +8228,7 @@ pub mod maps {
             });
             let mut nodes: BTreeMap<LodKey, Option<Arc<Overview>>> = BTreeMap::new();
             let mut derived = BTreeSet::new();
-            for (record, tile) in candidates.into_iter().take(32512) {
+            for (record, tile) in candidates.into_iter().take(3584) {
                 let key = footprint(record);
                 if record[1] == 2 {
                     nodes.entry(key).or_insert(Some(tile));
@@ -8211,7 +8262,7 @@ pub mod maps {
                         nodes.insert(key, None);
                         continue;
                     }
-                    if nodes.len() >= 32768 {
+                    if nodes.len() >= 3584 {
                         continue;
                     }
                     if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(key) {
@@ -8258,7 +8309,8 @@ pub mod maps {
                     ancestors.insert(key);
                 }
             }
-            let compact = previous.is_some_and(|p| nodes.len() * 4 < p.locations.len());
+            let compact =
+                previous.is_some_and(|p| nodes.len() * 4 < p.locations.len() || p.pages.len() > 14);
             let mut locations: BTreeMap<_, _> = previous
                 .filter(|_| !compact)
                 .map(|p| {
@@ -8280,6 +8332,14 @@ pub mod maps {
                 }
                 locations.insert(VisualKey::Lod(*key), next);
                 used.insert(next);
+            }
+            if used.last().is_some_and(|&s| s >= 14 * 256) {
+                locations.clear();
+                used.clear();
+                for (slot, key) in selected.iter().enumerate() {
+                    locations.insert(VisualKey::Lod(*key), slot);
+                    used.insert(slot);
+                }
             }
             let height = used.last().map_or(16, |s| (s + 1).div_ceil(64) * 16);
             let mut pixels = vec![0; 1024 * height * 4];
@@ -9319,7 +9379,7 @@ pub mod maps {
         (1.0 - north * 0.085 - west * 0.05).clamp(0.65, 1.0)
     }
 
-    const MAX_LOD_IN_FLIGHT: usize = 4;
+    const MAX_LOD_IN_FLIGHT: usize = 32;
 
     struct LodPermit(Arc<std::sync::atomic::AtomicUsize>);
 
@@ -9367,6 +9427,7 @@ pub mod maps {
         world: String,
         dimension: Dimension,
         limit: usize,
+        persist: bool,
     }
     type SavedSourceSlot = Arc<Mutex<Option<(u64, SavedTileSource)>>>;
     type PositionSlot = Arc<Mutex<BTreeMap<u64, LastPosition>>>;
@@ -9405,8 +9466,8 @@ pub mod maps {
             let latest_position = position.clone();
             let upgrade = Arc::new(Mutex::new(None));
             let upgrade_notice = upgrade.clone();
-            let (tx, sampling) = mpsc::sync_channel::<Job>(8);
-            let (prepared, rx) = mpsc::sync_channel(8);
+            let (tx, sampling) = mpsc::sync_channel::<Job>(512);
+            let (prepared, rx) = mpsc::sync_channel(512);
             let wake = prepared.clone();
             let latest = Arc::new(Mutex::new(None::<View>));
             let lookahead = Arc::new(Mutex::new(None::<View>));
@@ -9550,8 +9611,8 @@ pub mod maps {
                         let next = active.load(Ordering::Acquire);
                         let mut changed = false;
                         if current != next
-                            || configured.as_ref().map(|b| (&b.world, b.session))
-                                != wanted.as_ref().map(|b| (&b.world, b.session))
+                            || configured.as_ref().map(|b| (&b.world, b.session, b.persist))
+                                != wanted.as_ref().map(|b| (&b.world, b.session, b.persist))
                         {
                             if !paused && let Err(e) = cache.flush() {
                                 paused = true;
@@ -9566,10 +9627,10 @@ pub mod maps {
                             if let Some(binding) = &wanted {
                                 paused = cpu_failed.load(Ordering::Acquire);
                                 cache.limit = binding.limit;
-                                if !paused && directory.is_some() && !binding.world.is_empty() {
+                                if !paused && binding.persist && directory.is_some() && !binding.world.is_empty() {
                                     lease_retry = Some(Instant::now());
                                 } else if !paused {
-                                    *errors.lock().unwrap_or_else(|e|e.into_inner()) = if binding.world.is_empty() && directory.is_some() {
+                                    *errors.lock().unwrap_or_else(|e|e.into_inner()) = if binding.persist && binding.world.is_empty() && directory.is_some() {
                                         Some("Unknown world identity; temporary RAM map only".into())
                                     } else {
                                         None
@@ -9665,7 +9726,7 @@ pub mod maps {
                             }
                         }
                         let mut jobs: Vec<_> = first.into_iter().collect();
-                        jobs.extend(rx.try_iter().take(7));
+                        jobs.extend(rx.try_iter().take(127));
                         for job in jobs {
                             let job = match job {
                                 Job::Delete { selection, active_world, reply } => {
@@ -9916,11 +9977,23 @@ pub mod maps {
         }
 
         pub fn configure(&self, session: u64, world: &str, dimension: Dimension, limit_mib: u16) {
+            self.configure_with_persistence(session, world, dimension, limit_mib, true);
+        }
+
+        pub fn configure_with_persistence(
+            &self,
+            session: u64,
+            world: &str,
+            dimension: Dimension,
+            limit_mib: u16,
+            persist: bool,
+        ) {
             let value = Binding {
                 session,
                 world: world.into(),
                 dimension,
                 limit: usize::from(limit_mib.clamp(16, 512)) * 1024 * 1024,
+                persist,
             };
             let mut binding = self.binding.lock().unwrap_or_else(|e| e.into_inner());
             if binding.as_ref() == Some(&value) {
@@ -10108,6 +10181,31 @@ pub mod maps {
                     })
                     .is_ok()
                 })
+        }
+        pub fn submit_ready(
+            &self,
+            session: u64,
+            dimension: Dimension,
+            layer: Layer,
+            chunk: [i32; 2],
+            tile: Tile,
+        ) -> bool {
+            if self.paused.load(Ordering::Acquire)
+                || session != self.session.load(Ordering::Acquire)
+            {
+                return false;
+            }
+            let sender = self.wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            sender.is_some_and(|tx| {
+                tx.send(Job::Chunk {
+                    session,
+                    dimension,
+                    layer,
+                    chunk,
+                    sample: Box::new(move || tile),
+                })
+                .is_ok()
+            })
         }
         pub fn request(&self, view: View) {
             self.request_ahead(view.clone(), view);

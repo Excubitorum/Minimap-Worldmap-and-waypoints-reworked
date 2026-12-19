@@ -31,6 +31,10 @@
       "hash": "11fb75b600f50830d18413ead13ec770"
     },
     {
+      "id": "fn:profiling::guard",
+      "hash": "3177526825a8510b692d7d8c569dc11f"
+    },
+    {
       "id": "fn:strict_math::cos",
       "hash": "e251f07ef72f152cb0f329be9536c20c"
     },
@@ -77,6 +81,10 @@
     {
       "id": "handle:ChunkRef::pos",
       "hash": "fd627f9e54672893b3f04e2efb39c40c"
+    },
+    {
+      "id": "handle:ChunkRef::sections",
+      "hash": "9a473d0d1462a94f5dbb876bc81b550f"
     },
     {
       "id": "handle:ChunkRef::status",
@@ -205,6 +213,10 @@
     {
       "id": "handle:EntityRef::name",
       "hash": "b88495a60a96e624c771500dfe4f75ff"
+    },
+    {
+      "id": "handle:EntityRef::nbt",
+      "hash": "01776ba493bf897cbe614c42f651fb10"
     },
     {
       "id": "handle:EntityRef::parts",
@@ -343,6 +355,10 @@
       "hash": "eb8dd00ea8ec628bd31ed7074aa1f58c"
     },
     {
+      "id": "handle:LevelRef::biome_at",
+      "hash": "6b6ad4aca526149fc9cd8cbe78365470"
+    },
+    {
       "id": "handle:LevelRef::block",
       "hash": "8c3219a59cbcf42175a135dcabdca388"
     },
@@ -425,6 +441,10 @@
     {
       "id": "handle:ProfileProperty::new",
       "hash": "d4ca78e408139bebcc466ca6b80375c0"
+    },
+    {
+      "id": "handle:RegistrationContext::dist",
+      "hash": "bd5485453999cae4c350e12e13664923"
     },
     {
       "id": "handle:RegistrationContext::instance_dir",
@@ -685,10 +705,6 @@
     {
       "id": "hook:register_texture_atlases.atlases",
       "hash": "2f65a768239dc569548e5c55989f8f56"
-    },
-    {
-      "id": "hook:render_frame",
-      "hash": "95efacac9fe52b6cab164a179261e6b7"
     },
     {
       "id": "hook:render_frame_pre",
@@ -999,10 +1015,6 @@
       "hash": "4b97944e6b52dc2139ded537b7e3c7bf"
     },
     {
-      "id": "method:Hooks::render_frame",
-      "hash": "d631232324cf09fb8fb7312310ca33f4"
-    },
-    {
       "id": "method:Hooks::render_frame_pre",
       "hash": "cc535daf779501c45380f6dc10dcf70e"
     },
@@ -1074,6 +1086,15 @@
     {
       "id": "method:item::item_stack::Component::id",
       "hash": "132586f5592abd99fc10ba106b753ce4"
+    },
+    {
+      "id": "method:prelude::BlockStatesHost::block_state_id",
+      "hash": "9f864a3c646f63ceca8d7dbfbd91677e",
+      "reached_from": [
+        "trait:ClientHost",
+        "trait:Host",
+        "trait:ServerHost"
+      ]
     },
     {
       "id": "method:prelude::BlockStatesHost::block_state_string",
@@ -1164,6 +1185,13 @@
     {
       "id": "method:prelude::ClientRenderClientHost::gui_sprite",
       "hash": "b74af2b89b586843750f6e7bcd785197",
+      "reached_from": [
+        "trait:ClientHost"
+      ]
+    },
+    {
+      "id": "method:prelude::ClientRenderClientHost::sprite_pixels",
+      "hash": "4f845e44a3d458e26cb1a641d075bb93",
       "reached_from": [
         "trait:ClientHost"
       ]
@@ -1262,6 +1290,15 @@
     {
       "id": "method:prelude::ConfigHost::dimension",
       "hash": "d2c63683418fa9dfedd6fa94f02ba74f",
+      "reached_from": [
+        "trait:ClientHost",
+        "trait:Host",
+        "trait:ServerHost"
+      ]
+    },
+    {
+      "id": "method:prelude::ConfigHost::dist",
+      "hash": "b290a7e91e4155822d1615f8fa571b79",
       "reached_from": [
         "trait:ClientHost",
         "trait:Host",
@@ -3200,16 +3237,6 @@
       ]
     },
     {
-      "id": "type:RenderFrameEvent",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "built": "full",
-      "fields_hash": "52a5ae00b5a5e139cf7d1cfa63169ab3",
-      "fields": [
-        "cancelled"
-      ],
-      "built_at": "src/appearance.rs:391"
-    },
-    {
       "id": "type:RenderFramePreEvent",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
@@ -3472,6 +3499,38 @@
     {
       "id": "type:ScreenView.title",
       "hash": "95d0b55081560c9c808f55109de6c41c"
+    },
+    {
+      "id": "type:SectionData",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Clone",
+        "Debug",
+        "Default",
+        "Eq",
+        "PartialEq"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:SectionData.biome_palette",
+      "hash": "2fe2a9516c06ec253946c0fb9ea222d3"
+    },
+    {
+      "id": "type:SectionData.biomes",
+      "hash": "b637baff00b80047952d4c11eea51d1a"
+    },
+    {
+      "id": "type:SectionData.block_palette",
+      "hash": "2fe2a9516c06ec253946c0fb9ea222d3"
+    },
+    {
+      "id": "type:SectionData.blocks",
+      "hash": "4b58df4a9dea711d334825deaf9068b9"
+    },
+    {
+      "id": "type:SectionData.y",
+      "hash": "b593eae7719888f844e12277d9ba67db"
     },
     {
       "id": "type:SettingChangedEvent",
@@ -3783,6 +3842,10 @@
       "hash": "66568112c62678ced10909647d0a2e32"
     },
     {
+      "id": "type:TintSource.Water",
+      "hash": "66568112c62678ced10909647d0a2e32"
+    },
+    {
       "id": "type:Transaction",
       "hash": "4ea2ff897957788f427a70b5ebcd6910",
       "impls": [
@@ -3892,6 +3955,11 @@
       "built": "none"
     },
     {
+      "id": "type:profiling::Guard",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "built": "none"
+    },
+    {
       "id": "type:runtime::Flow",
       "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
       "impls": [
@@ -3912,6 +3980,18 @@
     {
       "id": "type:runtime::Flow.Continue",
       "hash": "f488e2c444326318e38e0b73e3ee5ebb"
+    },
+    {
+      "id": "type:runtime_environment::Dist",
+      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
+      "impls": [
+        "Clone",
+        "Copy",
+        "Debug",
+        "Default",
+        "Eq",
+        "PartialEq"
+      ]
     },
     {
       "id": "type:text::Text",

@@ -2,9 +2,9 @@
 //! Per-mod dynamic GUI texture management built on Horizon's public SDK.
 //!
 //! Stays strictly within the 4 MiB / 1024-image / 1024×1024 per-mod budget:
-//! - Up to 12 terrain atlas pages (`1024×64` RGBA, 256 KiB each = 3.0 MiB)
+//! - Up to 14 terrain atlas pages (`1024×64` RGBA, 256 KiB each = 3.5 MiB)
 //! - 1 composite minimap texture (up to `256×256` RGBA = 256 KiB)
-//! - Up to 32 cache world/server thumbnails (`64×64` RGBA, 16 KiB each = 512 KiB)
+//! - Up to 16 cache world/server thumbnails (`64×64` RGBA, 16 KiB each = 256 KiB)
 use crate::runtime::{MOD_ID, maps::TerrainAtlas};
 use mod_api::{ClientHost, DrawContext, Identifier};
 use std::{
@@ -12,10 +12,26 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-const MAX_ATLAS_PAGES: usize = 12;
-const MAX_THUMBS: usize = 32;
+const MAX_ATLAS_PAGES: usize = 14;
+const MAX_THUMBS: usize = 16;
 const THUMB_SIDE: u32 = 64;
 const MINIMAP_ID: &str = "minimap";
+const LINEAR_LUT_LEN: usize = 4096;
+
+fn srgb_to_linear_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| (i as f32 / 255.0).powf(2.2)))
+}
+
+fn linear_to_srgb_lut() -> &'static [u8; LINEAR_LUT_LEN] {
+    static LUT: OnceLock<[u8; LINEAR_LUT_LEN]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let lin = i as f32 / (LINEAR_LUT_LEN - 1) as f32;
+            (lin.powf(1.0 / 2.2) * 255.0).round().clamp(0.0, 255.0) as u8
+        })
+    })
+}
 
 #[derive(Clone)]
 pub struct DynamicHandle {
@@ -153,7 +169,7 @@ pub fn flush(host: &mut dyn ClientHost) {
     if clear {
         clear_now(host);
     }
-    if !host.playing() {
+    if host.local_player().is_none() {
         return;
     }
     if let Some(atlas) = atlas {
@@ -194,6 +210,18 @@ pub fn clear_now(host: &mut dyn ClientHost) {
     }
 }
 
+fn free_all_thumbs(host: &mut dyn ClientHost, s: &mut Store) -> bool {
+    if s.thumbs.is_empty() {
+        return false;
+    }
+    s.thumb_order.clear();
+    let thumbs = std::mem::take(&mut s.thumbs);
+    for (_, slot) in thumbs {
+        let _ = host.free_dynamic_texture(&slot.handle.id);
+    }
+    true
+}
+
 fn sync_atlas(host: &mut dyn ClientHost, atlas: &TerrainAtlas) {
     let count = atlas.pages.len().min(MAX_ATLAS_PAGES);
     let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
@@ -226,16 +254,21 @@ fn sync_atlas(host: &mut dyn ClientHost, atlas: &TerrainAtlas) {
                 slot.handle.height = h;
                 slot.source = page.clone();
             }
-        } else if let Some(handle) = make_handle(&format!("page_{index}"), w, h)
-            && host
+        } else if let Some(handle) = make_handle(&format!("page_{index}"), w, h) {
+            let created = host
                 .create_dynamic_texture(&handle.id, w, h, &page.pixels)
                 .is_ok()
-        {
-            s.pages[index] = Some(PageSlot {
-                handle,
-                source: page.clone(),
-            });
-            s.atlas_generation = s.atlas_generation.wrapping_add(1);
+                || (free_all_thumbs(host, &mut s)
+                    && host
+                        .create_dynamic_texture(&handle.id, w, h, &page.pixels)
+                        .is_ok());
+            if created {
+                s.pages[index] = Some(PageSlot {
+                    handle,
+                    source: page.clone(),
+                });
+                s.atlas_generation = s.atlas_generation.wrapping_add(1);
+            }
         }
     }
 }
@@ -312,7 +345,77 @@ pub fn draw_page_quad(
     handle.draw(draw, src, dst)
 }
 
-/// Compose the minimap RGBA image from an atlas with rotation and round/square clipping.
+type DetailedEntry<'a> = (&'a crate::runtime::maps::AtlasPage, usize, usize);
+type DetailedMap<'a> = std::collections::HashMap<[i32; 2], DetailedEntry<'a>>;
+type CoarseEntry<'a> = (
+    &'a crate::runtime::maps::LodDraw,
+    &'a crate::runtime::maps::AtlasPage,
+    usize,
+);
+
+fn sample_atlas_pixel<'a>(
+    wx: f64,
+    wz: f64,
+    detailed: &DetailedMap<'a>,
+    coarse: &[CoarseEntry<'a>],
+    last_chunk: &mut Option<([i32; 2], Option<DetailedEntry<'a>>)>,
+) -> [u8; 4] {
+    let bx = wx.floor() as i64;
+    let bz = wz.floor() as i64;
+    let chunk_key = [bx.div_euclid(16) as i32, bz.div_euclid(16) as i32];
+    let entry = match *last_chunk {
+        Some((cached_key, cached_entry)) if cached_key == chunk_key => cached_entry,
+        _ => {
+            let found = detailed.get(&chunk_key).copied();
+            *last_chunk = Some((chunk_key, found));
+            found
+        }
+    };
+    if let Some((page, u0, v0)) = entry {
+        let lx = (bx - i64::from(chunk_key[0]) * 16) as usize;
+        let lz = (bz - i64::from(chunk_key[1]) * 16) as usize;
+        let sx = u0 + lx;
+        let sy = v0 + lz;
+        if sx < page.width && sy < page.height {
+            let off = (sy * page.width + sx) * 4;
+            if off + 4 <= page.pixels.len() {
+                return [
+                    page.pixels[off],
+                    page.pixels[off + 1],
+                    page.pixels[off + 2],
+                    page.pixels[off + 3],
+                ];
+            }
+        }
+        return [0; 4];
+    }
+    for &(draw, page, oy) in coarse.iter().rev() {
+        let [x0, z0, w, h] = draw.key.bounds();
+        if bx < x0 || bx >= x0 + w || bz < z0 || bz >= z0 + h {
+            continue;
+        }
+        let u = ((wx - x0 as f64) / w.max(1) as f64).clamp(0.0, 0.9999);
+        let v = ((wz - z0 as f64) / h.max(1) as f64).clamp(0.0, 0.9999);
+        let sx = draw.uv_origin[0] + (u * 16.0) as usize;
+        let sy = oy + (v * 16.0) as usize;
+        if sx >= page.width || sy >= page.height {
+            continue;
+        }
+        let off = (sy * page.width + sx) * 4;
+        if off + 4 <= page.pixels.len() && page.pixels[off + 3] > 0 {
+            return [
+                page.pixels[off],
+                page.pixels[off + 1],
+                page.pixels[off + 2],
+                page.pixels[off + 3],
+            ];
+        }
+    }
+    [0; 4]
+}
+
+/// Compose the minimap RGBA image from an atlas with rotation, 2×2 linear supersampling,
+/// LUT-accelerated sRGB conversion, and smooth anti-aliased round/square clipping.
 pub fn compose_minimap(
     atlas: &TerrainAtlas,
     center: [f64; 2],
@@ -325,7 +428,7 @@ pub fn compose_minimap(
     let size = pixel_size.clamp(16, 256);
     let mut out = vec![0u8; size * size * 4];
     let half = size as f64 * 0.5;
-    let radius_sq = (half - 0.5) * (half - 0.5);
+    let radius = half - 0.5;
     let angle = if rotate {
         -(yaw_degrees as f64 + 180.0).to_radians()
     } else {
@@ -339,7 +442,7 @@ pub fn compose_minimap(
         (max_world * 2.0).ceil() as i64,
         (max_world * 2.0).ceil() as i64,
     ];
-    let candidates: Vec<_> = atlas
+    let candidates: Vec<CoarseEntry<'_>> = atlas
         .coarse
         .iter()
         .filter_map(|draw| {
@@ -348,39 +451,91 @@ pub fn compose_minimap(
                 return None;
             }
             let page = atlas.pages.get(page_index)?;
-            Some((draw, page, draw.uv_origin[1] % 64))
+            Some((draw, page.as_ref(), draw.uv_origin[1] % 64))
         })
         .collect();
+    let mut detailed: DetailedMap<'_> = std::collections::HashMap::new();
+    for &i in &atlas.draw_order {
+        let Some(&chunk) = atlas.chunks.get(i) else {
+            continue;
+        };
+        let chunk_bounds = [i64::from(chunk[0]) * 16, i64::from(chunk[1]) * 16, 16, 16];
+        if !crate::runtime::maps::intersects(chunk_bounds, bounds) {
+            continue;
+        }
+        let Some(&slot) = atlas.slots.get(i) else {
+            continue;
+        };
+        let page_index = slot / 256;
+        let Some(page) = atlas.pages.get(page_index) else {
+            continue;
+        };
+        let u0 = (slot % 64) * 16;
+        let v0 = ((slot / 64) % 4) * 16;
+        detailed.insert(chunk, (page.as_ref(), u0, v0));
+    }
+    let supersample = blocks_per_pixel > 0.75 || rotate;
+    let to_lin = srgb_to_linear_lut();
+    let to_srgb = linear_to_srgb_lut();
+    let lut_scale = (LINEAR_LUT_LEN - 1) as f32;
+    let mut last_chunk: Option<([i32; 2], Option<DetailedEntry<'_>>)> = None;
+    const OFFSETS: [(f64, f64); 4] = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)];
     for py in 0..size {
         let dy = py as f64 + 0.5 - half;
         for px in 0..size {
             let dx = px as f64 + 0.5 - half;
-            if round && dx * dx + dy * dy > radius_sq {
-                continue;
-            }
-            let wx = center[0] + (dx * cos - dy * sin) * blocks_per_pixel;
-            let wz = center[1] + (dx * sin + dy * cos) * blocks_per_pixel;
-            let bx = wx.floor() as i64;
-            let bz = wz.floor() as i64;
-            let mut color = [0u8; 4];
-            for (draw, page, oy) in candidates.iter().rev() {
-                let [x0, z0, w, h] = draw.key.bounds();
-                if bx < x0 || bx >= x0 + w || bz < z0 || bz >= z0 + h {
+            let edge_alpha = if round {
+                let dist = dx.hypot(dy);
+                if dist >= radius + 0.5 {
                     continue;
                 }
-                let u = ((wx - x0 as f64) / w.max(1) as f64).clamp(0.0, 0.9999);
-                let v = ((wz - z0 as f64) / h.max(1) as f64).clamp(0.0, 0.9999);
-                let sx = draw.uv_origin[0] + (u * 16.0) as usize;
-                let sy = *oy + (v * 16.0) as usize;
-                if sx >= page.width || sy >= page.height {
-                    continue;
+                (radius + 0.5 - dist).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let color = if supersample {
+                let mut sum = [0.0f32; 3];
+                let mut alpha_sum = 0.0f32;
+                let mut count = 0.0f32;
+                for (ox, oy) in OFFSETS {
+                    let sdx = dx + ox;
+                    let sdy = dy + oy;
+                    let wx = center[0] + (sdx * cos - sdy * sin) * blocks_per_pixel;
+                    let wz = center[1] + (sdx * sin + sdy * cos) * blocks_per_pixel;
+                    let c = sample_atlas_pixel(wx, wz, &detailed, &candidates, &mut last_chunk);
+                    if c[3] > 0 {
+                        let w = f32::from(c[3]) / 255.0;
+                        sum[0] += to_lin[c[0] as usize] * w;
+                        sum[1] += to_lin[c[1] as usize] * w;
+                        sum[2] += to_lin[c[2] as usize] * w;
+                        alpha_sum += w;
+                        count += 1.0;
+                    }
                 }
-                let off = (sy * page.width + sx) * 4;
-                if off + 4 <= page.pixels.len() && page.pixels[off + 3] > 0 {
-                    color.copy_from_slice(&page.pixels[off..off + 4]);
-                    break;
+                if alpha_sum <= 0.0 {
+                    [0; 4]
+                } else {
+                    let inv = 1.0 / alpha_sum;
+                    let map_ch = |v: f32| -> u8 {
+                        let idx = ((v * inv).clamp(0.0, 1.0) * lut_scale).round() as usize;
+                        to_srgb[idx]
+                    };
+                    let a = ((alpha_sum / count) * edge_alpha as f32 * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    [map_ch(sum[0]), map_ch(sum[1]), map_ch(sum[2]), a]
                 }
-            }
+            } else {
+                let wx = center[0] + (dx * cos - dy * sin) * blocks_per_pixel;
+                let wz = center[1] + (dx * sin + dy * cos) * blocks_per_pixel;
+                let c = sample_atlas_pixel(wx, wz, &detailed, &candidates, &mut last_chunk);
+                if c[3] == 0 {
+                    [0; 4]
+                } else {
+                    let a = (f64::from(c[3]) * edge_alpha).round().clamp(0.0, 255.0) as u8;
+                    [c[0], c[1], c[2], a]
+                }
+            };
             if color[3] > 0 {
                 let dst = (py * size + px) * 4;
                 out[dst..dst + 4].copy_from_slice(&color);
@@ -393,4 +548,45 @@ pub fn compose_minimap(
 /// Clear all unused thumbnail caches (called when cache catalog refreshes).
 pub fn retain_thumbnails(files: &[String]) {
     let _ = files;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::maps::{AtlasPage, TerrainAtlas};
+
+    #[test]
+    fn linear_to_srgb_lut_matches_gamma_curve_and_endpoints() {
+        let lut = linear_to_srgb_lut();
+        assert_eq!(lut[0], 0);
+        assert_eq!(lut[LINEAR_LUT_LEN - 1], 255);
+        for &idx in &[128usize, 512, 1024, 2048, 3072] {
+            let lin = idx as f32 / (LINEAR_LUT_LEN - 1) as f32;
+            let expected = (lin.powf(1.0 / 2.2) * 255.0).round() as i32;
+            assert!((i32::from(lut[idx]) - expected).abs() <= 1);
+        }
+    }
+
+    #[test]
+    fn compose_minimap_preserves_material_color_and_round_clipping() {
+        let mut pixels = vec![0u8; 1024 * 64 * 4];
+        for row in 0..16 {
+            for col in 0..16 {
+                let off = (row * 1024 + col) * 4;
+                pixels[off..off + 4].copy_from_slice(&[0x70, 0xb8, 0x48, 255]);
+            }
+        }
+        let page = Arc::new(AtlasPage {
+            pixels,
+            width: 1024,
+            height: 64,
+        });
+        let atlas = TerrainAtlas::test_atlas(vec![page], vec![[0, 0]], vec![0], vec![0]);
+        let out = compose_minimap(&atlas, [8.0, 8.0], 0.5, 0.0, false, true, 32);
+        // Corner pixel at (0, 0) must be outside the circle and transparent.
+        assert_eq!(out[3], 0);
+        // Center pixel at (16, 16) must preserve exact material color without gamma washout.
+        let center_off = (16 * 32 + 16) * 4;
+        assert_eq!(&out[center_off..center_off + 4], &[0x70, 0xb8, 0x48, 255]);
+    }
 }

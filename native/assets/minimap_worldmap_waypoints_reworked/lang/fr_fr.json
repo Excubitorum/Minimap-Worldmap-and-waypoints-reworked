@@ -3,7 +3,7 @@
   "mwwr.action.reset": "Réinitialiser…",
   "mwwr.key.waypoints": "Repères",
   "mwwr.key.world_map": "Ouvrir la carte du monde",
-  "mwwr.setting.cache_manager": "Caches des cartes",
+  "mwwr.setting.cache_manager": "Cartes enregistrées",
   "mwwr.setting.cache_ram_mib": "RAM carte (Mio)",
   "mwwr.setting.corner": "Position ",
   "mwwr.setting.death_waypoint_auto_remove": "Supprimer les repères de mort à l’approche ",

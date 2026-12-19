@@ -707,6 +707,28 @@ macro_rules! define_tests {
                 assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
                 std::fs::remove_dir_all(dir).unwrap();
             }
+
+            #[test]
+            fn cleanup_local_world_caches_removes_only_local_saves() {
+                let dir = TestDir::new("cleanup-local");
+                let mut local = Store::open(&dir.0, "save:MyLocalWorld").unwrap();
+                local.put([1, 0, 0, 0, 0, 0], b"local".to_vec()).unwrap();
+                local.commit().unwrap();
+                drop(local);
+                let mut server = Store::open(&dir.0, "server:play.example.com").unwrap();
+                server.put([1, 0, 0, 0, 0, 0], b"server".to_vec()).unwrap();
+                server.commit().unwrap();
+                drop(server);
+                let local_path = world_path(&dir.0, "save:MyLocalWorld");
+                let server_path = world_path(&dir.0, "server:play.example.com");
+                assert!(local_path.is_file());
+                assert!(server_path.is_file());
+
+                let removed = super::super::cache_manager::cleanup_local_world_caches(&dir.0);
+                assert_eq!(removed, 1);
+                assert!(!local_path.exists());
+                assert!(server_path.is_file());
+            }
         }
     };
 }

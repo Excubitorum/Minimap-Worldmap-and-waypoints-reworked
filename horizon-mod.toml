@@ -1,7 +1,7 @@
 id = "minimap_worldmap_waypoints_reworked"
 name = "Minimap, Worldmap and waypoints reworked"
-version = "0.7.19"
-description = "Minimap, persistent world map, LOD terrain, waypoints and cache manager."
+version = "0.8.0"
+description = "Minimap, world map, LOD terrain, waypoints and saved maps."
 authors = ["daniliammo", "Gurov08ruS"]
 license = "GPL-3.0-only"
 homepage = "https://github.com/Gurov08ruS/Minimap-Worldmap-and-waypoints-reworked"

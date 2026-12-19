@@ -51,8 +51,9 @@ dependencies = [
 
 [[package]]
 name = "minimap_worldmap_waypoints_reworked"
-version = "0.7.19"
+version = "0.8.0"
 dependencies = [
+ "flate2",
  "png",
 ]
 

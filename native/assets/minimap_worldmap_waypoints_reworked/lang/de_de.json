@@ -3,7 +3,7 @@
   "mwwr.action.reset": "Zurücksetzen…",
   "mwwr.key.waypoints": "Wegpunkte",
   "mwwr.key.world_map": "Weltkarte öffnen",
-  "mwwr.setting.cache_manager": "Karten-Caches",
+  "mwwr.setting.cache_manager": "Gespeicherte Karten",
   "mwwr.setting.cache_ram_mib": "Karten-RAM (MiB)",
   "mwwr.setting.corner": "Position",
   "mwwr.setting.death_waypoint_auto_remove": "Todes-Wegpunkte bei Annäherung entfernen",

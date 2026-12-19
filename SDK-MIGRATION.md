@@ -216,6 +216,16 @@ screen adapter to draw its main-menu cache browser.
 Acceptance: a mod can browse local data before connecting, close with Escape
 or Back, and coexist with other mods' menu actions without overlapping controls.
 
+### 8. Native mod icons in the in-game Mods list
+
+This package includes a valid `384×384` RGBA `icon.png` (183 KiB, within the
+`256 KiB` / `512×512` limit of `horizon-mod-package/src/icon.rs`). However, in
+Horizon `7ec3f5b46c2c`, `crates/horizon-client/src/game/native_hooks/shared.rs`
+(`list_native_mods`) inserts every built native mod into `settings.mods.info`
+with `ModInfo::of(m, None)` instead of passing `package.icon.as_ref()`. Until
+Horizon forwards packaged icons for native mods, no pure-SDK native mod can
+display an icon in the in-game Mods list.
+
 ## Completion criteria and compatibility
 
 Port the remaining frontend to public SDK values/handles, remove every native

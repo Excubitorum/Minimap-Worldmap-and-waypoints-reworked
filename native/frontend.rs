@@ -9,10 +9,10 @@ use crate::{
     appearance::{self, MarkerShade},
     runtime::{
         self, Dimension, ListScroll, ListScrollbar, ScreenRequest, Waypoint, WaypointIcon,
-        container::{self, Compatibility},
+        container::Compatibility,
         maps::{
-            self, Camera, Layer, LodKey, Portal, Preview, PreviewDimension, View, chunk_region,
-            edge_indicator, map_coordinates,
+            self, Camera, Layer, Preview, PreviewDimension, View, chunk_region, edge_indicator,
+            map_coordinates,
         },
         minimap::{Corner, DirectionStyle, Settings},
         tr,
@@ -222,7 +222,7 @@ struct State {
     share: Option<ShareDialog>,
     sampler: Sampler,
     last_minimap_render: Instant,
-    last_minimap_key: (u32, i32, i32, i32, bool, bool),
+    last_minimap_key: (u32, i32, i32, i32, i32, bool, bool),
     last_atlas_ptr: usize,
     last_cursor: [f32; 2],
     last_gui_size: [f32; 2],
@@ -257,7 +257,7 @@ impl Default for State {
             share: None,
             sampler: Sampler::new(),
             last_minimap_render: Instant::now() - Duration::from_secs(1),
-            last_minimap_key: (0, 0, 0, 0, false, false),
+            last_minimap_key: (0, 0, 0, 0, 0, false, false),
             last_atlas_ptr: 0,
             last_cursor: [0.0; 2],
             last_gui_size: [854.0, 480.0],
@@ -280,14 +280,6 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 // ---------------------------------------------------------------------------
 // Public lifecycle hooks called from native/lib.rs
 // ---------------------------------------------------------------------------
-
-pub fn is_gui_only(host: &dyn ClientHost) -> bool {
-    if host.mod_screen() != Some(runtime::MOD_ID) {
-        return false;
-    }
-    let st = state();
-    st.mode == Mode::Map || st.caches.preview.is_some()
-}
 
 pub fn note_chunk_load(chunk: [i32; 2]) {
     state().sampler.mark_chunk_dirty(chunk);
@@ -332,7 +324,7 @@ pub fn open_cache_manager_from_settings(
     }
 }
 
-pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
+pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controller) {
     let pending_events = runtime::CLIENT_EVENTS.take();
     if pending_events.disconnected {
         on_disconnect();
@@ -379,19 +371,23 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
         runtime::set_text_input(false);
     }
 
-    let playing = host.playing();
+    let in_world = host.local_player().is_some();
     let settings = controller.settings();
     let mut st = state();
-    st.world_map_open = playing && host.mod_screen() == Some(runtime::MOD_ID);
+    st.world_map_open = in_world && host.mod_screen() == Some(runtime::MOD_ID);
 
-    if playing {
+    if in_world {
         // Track world identity via public ClientSession API.
         if let Some(world) = crate::world_identity(host)
             && world != st.world
         {
             st.world = world.clone();
             st.session = st.session.wrapping_add(1).max(1);
+            st.last_atlas_ptr = 0;
+            st.last_minimap_key = (0, 0, 0, 0, 0, false, false);
             st.sampler.reset();
+            controller.maps.reset(st.session);
+            textures::queue_clear();
             sharing::update_world(&world);
             reload_waypoints(controller, &mut st);
         }
@@ -412,11 +408,14 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
         }
 
         if !st.world.is_empty() {
-            controller.maps.configure(
+            // Only persist `.mwwr` disk caches for remote servers; local saves stay in RAM.
+            let persist = !st.world.starts_with("save:");
+            controller.maps.configure_with_persistence(
                 st.session,
                 &st.world,
                 st.actual_dimension,
                 settings.cache_ram_mib,
+                persist,
             );
             // Auto-remove reached death waypoints.
             if settings.death_waypoint_auto_remove {
@@ -500,21 +499,25 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
             && let Some(atlas) = &frame.atlas
         {
             let ptr = Arc::as_ptr(atlas) as usize;
-            if ptr != st.last_atlas_ptr {
+            let atlas_changed = ptr != st.last_atlas_ptr;
+            if atlas_changed {
                 st.last_atlas_ptr = ptr;
                 textures::queue_atlas(atlas.clone());
             }
             if settings.enabled && !st.world_map_open {
-                let px_size = settings.size_px.clamp(64, 256) as u32;
+                let tex_size = u32::from(settings.size_px.clamp(64, 256));
+                let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
                 let key = (
-                    px_size,
-                    (st.player_pos[0] * 2.0) as i32,
-                    (st.player_pos[2] * 2.0) as i32,
+                    tex_size,
+                    (bpp * 100.0).round() as i32,
+                    (st.player_pos[0] * 4.0) as i32,
+                    (st.player_pos[2] * 4.0) as i32,
                     (st.player_yaw / 2.0) as i32,
                     settings.rotate_with_player,
                     settings.round,
                 );
-                if key != st.last_minimap_key
+                if atlas_changed
+                    || key != st.last_minimap_key
                     || st.last_minimap_render.elapsed() >= Duration::from_millis(250)
                 {
                     st.last_minimap_key = key;
@@ -522,13 +525,13 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
                     let rgba = textures::compose_minimap(
                         atlas,
                         [st.player_pos[0], st.player_pos[2]],
-                        f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0),
+                        bpp,
                         st.player_yaw,
                         settings.rotate_with_player,
                         settings.round,
-                        px_size as usize,
+                        tex_size as usize,
                     );
-                    textures::queue_minimap(px_size, px_size, rgba);
+                    textures::queue_minimap(tex_size, tex_size, rgba);
                 }
             }
         }
@@ -538,7 +541,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
     }
 
     // Update cache catalog worker & queue thumbnails when in-world.
-    update_cache_state(controller, &mut st, playing);
+    update_cache_state(controller, &mut st, in_world);
 
     // Take sharing status notice if available.
     if let Some(msg) = sharing::take_result() {
@@ -695,6 +698,9 @@ pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings:
     }
     appearance::minimap_frame(draw, rect, settings.round);
     let inner = [x + 2.0, y + 2.0, size - 4.0, size - 4.0];
+    if !settings.round {
+        draw.fill(inner, 0xff181b20);
+    }
     if let Some(handle) = textures::minimap_handle() {
         handle.draw(
             draw,
@@ -746,31 +752,8 @@ pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings:
         }
     }
 
-    // Draw compass/axis directions.
-    if settings.directions {
-        let labels = if settings.direction_style == DirectionStyle::Axes {
-            ["Z-", "X+Z-", "X+", "X+Z+", "Z+", "X-Z+", "X-", "X-Z-"]
-        } else {
-            [
-                tr("N", "С", "N", "N", "N"),
-                tr("NE", "СВ", "NE", "NE", "NO"),
-                tr("E", "В", "E", "E", "O"),
-                tr("SE", "ЮВ", "SE", "SE", "SO"),
-                tr("S", "Ю", "S", "S", "S"),
-                tr("SW", "ЮЗ", "SO", "SO", "SW"),
-                tr("W", "З", "O", "O", "W"),
-                tr("NW", "СЗ", "NO", "NO", "NW"),
-            ]
-        };
-        for (i, label) in labels.iter().enumerate() {
-            let base = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::FRAC_PI_4;
-            let a = base - angle;
-            let lx = center[0] + a.cos() as f32 * (radius - 2.0);
-            let ly = center[1] + a.sin() as f32 * (radius - 2.0);
-            let tw = draw.text_width(label);
-            draw.text(label, [lx - tw * 0.5, ly - 4.0], 0xffffffff, true);
-        }
-    }
+    // Draw compass/axis directions (square-edge projection when not round).
+    draw_directions(draw, rect, angle, settings.round, false, &settings);
 
     // Draw player marker at the center.
     let forward = if settings.rotate_with_player {
@@ -795,6 +778,20 @@ pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings:
         draw.fill([lx - 2.0, ly - 1.0, tw + 4.0, 10.0], 0x90000000);
         draw.text(&line, [lx, ly], 0xffffffff, true);
         ly += 10.0;
+    }
+
+    if crate::is_cleanup_running() {
+        draw_loading_banner(
+            draw,
+            [sw, sh],
+            tr(
+                "Cleaning old local map caches",
+                "Очистка старых кешей локальных миров",
+                "Nettoyage des anciens caches locaux",
+                "Limpiando cachés locales antiguos",
+                "Alte lokale Karten-Caches werden bereinigt",
+            ),
+        );
     }
 }
 
@@ -833,12 +830,25 @@ pub fn draw_screen(
             if let Some(preview) = &st.caches.preview {
                 draw_preview_screen(host, draw, preview, screen.mouse);
             } else {
-                draw_cache_catalog(draw, &st, screen.mouse, host.playing());
+                draw_cache_catalog(draw, &st, screen.mouse, host.local_player().is_some());
             }
         }
     }
     if let Some(dialog) = &st.share {
         draw_share(draw, dialog, screen.mouse);
+    }
+    if crate::is_cleanup_running() {
+        draw_loading_banner(
+            draw,
+            [screen.rect[2], screen.rect[3]],
+            tr(
+                "Cleaning old local map caches",
+                "Очистка старых кешей локальных миров",
+                "Nettoyage des anciens caches locaux",
+                "Limpiando cachés locales antiguos",
+                "Alte lokale Karten-Caches werden bereinigt",
+            ),
+        );
     }
 }
 
@@ -968,7 +978,7 @@ pub fn drag(screen: &ScreenView<'_>, title: bool, button: i32, delta: [f32; 2]) 
     }
     match st.mode {
         Mode::Map if st.menu.is_none() && st.info.is_none() && st.share.is_none() => {
-            st.camera.pan([-f64::from(delta[0]), -f64::from(delta[1])]);
+            st.camera.pan([f64::from(delta[0]), f64::from(delta[1])]);
             true
         }
         Mode::Caches => {
@@ -976,7 +986,7 @@ pub fn drag(screen: &ScreenView<'_>, title: bool, button: i32, delta: [f32; 2]) 
                 if preview.form.is_none() && preview.menu.is_none() && preview.info.is_none() {
                     preview
                         .camera
-                        .pan([-f64::from(delta[0]), -f64::from(delta[1])]);
+                        .pan([f64::from(delta[0]), f64::from(delta[1])]);
                     return true;
                 }
             } else if st.caches.scrollbar_grab.is_some() {
@@ -1357,6 +1367,148 @@ fn draw_biome_icon(draw: &mut dyn DrawContext, biome: Option<&str>, at: [f32; 2]
     }
 }
 
+const DIRECTION_STEPS: [(f64, f64); 8] = [
+    (0.0, -1.0),  // N
+    (1.0, -1.0),  // NE
+    (1.0, 0.0),   // E
+    (1.0, 1.0),   // SE
+    (0.0, 1.0),   // S
+    (-1.0, 1.0),  // SW
+    (-1.0, 0.0),  // W
+    (-1.0, -1.0), // NW
+];
+
+fn direction_label(style: DirectionStyle, index: usize) -> &'static str {
+    match style {
+        DirectionStyle::Compass => match index {
+            0 => tr("N", "С", "N", "N", "N"),
+            1 => tr("NE", "СВ", "NE", "NE", "NO"),
+            2 => tr("E", "В", "E", "E", "O"),
+            3 => tr("SE", "ЮВ", "SE", "SE", "SO"),
+            4 => tr("S", "Ю", "S", "S", "S"),
+            5 => tr("SW", "ЮЗ", "SO", "SO", "SW"),
+            6 => tr("W", "З", "O", "O", "W"),
+            7 => tr("NW", "СЗ", "NO", "NO", "NW"),
+            _ => "",
+        },
+        DirectionStyle::Axes => match index {
+            0 => "Z-",
+            1 => "X+Z-",
+            2 => "X+",
+            3 => "X+Z+",
+            4 => "Z+",
+            5 => "X-Z+",
+            6 => "X-",
+            7 => "X-Z-",
+            _ => "",
+        },
+    }
+}
+
+fn draw_directions(
+    draw: &mut dyn DrawContext,
+    rect: [f32; 4],
+    angle: f64,
+    round: bool,
+    large: bool,
+    settings: &Settings,
+) {
+    if !settings.directions {
+        return;
+    }
+    let (s, c) = angle.sin_cos();
+    let cx = f64::from(rect[0]) + f64::from(rect[2]) / 2.0;
+    let cy = f64::from(rect[1]) + f64::from(rect[3]) / 2.0;
+    let (inset, top, bottom) = if large {
+        (12.0, 36.0, 52.0)
+    } else {
+        (8.0, 8.0, 8.0)
+    };
+    let radius = f64::from(rect[2].min(rect[3])) / 2.0 - inset;
+    let half_width = f64::from(rect[2]) / 2.0 - inset;
+    let half_top = f64::from(rect[3]) / 2.0 - top;
+    let half_bottom = f64::from(rect[3]) / 2.0 - bottom;
+    for (index, (dx, dz)) in DIRECTION_STEPS.iter().copied().enumerate() {
+        let sx = dx * c + dz * s;
+        let sy = -dx * s + dz * c;
+        let (x, y) = if round {
+            let length = sx.hypot(sy);
+            if length <= f64::EPSILON {
+                continue;
+            }
+            (cx + sx / length * radius, cy + sy / length * radius)
+        } else {
+            let mut t = f64::INFINITY;
+            if sx.abs() > 1e-6 {
+                t = t.min(half_width / sx.abs());
+            }
+            if sy < 0.0 {
+                t = t.min(half_top / sy.abs());
+            } else if sy > 0.0 {
+                t = t.min(half_bottom / sy.abs());
+            }
+            if !t.is_finite() {
+                continue;
+            }
+            (cx + sx * t, cy + sy * t)
+        };
+        let label = direction_label(settings.direction_style, index);
+        let width = draw.text_width(label);
+        draw.text(
+            label,
+            [x as f32 - width / 2.0, y as f32 - 4.0],
+            0xffffffff,
+            true,
+        );
+    }
+}
+
+fn draw_loading_banner(draw: &mut dyn DrawContext, [sw, sh]: [f32; 2], title: &str) {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let elapsed_ms = START.get_or_init(Instant::now).elapsed().as_millis();
+    let dots = match (elapsed_ms / 350) % 4 {
+        0 => "",
+        1 => ".",
+        2 => "..",
+        _ => "...",
+    };
+    let text = format!("{title}{dots}");
+    let tw = draw.text_width(&text);
+    let w = (tw + 32.0).max(160.0).min(sw - 16.0);
+    let h = 28.0;
+    let rect = [(sw - w) * 0.5, (sh - h) * 0.5, w, h];
+    vanilla_popup(draw, rect);
+    draw.text(
+        &text,
+        [rect[0] + (w - tw) * 0.5, rect[1] + 10.0],
+        INFO_TEXT,
+        true,
+    );
+}
+
+fn draw_tile_quad(
+    draw: &mut dyn DrawContext,
+    rect: [f32; 4],
+    page_index: usize,
+    src: [f32; 4],
+    p0: [f64; 2],
+    p1: [f64; 2],
+) {
+    let x0 = (f64::from(rect[0]) + p0[0]).round() as f32;
+    let y0 = (f64::from(rect[1]) + p0[1]).round() as f32;
+    let x1 = (f64::from(rect[0]) + p1[0]).round() as f32;
+    let y1 = (f64::from(rect[1]) + p1[1]).round() as f32;
+    let w = x1 - x0;
+    let h = y1 - y0;
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    if x1 < rect[0] || x0 > rect[0] + rect[2] || y1 < rect[1] || y0 > rect[1] + rect[3] {
+        return;
+    }
+    textures::draw_page_quad(draw, page_index, src, [x0, y0, w, h]);
+}
+
 fn draw_map_scene(
     draw: &mut dyn DrawContext,
     atlas: &maps::TerrainAtlas,
@@ -1372,29 +1524,36 @@ fn draw_map_scene(
             let raw_y = entry.uv_origin[1] as f32
                 + ((part[1] - bounds[1]) as f64 * 16.0 / bounds[3].max(1) as f64) as f32;
             let page_index = (raw_y / 64.0).floor() as usize;
-            let Some(_page) = atlas.pages.get(page_index) else {
+            if atlas.pages.get(page_index).is_none() {
                 continue;
-            };
+            }
             let uv_y = raw_y - (page_index * 64) as f32;
             let uv_w = (part[2] as f64 * 16.0 / bounds[2].max(1) as f64) as f32;
             let uv_h = (part[3] as f64 * 16.0 / bounds[3].max(1) as f64) as f32;
             let p0 = view.screen_at([part[0] as f64, part[1] as f64]);
             let p1 = view.screen_at([(part[0] + part[2]) as f64, (part[1] + part[3]) as f64]);
-            let dst = [
-                p0[0] as f32,
-                p0[1] as f32,
-                (p1[0] - p0[0]).max(1.0) as f32,
-                (p1[1] - p0[1]).max(1.0) as f32,
-            ];
-            if dst[0] + dst[2] < rect[0]
-                || dst[0] > rect[0] + rect[2]
-                || dst[1] + dst[3] < rect[1]
-                || dst[1] > rect[1] + rect[3]
-            {
-                continue;
-            }
-            textures::draw_page_quad(draw, page_index, [uv_x, uv_y, uv_w, uv_h], dst);
+            draw_tile_quad(draw, rect, page_index, [uv_x, uv_y, uv_w, uv_h], p0, p1);
         }
+    }
+    for &i in &atlas.draw_order {
+        let Some(&chunk) = atlas.chunks.get(i) else {
+            continue;
+        };
+        let Some(&slot) = atlas.slots.get(i) else {
+            continue;
+        };
+        let page_index = slot / 256;
+        if atlas.pages.get(page_index).is_none() {
+            continue;
+        }
+        let uv_x = ((slot % 64) * 16) as f32;
+        let uv_y = (((slot / 64) % 4) * 16) as f32;
+        let p0 = view.screen_at([f64::from(chunk[0]) * 16.0, f64::from(chunk[1]) * 16.0]);
+        let p1 = view.screen_at([
+            f64::from(chunk[0] + 1) * 16.0,
+            f64::from(chunk[1] + 1) * 16.0,
+        ]);
+        draw_tile_quad(draw, rect, page_index, [uv_x, uv_y, 16.0, 16.0], p0, p1);
     }
     let _ = draw.pop_clip();
 }
@@ -1418,10 +1577,25 @@ fn draw_map_screen(
     let layer = active_layer(dim, st.player_pos[1]);
     let view = large_view(st.session, dim, layer, &st.camera, rect);
 
+    let mut has_terrain = false;
     if let Some(frame) = controller.maps.frame()
         && let Some(atlas) = &frame.atlas
     {
+        has_terrain = frame.known > 0;
         draw_map_scene(draw, atlas, &view, rect);
+    }
+    if !has_terrain && !crate::is_cleanup_running() {
+        draw_loading_banner(
+            draw,
+            [sw, sh],
+            tr(
+                "Loading map",
+                "Загрузка карты",
+                "Chargement de la carte",
+                "Cargando el mapa",
+                "Karte wird geladen",
+            ),
+        );
     }
 
     // World border overlay.
@@ -1516,6 +1690,9 @@ fn draw_map_screen(
         draw.fill([cr[0] + cr[2], cr[1], 1.0, cr[3]], 0x4affffff);
     }
 
+    // Compass/axis directions along the world map edge.
+    draw_directions(draw, rect, 0.0, false, true, settings);
+
     // Dimension tabs.
     for (i, d) in Dimension::ALL.into_iter().enumerate() {
         let tr_rect = tab_rect(sw, i);
@@ -1542,7 +1719,13 @@ fn draw_map_screen(
             "Aktualisieren…",
         )
     } else {
-        tr("Map caches…", "Кеши карт…", "Caches…", "Cachés…", "Caches…")
+        tr(
+            "Saved maps…",
+            "Сохранённые карты…",
+            "Cartes enregistrées…",
+            "Mapas guardados…",
+            "Gespeicherte Karten…",
+        )
     };
     draw_button(draw, ButtonIcon::Cache, cache_btn, cache_label, mouse, true);
 
@@ -1572,10 +1755,24 @@ fn draw_map_screen(
         0xffffffff,
         true,
     );
-    let biome_id = host
-        .local_player()
-        .and_then(|p| p.level(host))
-        .and_then(|l| l.client_biome(host, [block[0], st.player_pos[1].floor() as i32, block[1]]));
+    if inside(mouse, rect) {
+        controller.maps.inspect(st.session, dim, layer, block);
+    }
+    let cov = controller.maps.coverage();
+    let biome_id = cov
+        .detailed_biome(dim, layer, block)
+        .map(|b| b.to_string())
+        .or_else(|| {
+            cov.lod_sample(dim, layer, block)
+                .and_then(|s| s.biome.map(|b| b.to_string()))
+        })
+        .or_else(|| {
+            host.local_player()
+                .and_then(|p| p.level(host))
+                .and_then(|l| {
+                    l.client_biome(host, [block[0], st.player_pos[1].floor() as i32, block[1]])
+                })
+        });
     draw_biome_icon(
         draw,
         biome_id.as_deref(),
@@ -2107,11 +2304,11 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, st: &State, mouse: [f32; 2], i
     };
     draw.text(
         tr(
-            "Map caches",
-            "Кеши карт",
-            "Caches des cartes",
-            "Cachés de mapas",
-            "Karten-Caches",
+            "Saved maps",
+            "Сохранённые карты",
+            "Cartes enregistrées",
+            "Mapas guardados",
+            "Gespeicherte Karten",
         ),
         [12.0, 14.0],
         0xffffffff,
@@ -2334,7 +2531,13 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, st: &State, mouse: [f32; 2], i
     }
     let count = format!(
         "{}: {}–{} / {}",
-        tr("Caches", "Кеши", "Caches", "Cachés", "Caches"),
+        tr(
+            "Saved maps",
+            "Сохранённые карты",
+            "Cartes enregistrées",
+            "Mapas guardados",
+            "Gespeicherte Karten",
+        ),
         if snapshot.entries.is_empty() {
             0
         } else {
@@ -3076,7 +3279,7 @@ fn tab_rect(width: f32, index: usize) -> [f32; 4] {
 }
 
 fn cache_map_button(width: f32) -> [f32; 4] {
-    [(width - 116.0).max(8.0), 8.0, 108.0, 18.0]
+    [(width - 144.0).max(8.0), 8.0, 136.0, 18.0]
 }
 
 fn waypoint_visible_rows(height: f32) -> usize {

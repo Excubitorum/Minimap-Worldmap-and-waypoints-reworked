@@ -71,11 +71,11 @@ fn main() {
             (
                 "mwwr.setting.cache_manager",
                 rt::tr(
-                    "Map caches",
-                    "Кеши карт",
-                    "Caches des cartes",
-                    "Cachés de mapas",
-                    "Karten-Caches",
+                    "Saved maps",
+                    "Сохранённые карты",
+                    "Cartes enregistrées",
+                    "Mapas guardados",
+                    "Gespeicherte Karten",
                 ),
             ),
             (
