@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use crate::runtime::{self, Dimension, Waypoint, minimap::Settings, tr};
+use crate::{
+    appearance,
+    runtime::{self, Dimension, Waypoint, minimap::Settings, tr},
+};
 use mod_api::{ClientHost, DrawContext};
 use std::sync::{Arc, Mutex};
 
@@ -133,7 +136,9 @@ pub(crate) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings: 
             0xff00_0000 | (waypoint.color & 0x00ff_ffff),
         );
         if waypoint.icon == runtime::WaypointIcon::Skull {
-            runtime::draw_waypoint_skull([x, y], 9.5, |rect, color| draw.fill(rect, color));
+            if !appearance::skull_icon(draw, [x, y], 9.5) {
+                runtime::draw_waypoint_skull([x, y], 9.5, |rect, color| draw.fill(rect, color));
+            }
         } else {
             draw.text(
                 letter,

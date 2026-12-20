@@ -1821,769 +1821,92 @@ pub mod minimap {
 
 use minimap::Settings;
 
-/// Original 16×16 biome pictograms. Each row packs sixteen two-bit palette indices,
-/// leftmost pixel first; index zero is transparent. Colours are portable ARGB.
-#[derive(Debug, PartialEq, Eq)]
-pub struct BiomePictogram {
-    pub rows: [u32; 16],
-    pub colors: [u32; 3],
-}
-
+/// Vanilla biome icon identifiers shipped as 16×16 RGBA PNG textures under
+/// `assets/minimap_worldmap_waypoints_reworked/textures/mwwr_biome/<name>.png`
+/// and stitched into Horizon's GUI atlas via `atlases/map_icons.json`.
 pub const BIOME_ICON_SIZE: usize = 16;
 
-pub fn biome_pictogram(id: Option<&str>) -> &'static BiomePictogram {
-    id.and_then(|id| id.strip_prefix("minecraft:"))
-        .and_then(|name| BIOME_PICTOGRAMS.iter().find(|(key, _)| *key == name))
-        .map_or(&UNKNOWN_BIOME_PICTOGRAM, |(_, icon)| icon)
-}
-
-static UNKNOWN_BIOME_PICTOGRAM: BiomePictogram = BiomePictogram {
-    rows: [
-        0, 0x00555000, 0x01400500, 0x05000140, 0x00000140, 0x00000500, 0x00001400, 0x00005000,
-        0x00005000, 0, 0, 0x00005000, 0x00005000, 0, 0, 0,
-    ],
-    colors: [0xffaeb9c6, 0, 0],
-};
-
-pub static BIOME_PICTOGRAMS: &[(&str, BiomePictogram)] = &[
-    (
-        "badlands",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x01555400, 0x01555400, 0x05555400,
-                0x05555400, 0x05555554, 0x0ffffffc, 0x15555554, 0x15555554, 0x2aaaaaa8, 0x55555554,
-                0x55555554, 0x00000000,
-            ],
-            colors: [0xffc37b43, 0xffb34f38, 0xffe9c78e],
-        },
-    ),
-    (
-        "bamboo_jungle",
-        BiomePictogram {
-            rows: [
-                0x00053000, 0x00c5c000, 0x003b0000, 0x000d014c, 0x14c53170, 0x17c5cec0, 0xec3b0340,
-                0x340d014c, 0x14c53170, 0x17c5cec0, 0xec3b0340, 0x340d014c, 0x14053170, 0x14050ec0,
-                0x14050340, 0x00000000,
-            ],
-            colors: [0xff4e9b4b, 0xffc4ce6a, 0xff267348],
-        },
-    ),
-    (
-        "basalt_deltas",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00055000, 0x00059000, 0x00059000, 0x15459000, 0x16459000,
-                0x16459154, 0x16459164, 0x16459164, 0x16459164, 0x16455164, 0x16755164, 0x16755154,
-                0x15757f54, 0x00303f00,
-            ],
-            colors: [0xff676672, 0xffa4a2a5, 0xffef963e],
-        },
-    ),
-    (
-        "beach",
-        BiomePictogram {
-            rows: [
-                0xaaa15555, 0xaaa15555, 0xaa815555, 0xaa855555, 0xaa855555, 0xaaa15555, 0xaaa15555,
-                0xaaa857d5, 0xaaa85ff5, 0xaaaa1ff5, 0xaaaa17d5, 0xaaa85555, 0xaaa85ff5, 0xaaa85555,
-                0xaaa15555, 0xaaa15555,
-            ],
-            colors: [0xffe8cd8d, 0xff69bce1, 0xfff9edbf],
-        },
-    ),
-    (
-        "birch_forest",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x15555550, 0x15555550,
-                0x05555540, 0x01555500, 0x0017d000, 0x000a8000, 0x000a8000, 0x000bc000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff96bb56, 0xffe8e3ce, 0xff50554f],
-        },
-    ),
-    (
-        "cherry_grove",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01fd5500, 0x05fd5540, 0x15555fd0, 0x15555fd0, 0x15555550,
-                0x05555540, 0x01555500, 0x00155000, 0x000a8000, 0x050a8000, 0x000a8000, 0x000a8014,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xffeca5c4, 0xff80565c, 0xffffd5e5],
-        },
-    ),
-    (
-        "cold_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000080, 0x00054080, 0x10101aa8, 0x05400590, 0x00000080,
-                0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000000, 0x00000000, 0x00000000,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xff608fbb, 0xffa6d5e9, 0xff426785],
-        },
-    ),
-    (
-        "crimson_forest",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00555400, 0x01555500, 0x05555f50, 0x15555f50, 0x15f55550, 0x15f55554,
-                0x15555554, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000, 0x150a8000, 0x150a8154,
-                0x150a8154, 0x00000000,
-            ],
-            colors: [0xffb43e5e, 0xff79464c, 0xfff3ad78],
-        },
-    ),
-    (
-        "dappled_forest",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x015f5500, 0x055f57c0, 0x155557d0, 0x17d55550, 0x17d57d50,
-                0x05557d40, 0x01555500, 0x0017d000, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xffcf5f21, 0xff6f4a2f, 0xffa4281f],
-        },
-    ),
-    (
-        "dark_forest",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x05555500, 0x15555550, 0x55555554, 0x55555555, 0x55555555,
-                0x55555554, 0x15555550, 0x05555000, 0x000a8000, 0x000a8ffc, 0x000a8ffc, 0x000a82a0,
-                0x000a82a0, 0x00000000,
-            ],
-            colors: [0xff355c3d, 0xff795338, 0xff52754a],
-        },
-    ),
-    (
-        "deep_cold_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000080, 0x00054080, 0x10101aa8, 0x05400590, 0x00000080,
-                0x00000000, 0x00054000, 0x10121004, 0x05622550, 0x000a8000, 0x000a8000, 0x00020000,
-                0x0ffffff0, 0x00000000,
-            ],
-            colors: [0xff3c608c, 0xff7eafc9, 0xff293f63],
-        },
-    ),
-    (
-        "deep_dark",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00400000, 0x01555500, 0x01555540, 0x07555740, 0x076aa750, 0x17aaab50,
-                0x17aaab54, 0x16efae54, 0x16aaaa54, 0x17eaaa54, 0x16aaaf54, 0x16abea54, 0x16aaaa54,
-                0x16aaaa54, 0x00000000,
-            ],
-            colors: [0xff255a61, 0xff132b39, 0xff61d3cf],
-        },
-    ),
-    (
-        "deep_frozen_ocean",
-        BiomePictogram {
-            rows: [
-                0x00800000, 0x00800200, 0x02a00200, 0x02a54a80, 0x1aa81a84, 0x0aa80a90, 0x2aaa2aa0,
-                0x00002aa0, 0x00054000, 0x10121004, 0x05622550, 0x000a8000, 0x000a8000, 0x00020000,
-                0x0ffffff0, 0x00000000,
-            ],
-            colors: [0xff456b96, 0xffc6e7f3, 0xff2e4e72],
-        },
-    ),
-    (
-        "deep_lukewarm_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000000,
-                0x00000020, 0x08054020, 0x18121084, 0x06622590, 0x020a8080, 0x080a8020, 0x08020020,
-                0x0ffffff0, 0x00000000,
-            ],
-            colors: [0xff388aa9, 0xff92c4a4, 0xff24627f],
-        },
-    ),
-    (
-        "deep_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x02a00000, 0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000000,
-                0x00000000, 0x00054000, 0x10121004, 0x05622550, 0x000a8a80, 0x000a8000, 0x00020000,
-                0x0ffffff0, 0x00000000,
-            ],
-            colors: [0xff346d9f, 0xff6aa7cb, 0xff254b73],
-        },
-    ),
-    (
-        "desert",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x000003f0, 0x00000ffc, 0x00000ffc, 0x00000ffc, 0x0a2803f0, 0x0a280000,
-                0x0a28a000, 0x0aa8a000, 0x0aaaa000, 0x002aa000, 0x00280000, 0x00280000, 0x15555554,
-                0x15555554, 0x00000000,
-            ],
-            colors: [0xffdabb78, 0xff68964f, 0xfff9d764],
-        },
-    ),
-    (
-        "dripstone_caves",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00400000, 0x01555500, 0x01555540, 0x0555fd40, 0x056afd50, 0x15aafd50,
-                0x15aab954, 0x16aaba54, 0x16baba54, 0x16baba54, 0x16faaa54, 0x16feaa54, 0x17feaa54,
-                0x17feaa54, 0x00000000,
-            ],
-            colors: [0xffac866b, 0xff38313c, 0xffd1aa81],
-        },
-    ),
-    (
-        "end_barrens",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x04000000,
-                0x15554000, 0x556a9554, 0x05556a50, 0x0157d540, 0x0017d400, 0x00055000, 0x00004000,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xffbcb98e, 0xffddd9ac, 0xff8c799f],
-        },
-    ),
-    (
-        "end_highlands",
-        BiomePictogram {
-            rows: [
-                0x0003c000, 0x0003c000, 0x0003ff00, 0x0fc3ff00, 0x00c00f00, 0x00c00f00, 0x00c00f00,
-                0x01d55f00, 0x05555500, 0x15555550, 0x5aaaaaa4, 0x15555550, 0x05555540, 0x01555500,
-                0x00555400, 0x00155000,
-            ],
-            colors: [0xffccc88d, 0xffeae3ad, 0xffa17cc3],
-        },
-    ),
-    (
-        "end_midlands",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x002aa800, 0x016aa800, 0x05555500,
-                0x15555550, 0x5aaaaaa4, 0x15555550, 0x05555540, 0x015fd500, 0x005fd400, 0x00155000,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xffc7c28d, 0xffe3dfb2, 0xff9982b6],
-        },
-    ),
-    (
-        "eroded_badlands",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00054000, 0x00054000, 0x00054000, 0x00054000, 0x00054150, 0x00054150,
-                0x15054150, 0x15155150, 0x3f3ff3f0, 0x15155554, 0x55555554, 0xaaaaaaa8, 0x55555554,
-                0x55555554, 0x00000000,
-            ],
-            colors: [0xffca8953, 0xffaa5039, 0xfff0d3a2],
-        },
-    ),
-    (
-        "flower_forest",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x15555550, 0x15555550,
-                0x05555540, 0x01555500, 0x00155000, 0x000a8000, 0x000a80f0, 0x0f0a80f0, 0x0f0aa800,
-                0x000aa800, 0x00000000,
-            ],
-            colors: [0xff539e62, 0xffec9bb8, 0xfff5d06b],
-        },
-    ),
-    (
-        "forest",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x15555550, 0x15555550,
-                0x05555540, 0x01555500, 0x00155000, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff4ca45c, 0xff91653f, 0xff86c16b],
-        },
-    ),
-    (
-        "frozen_ocean",
-        BiomePictogram {
-            rows: [
-                0x00800000, 0x00800200, 0x02a00200, 0x02a54a80, 0x1aa81a84, 0x0aa80a90, 0x2aaa2aa0,
-                0x00002aa0, 0x00054000, 0x10101004, 0x05400550, 0x00000000, 0x00000000, 0x00000000,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xff77adcd, 0xffe3f9ff, 0xff52758e],
-        },
-    ),
-    (
-        "frozen_peaks",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00020000, 0x00068000, 0x000a8000, 0x001aa000, 0x002ba000, 0x006ba800,
-                0x00ae9800, 0x015d9600, 0x01656500, 0x05b56540, 0x05956540, 0x16d55950, 0x16555950,
-                0x57555554, 0x00000000,
-            ],
-            colors: [0xff88c9e6, 0xffe9fbff, 0xff498ba8],
-        },
-    ),
-    (
-        "frozen_river",
-        BiomePictogram {
-            rows: [
-                0x01555400, 0x00556400, 0x00569400, 0x00195400, 0x00165400, 0x00059500, 0x00016540,
-                0x00005950, 0x00001554, 0x00000555, 0x00001594, 0x00005654, 0x00005950, 0x00016550,
-                0x00055540, 0x00155540,
-            ],
-            colors: [0xffa0d9ef, 0xffe6f8ff, 0xff678ca7],
-        },
-    ),
-    (
-        "grove",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00400000, 0x01500000, 0x01500400, 0x05f41500, 0x0f5f1500, 0x3555d540,
-                0x15555540, 0x55555550, 0x55555550, 0x55555554, 0x55555555, 0x02a55555, 0x02a55555,
-                0x3ffffffc, 0x3ffffffc,
-            ],
-            colors: [0xff679587, 0xff937359, 0xffe3f3ef],
-        },
-    ),
-    (
-        "ice_spikes",
-        BiomePictogram {
-            rows: [
-                0x00080000, 0x00080000, 0x000a0000, 0x000a0100, 0x002e0100, 0x042e0140, 0x042e8540,
-                0x052e8540, 0x152e8540, 0x152ba550, 0x156ba550, 0x156ba550, 0x556ba550, 0x555ba954,
-                0x555aa954, 0x00000000,
-            ],
-            colors: [0xff92cfe8, 0xffe5faff, 0xff4d86ae],
-        },
-    ),
-    (
-        "jagged_peaks",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00020000, 0x00068000, 0x000a8000, 0x001aa000, 0x002ba080, 0x006ba880,
-                0x00ae5aa0, 0x015d56a0, 0x01755ff8, 0x05755ffc, 0x05d57ffc, 0x15d57fff, 0x1755ffff,
-                0x57555554, 0x00000000,
-            ],
-            colors: [0xff8b969f, 0xfff2f8fc, 0xff56626d],
-        },
-    ),
-    (
-        "jungle",
-        BiomePictogram {
-            rows: [
-                0x00155400, 0x01555500, 0x05555540, 0x15555554, 0x15555555, 0x17555555, 0x07555555,
-                0x03555555, 0x03155555, 0x03055555, 0x03095555, 0x030a5555, 0x030a8554, 0x030a82a0,
-                0x000a82a0, 0x00000000,
-            ],
-            colors: [0xff31834b, 0xff8b6945, 0xff75ba4c],
-        },
-    ),
-    (
-        "lukewarm_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000000,
-                0x00000020, 0x08054020, 0x18101084, 0x06400590, 0x02000080, 0x08000020, 0x08000020,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xff55bbd9, 0xffb0dbaf, 0xff3389b9],
-        },
-    ),
-    (
-        "lush_caves",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00400000, 0x01555500, 0x01555540, 0x05555540, 0x056e9550, 0x15bf9950,
-                0x15ae9954, 0x16a69a54, 0x16a6aa54, 0x16a6aa54, 0x16a6aa54, 0x16aaaa54, 0x16555554,
-                0x16555554, 0x00000000,
-            ],
-            colors: [0xff719e57, 0xff303e39, 0xffe8a7cb],
-        },
-    ),
-    (
-        "mangrove_swamp",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15569550, 0x15569550, 0x15555550,
-                0x05555540, 0x01555540, 0x01155040, 0x010a8040, 0x002aa000, 0x3f8a88fc, 0x008a8800,
-                0x2a0a82a0, 0x3ffffffc,
-            ],
-            colors: [0xff568751, 0xff875144, 0xff75b7a2],
-        },
-    ),
-    (
-        "meadow",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000540, 0x00001550, 0x00001650,
-                0x01501550, 0x05540540, 0x05940300, 0x05540300, 0x01530330, 0x00c33330, 0x00ffffc0,
-                0x3ffffffc, 0xffffffff,
-            ],
-            colors: [0xff91ba5d, 0xfff5d8ea, 0xff659c47],
-        },
-    ),
-    (
-        "mushroom_fields",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00155000, 0x01555500, 0x05556940, 0x15a56950, 0x15a55550, 0x05555540,
-                0x05555540, 0x05555540, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000,
-                0x3ffffff0, 0x00000000,
-            ],
-            colors: [0xffce6468, 0xfff4e7cd, 0xff957b98],
-        },
-    ),
-    (
-        "nether_wastes",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00040000, 0x0a940000, 0x0a950100, 0x15550140,
-                0x15554550, 0x15554554, 0x15555554, 0x15f55554, 0x3ffd7754, 0x357fffd4, 0x155fd5fc,
-                0x15575574, 0x00000000,
-            ],
-            colors: [0xffc4594c, 0xff803a3b, 0xffffad4c],
-        },
-    ),
-    (
-        "ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x02a00000, 0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000000,
-                0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000a80, 0x00000000, 0x00000000,
-                0x00000000, 0x00000000,
-            ],
-            colors: [0xff529dce, 0xff8bd0eb, 0xff32759f],
-        },
-    ),
-    (
-        "old_growth_birch_forest",
-        BiomePictogram {
-            rows: [
-                0x00155400, 0x00555500, 0x01555540, 0x05555540, 0x15555550, 0x15555550, 0x15569550,
-                0x0557d540, 0x01569500, 0x00169000, 0x000a8000, 0x000a8000, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff87b453, 0xffe8e4d1, 0xff4e5945],
-        },
-    ),
-    (
-        "old_growth_pine_taiga",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010000, 0x00054000, 0x00054000, 0x00155000, 0x00155000, 0x00555400,
-                0x005a9400, 0x015a9500, 0x055a9540, 0x055a9540, 0x155a9550, 0x000a83fc, 0x000a8ff0,
-                0x000a8ff0, 0x00000000,
-            ],
-            colors: [0xff597a4a, 0xff886646, 0xffa1a15d],
-        },
-    ),
-    (
-        "old_growth_spruce_taiga",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010400, 0x00055500, 0x00455500, 0x01555540, 0x01555540, 0x05555550,
-                0x05555550, 0x15555554, 0x15555555, 0x55555555, 0x55555555, 0x55555a00, 0x55555600,
-                0x3ffffffc, 0x00000000,
-            ],
-            colors: [0xff3f694e, 0xff806243, 0xff88a15e],
-        },
-    ),
-    (
-        "pale_garden",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x15555550, 0x15555550,
-                0x05555540, 0x01555540, 0x01155040, 0x010a8040, 0x000ec040, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xffb6b9a5, 0xffbcb3a1, 0xffe69d54],
-        },
-    ),
-    (
-        "plains",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00400040,
-                0x00400040, 0x01100110, 0x01100110, 0x01340300, 0x03330330, 0x00c33330, 0x00c0c0c0,
-                0x3ffffffc, 0x00000000,
-            ],
-            colors: [0xffa6d45c, 0xfffff1bb, 0xff548f46],
-        },
-    ),
-    (
-        "river",
-        BiomePictogram {
-            rows: [
-                0x01555400, 0x00555400, 0x0057d4a8, 0x001574a8, 0x001554a8, 0x000555a8, 0x00015540,
-                0x00005550, 0x00001554, 0x2aa00555, 0x2aa01554, 0x2aa05554, 0x2aa05550, 0x2aa15550,
-                0x00055540, 0x00155540,
-            ],
-            colors: [0xff69b7e9, 0xff9dbe66, 0xff447eab],
-        },
-    ),
-    (
-        "savanna",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00015554, 0x00015554, 0x15555554, 0x1555a000,
-                0x00028000, 0x00028000, 0x00028000, 0x00028000, 0x00028000, 0x00028000, 0x3ffffff0,
-                0x3ffffff0, 0x00000000,
-            ],
-            colors: [0xff9da44e, 0xff8c6944, 0xffd8c875],
-        },
-    ),
-    (
-        "savanna_plateau",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00015554, 0x00015554, 0x15555554, 0x1555a000,
-                0x00028000, 0x00028000, 0x03fff000, 0x03fff000, 0x0fffff00, 0x0fffff00, 0x3ffffff0,
-                0x3ffffff0, 0x00000000,
-            ],
-            colors: [0xffa6a44a, 0xff876047, 0xffcdb17a],
-        },
-    ),
-    (
-        "small_end_islands",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00f00000, 0x00f00040, 0x00000150, 0x00001555, 0x00000554,
-                0x02000150, 0x0a800040, 0x2aa80000, 0xaaaa0000, 0x2aa80000, 0x0aa00000, 0x0a800000,
-                0x02000000, 0x00000000,
-            ],
-            colors: [0xffd9d4a0, 0xfff2eabd, 0xff9b7ebf],
-        },
-    ),
-    (
-        "snowy_beach",
-        BiomePictogram {
-            rows: [
-                0xaaa15555, 0xaaa157f5, 0xaa8157f5, 0xaa855555, 0xaa857ffd, 0xaaa15555, 0xaaa15555,
-                0xaaa85555, 0xaaa85555, 0xaaaa1ff5, 0xaaaa1555, 0xaaa85555, 0xaaa85555, 0xaaa85555,
-                0xaaa15555, 0xaaa15555,
-            ],
-            colors: [0xffe1eff3, 0xff78b3d5, 0xffa6b9c3],
-        },
-    ),
-    (
-        "snowy_plains",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00000080, 0x00000080, 0x00800aa8, 0x00000080,
-                0x00000080, 0x00000000, 0x00002000, 0x0000a800, 0x000aaa80, 0x156aaaa4, 0x15555554,
-                0x15555554, 0x00000000,
-            ],
-            colors: [0xffd7efff, 0xffffffff, 0xff92b8ce],
-        },
-    ),
-    (
-        "snowy_slopes",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00100000, 0x00140000, 0x00550000, 0x00550000, 0x01654000, 0x01695000,
-                0x016a5400, 0x05aa9400, 0x05aea500, 0x05faa540, 0x3faaa950, 0x16aaaa50, 0x56aaaa94,
-                0x56aaaaa5, 0x00000000,
-            ],
-            colors: [0xffdcebf2, 0xffffffff, 0xff8ba4b7],
-        },
-    ),
-    (
-        "snowy_taiga",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00030000, 0x000dc000, 0x00054000, 0x001fd000, 0x00f57c00, 0x00555400,
-                0x005ff400, 0x03f55f00, 0x05555540, 0x05555540, 0x15555550, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff5c8c80, 0xff87694d, 0xffe3f4f5],
-        },
-    ),
-    (
-        "soul_sand_valley",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x0c000300, 0x0c0003c0, 0x0f0003c0, 0x3f000ff0, 0x3fcaaff0, 0x302aaff0,
-                0x009696f0, 0x00969630, 0x002aa800, 0x155aa554, 0x15555554, 0x15555554, 0x15555554,
-                0x15555554, 0x00000000,
-            ],
-            colors: [0xff8f7766, 0xff594f4e, 0xff72d9d5],
-        },
-    ),
-    (
-        "sparse_jungle",
-        BiomePictogram {
-            rows: [
-                0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x155555d0, 0x155555d0, 0x055555c0,
-                0x015555c0, 0x001550c0, 0x0c0a80c0, 0x3c0a80c0, 0x330a80c0, 0x000a80c0, 0x000a80fc,
-                0x000a80fc, 0x00000000,
-            ],
-            colors: [0xff70a557, 0xff917348, 0xffa5c76d],
-        },
-    ),
-    (
-        "stony_peaks",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010000, 0x00054000, 0x00054000, 0x00155000, 0x00169000, 0x00569400,
-                0x005d5400, 0x015d5500, 0x01755500, 0x05755a40, 0x05d55a40, 0x16a55550, 0x17555550,
-                0x57555554, 0x00000000,
-            ],
-            colors: [0xffa5a196, 0xffcec8b9, 0xff6d7169],
-        },
-    ),
-    (
-        "stony_shore",
-        BiomePictogram {
-            rows: [
-                0xaaa15555, 0xaaa15555, 0xaa8157f5, 0xaa855ffd, 0xaa855ffd, 0xaaa1f7f5, 0xaaa1f555,
-                0xaaa85555, 0xaaa85555, 0xaaaa17d5, 0xaaaa1ff5, 0xaaa85ff5, 0xaaa857d5, 0xaaa85555,
-                0xaaa15555, 0xaaa15555,
-            ],
-            colors: [0xff949c9e, 0xff70b3d1, 0xffd0d2c9],
-        },
-    ),
-    (
-        "sulfur_caves",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00400000, 0x01555500, 0x01555540, 0x057d5540, 0x056aa550, 0x15baa950,
-                0x15baa954, 0x16feae54, 0x16feae54, 0x16febe54, 0x16febf54, 0x17ffff54, 0x17ffff54,
-                0x16aaaa54, 0x00000000,
-            ],
-            colors: [0xffa59958, 0xff47433b, 0xffe8da6e],
-        },
-    ),
-    (
-        "sunflower_plains",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00054000, 0x00165000, 0x001a9000, 0x00165000,
-                0x00054000, 0x03c30000, 0x033f0000, 0x03330300, 0x03330330, 0x00c33330, 0x00c3c0c0,
-                0x3ffffffc, 0x00000000,
-            ],
-            colors: [0xfff3c538, 0xff684524, 0xff629c40],
-        },
-    ),
-    (
-        "swamp",
-        BiomePictogram {
-            rows: [
-                0x00055000, 0x00155400, 0x01555500, 0x05555540, 0x15555550, 0x15555550, 0x15555550,
-                0x05555540, 0x01555540, 0x01155040, 0x010a8040, 0x000a8000, 0x3f0a80fc, 0x000a8000,
-                0x000a8000, 0x3ffffffc,
-            ],
-            colors: [0xff789549, 0xff826348, 0xff58938c],
-        },
-    ),
-    (
-        "taiga",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010000, 0x00054000, 0x00054000, 0x00155000, 0x00155000, 0x00555400,
-                0x00555400, 0x01555500, 0x05555540, 0x05555540, 0x15555550, 0x000a8000, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff487e63, 0xff8c6748, 0xff96b18b],
-        },
-    ),
-    (
-        "the_end",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x003ff000, 0x003ff000, 0x000fc000, 0x000fc000, 0x000fc000, 0x000fc000,
-                0x015fd400, 0x055fd500, 0x155fd550, 0x5aaaaaa4, 0x15555550, 0x05555540, 0x01555500,
-                0x00555400, 0x00155000,
-            ],
-            colors: [0xffd7d49e, 0xffefe8ba, 0xffa587cf],
-        },
-    ),
-    (
-        "the_void",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x15000054, 0x10000004, 0x10000004, 0x10000004, 0x00000000, 0x00000000,
-                0x00028000, 0x00028000, 0x00000000, 0x00000000, 0x10000004, 0x10000004, 0x10000004,
-                0x15400154, 0x00000000,
-            ],
-            colors: [0xff9b89bd, 0xffd2c3e9, 0xff514867],
-        },
-    ),
-    (
-        "warm_ocean",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00000000, 0x00000000, 0x00054000, 0x10101004, 0x05400550, 0x00000028,
-                0x000002a8, 0x0f0542a8, 0x1f101284, 0x0ffc0690, 0x0ffc0280, 0x003c0280, 0x003c0280,
-                0x003c0000, 0x00000000,
-            ],
-            colors: [0xff48cec5, 0xfff0b27d, 0xffc7649c],
-        },
-    ),
-    (
-        "warped_forest",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00555400, 0x01555500, 0x05555f50, 0x15555f50, 0x15f55550, 0x15f55554,
-                0x15555554, 0x040a8010, 0x040a8010, 0x040a8010, 0x000a8010, 0x000a8010, 0x000a8000,
-                0x000a8000, 0x00000000,
-            ],
-            colors: [0xff37ad9a, 0xff535078, 0xff92d4b1],
-        },
-    ),
-    (
-        "windswept_forest",
-        BiomePictogram {
-            rows: [
-                0x3ff00000, 0x00010000, 0x00054ffc, 0x00054000, 0x00155000, 0x00155000, 0x00555400,
-                0x00555400, 0x01555500, 0x05555540, 0x05555740, 0x15557fd0, 0x000bfff0, 0x00fffff0,
-                0x0ffffffc, 0xffffffff,
-            ],
-            colors: [0xff628f61, 0xff977757, 0xffb8c4bd],
-        },
-    ),
-    (
-        "windswept_gravelly_hills",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010000, 0x00054000, 0x00054000, 0x00155000, 0x00175080, 0x00575480,
-                0x005d56a0, 0x015d56a0, 0x01759ff8, 0x05755ffc, 0x05e57ffc, 0x15d57eff, 0x1655efff,
-                0x57555554, 0x00000000,
-            ],
-            colors: [0xff9b9b98, 0xffd1d0c9, 0xff686c70],
-        },
-    ),
-    (
-        "windswept_hills",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x00010000, 0x2aa54000, 0x00054aa8, 0x00155000, 0x00175080, 0x00575480,
-                0x005d56a0, 0x015d56a0, 0x01755ff8, 0x05755ffc, 0x05d57ffc, 0x15d57fff, 0x1755ffff,
-                0x57555554, 0x00000000,
-            ],
-            colors: [0xff82907d, 0xffc3c9c5, 0xff607260],
-        },
-    ),
-    (
-        "windswept_savanna",
-        BiomePictogram {
-            rows: [
-                0x00000000, 0x15540000, 0x00000000, 0x55415554, 0x00015554, 0x15555554, 0x1555a000,
-                0x00028000, 0x00028000, 0x00028c00, 0x0002bf00, 0x0002bfc0, 0x0002ffc0, 0x3ffffff0,
-                0x3ffffffc, 0x000fffff,
-            ],
-            colors: [0xff9a9c52, 0xff826047, 0xffb3aa8a],
-        },
-    ),
-    (
-        "wooded_badlands",
-        BiomePictogram {
-            rows: [
-                0x00fffc00, 0x00fffc00, 0x00fffc00, 0x00020000, 0x01565400, 0x01565400, 0x05555400,
-                0x05555400, 0x05555554, 0x0ffffffc, 0x15555554, 0x15555554, 0x2aaaaaa8, 0x55555554,
-                0x55555554, 0x00000000,
-            ],
-            colors: [0xffc47b47, 0xffa94f37, 0xff64834b],
-        },
-    ),
+pub static BIOME_ICON_IDS: &[&str] = &[
+    "badlands",
+    "bamboo_jungle",
+    "basalt_deltas",
+    "beach",
+    "birch_forest",
+    "cherry_grove",
+    "cold_ocean",
+    "crimson_forest",
+    "dappled_forest",
+    "dark_forest",
+    "deep_cold_ocean",
+    "deep_dark",
+    "deep_frozen_ocean",
+    "deep_lukewarm_ocean",
+    "deep_ocean",
+    "desert",
+    "dripstone_caves",
+    "end_barrens",
+    "end_highlands",
+    "end_midlands",
+    "eroded_badlands",
+    "flower_forest",
+    "forest",
+    "frozen_ocean",
+    "frozen_peaks",
+    "frozen_river",
+    "grove",
+    "ice_spikes",
+    "jagged_peaks",
+    "jungle",
+    "lukewarm_ocean",
+    "lush_caves",
+    "mangrove_swamp",
+    "meadow",
+    "mushroom_fields",
+    "nether_wastes",
+    "ocean",
+    "old_growth_birch_forest",
+    "old_growth_pine_taiga",
+    "old_growth_spruce_taiga",
+    "pale_garden",
+    "plains",
+    "river",
+    "savanna",
+    "savanna_plateau",
+    "small_end_islands",
+    "snowy_beach",
+    "snowy_plains",
+    "snowy_slopes",
+    "snowy_taiga",
+    "soul_sand_valley",
+    "sparse_jungle",
+    "stony_peaks",
+    "stony_shore",
+    "sulfur_caves",
+    "sunflower_plains",
+    "swamp",
+    "taiga",
+    "the_end",
+    "the_void",
+    "warm_ocean",
+    "warped_forest",
+    "windswept_forest",
+    "windswept_gravelly_hills",
+    "windswept_hills",
+    "windswept_savanna",
+    "wooded_badlands",
 ];
+
+/// Map a full biome identifier (`minecraft:<name>`) to its PNG icon stem, or `"unknown"`.
+pub fn biome_icon_id(id: Option<&str>) -> &'static str {
+    id.and_then(|id| id.strip_prefix("minecraft:"))
+        .and_then(|name| {
+            BIOME_ICON_IDS
+                .binary_search(&name)
+                .ok()
+                .map(|i| BIOME_ICON_IDS[i])
+        })
+        .unwrap_or("unknown")
+}
 
 /// Portal-scale coordinates. Scale continuous X/Z before flooring, including
 /// negative coordinates; Y is unchanged. The End has no such portal mapping.
@@ -5506,6 +4829,13 @@ pub mod maps {
             "minecraft:tall_grass"
                 | "minecraft:large_fern"
                 | "minecraft:grass"
+                | "minecraft:short_grass"
+                | "minecraft:fern"
+                | "minecraft:short_dry_grass"
+                | "minecraft:tall_dry_grass"
+                | "minecraft:bush"
+                | "minecraft:firefly_bush"
+                | "minecraft:dead_bush"
                 | "minecraft:leaf_litter"
         ) || !is_aquatic_plant(name)
             && classes.iter().any(|class| {
@@ -6697,16 +6027,22 @@ pub mod maps {
     }
     const MAX_TILE_PORTALS: usize = 256 * 3;
     fn tile_bytes(tile: &Tile) -> usize {
+        // Interned biome strings share one `Arc<str>` allocation across columns;
+        // count each unique backing allocation once so RAM accounting reflects actual memory.
+        let mut unique_biome_bytes = 0usize;
+        let mut seen: Vec<*const str> = Vec::new();
+        for s in tile.biomes.iter().flatten() {
+            let ptr = Arc::as_ptr(s);
+            if !seen.iter().any(|&p| std::ptr::eq(p, ptr)) {
+                seen.push(ptr);
+                unique_biome_bytes += s.len() + 32;
+            }
+        }
         1024 + 256
             + std::mem::size_of::<Tile>()
             + tile.pixels.capacity()
             + tile.biomes.capacity() * std::mem::size_of::<Option<Arc<str>>>()
-            + tile
-                .biomes
-                .iter()
-                .flatten()
-                .map(|s| s.len() + 32)
-                .sum::<usize>()
+            + unique_biome_bytes
             + tile.portals.capacity() * 32
     }
     fn tile_encode(tile: &Tile) -> io::Result<Vec<u8>> {
@@ -7736,9 +7072,9 @@ pub mod maps {
                 return None;
             }
             let capacity = if self.backing.is_some() {
-                ((self.limit / 2).clamp(32 * 1024 * 1024, 64 * 1024 * 1024) / 1680).max(1)
+                ((self.limit / 2).clamp(8 * 1024 * 1024, 64 * 1024 * 1024) / 1680).max(1)
             } else {
-                (self.limit.clamp(64 * 1024 * 1024, 128 * 1024 * 1024) / 1680).max(1)
+                (self.limit.clamp(16 * 1024 * 1024, 128 * 1024 * 1024) / 1680).max(1)
             };
             if let Some((_, tile)) = self.overviews.tiles.get(&key) {
                 let tile = tile.clone();
@@ -7982,7 +7318,7 @@ pub mod maps {
                 let mut sources = self.backing.as_ref().map_or_else(Vec::new, |b| {
                     b.borrow()
                         .store
-                        .query(prefix[0], prefix[1], prefix[2], r, 1024)
+                        .query(prefix[0], prefix[1], prefix[2], r, 3072)
                 });
                 sources.extend(
                     self.tiles
@@ -8001,7 +7337,7 @@ pub mod maps {
                     let dz = i64::from(k[4]) * 16 - v.center[1] as i64;
                     i128::from(dx).pow(2) + i128::from(dz).pow(2)
                 });
-                for source in sources.into_iter().take(1024) {
+                for source in sources.into_iter().take(3072) {
                     let key = self.seed_visual_source(source);
                     if self.overviews.dirty.contains(&key) {
                         self.overviews.rebuild_order.push_back(key.1);
@@ -8032,31 +7368,37 @@ pub mod maps {
                 return;
             };
             let visible = view.visible_region();
+            let target_visible = target.visible_region();
             let near = view.atlas_region();
             let mut wanted: Vec<_> = self.overviews.wanted.iter().copied().collect();
             wanted.sort_unstable_by_key(|key| {
                 let bounds = footprint(*key).bounds();
                 let onscreen = intersects(visible, bounds);
+                let on_target = intersects(target_visible, bounds);
                 let priority = if onscreen && key[5] >= i32::from(level) + 3 {
-                    // A few coarse records can provide immediate coverage.
+                    // A few coarse records provide immediate backdrop coverage.
                     0
-                } else if onscreen && key[5] == i32::from(level) && key[1] != 2 {
+                } else if on_target && key[5] == i32::from(fine) && key[1] != 2 {
+                    // Preload the destination zoom's detailed tiles ahead of intermediate
+                    // zoom steps so zooming back in swaps from LOD to full detail immediately.
                     1
-                } else if onscreen && key[1] != 2 {
+                } else if onscreen && key[5] == i32::from(level) && key[1] != 2 {
                     2
-                } else if onscreen {
+                } else if onscreen && key[1] != 2 {
                     3
-                } else if key[5] == i32::from(fine) && intersects(future, bounds) {
+                } else if onscreen {
                     4
-                } else if intersects(near, bounds) {
+                } else if key[5] == i32::from(fine) && intersects(future, bounds) {
                     5
-                } else {
+                } else if intersects(near, bounds) {
                     6
-                };
-                let center = if priority < 3 {
-                    view.center
                 } else {
+                    7
+                };
+                let center = if matches!(priority, 1 | 5) {
                     target.center
+                } else {
+                    view.center
                 };
                 (
                     priority,
@@ -8140,7 +7482,7 @@ pub mod maps {
                 self.bound_visual_wanted(view, target);
             }
             let started = Instant::now();
-            self.load_saved_visuals(started, Duration::from_millis(5), 128);
+            self.load_saved_visuals(started, Duration::from_millis(8), 512);
             if !self.overviews.done {
                 let sources = self.backing.as_ref().map_or_else(Vec::new, |b| {
                     b.borrow()
@@ -8194,7 +7536,7 @@ pub mod maps {
                 self.overviews.fresh.clear();
                 self.overviews.modified = true;
             }
-            self.load_saved_visuals(started, Duration::from_millis(12), 128);
+            self.load_saved_visuals(started, Duration::from_millis(16), 1024);
             self.trim()?;
             Ok(())
         }
@@ -8279,8 +7621,10 @@ pub mod maps {
                 } else {
                     5
                 };
+                let is_lod = u8::from(k[1] == 2);
                 (
                     priority,
+                    is_lod,
                     dist,
                     std::cmp::Reverse(k[5]),
                     k[1],
@@ -9451,19 +8795,20 @@ pub mod maps {
             }
         }
     }
-    // Keep flat and lit slopes at the material's colour. Relief only darkens
-    // slopes in shadow and the cut face of an underground layer, using a soft
-    // asymptotic curve so steep hills stay readable rather than crushing to black.
+    // Keep flat and lit slopes at the material's colour (never brighter than 1.0).
+    // Give 1-block steps crisp, readable contours while rolling steep cliffs off
+    // smoothly toward 0.70 so mountains keep depth without crushing to black.
     fn terrain_shade(height: i32, north: i32, west: i32, wall: bool) -> f32 {
         if wall {
-            return 0.72;
+            return 0.62;
         }
-        let drop = north.saturating_sub(height).clamp(0, 64) as f32 * 0.65
-            + west.saturating_sub(height).clamp(0, 64) as f32 * 0.35;
-        if drop <= 0.0 {
+        let north = north.saturating_sub(height).clamp(-64, 64) as f32;
+        let west = west.saturating_sub(height).clamp(-64, 64) as f32;
+        let slope = north * 0.09 + west * 0.055;
+        if slope <= 0.0 {
             return 1.0;
         }
-        (1.0 - 0.22 * (drop / (drop + 3.5))).clamp(0.78, 1.0)
+        (1.0 - 0.30 * (slope / (slope + 0.24))).clamp(0.70, 1.0)
     }
 
     const MAX_LOD_IN_FLIGHT: usize = 32;

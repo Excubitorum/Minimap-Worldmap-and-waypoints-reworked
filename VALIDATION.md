@@ -1,28 +1,27 @@
 # Validation
 
-## 0.8.0 — pure-SDK renderer overhaul, multi-level LOD, colour/stability fixes, and performance panel
+## 0.8.0 — pure-SDK renderer overhaul, PNG atlas icons, persistent cache, colour/relief/zoom fixes, and performance panel
 
 Linux, signed Horizon Nightly `nightly-2026-12-13-7ec3f5b`
 (`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`), SDK Rust `1.99.1` and launcher
 `0.2.110`. Pure official SDK (`api = "0.2"`, zero `[[native.module]]` entries,
-zero `[[native.mixin]]` injections), shipping `native/uses.json` (100,082 bytes,
-schema 1, 724 entries). `cargo-horizon-mod build` reported
+zero `[[native.mixin]]` injections), shipping `native/uses.json` (101,075 bytes,
+schema 1, 731 entries). `cargo-horizon-mod build` reported
 `Nightly compatibility: portable`.
 
 Validation results:
 - `cargo fmt --all -- --check` and `rustfmt --edition 2024 --check --config skip_children=true native/*.rs` — passed.
 - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
-- `cargo test --workspace --locked --offline` — passed (146 runtime tests, 1 audit test, 3 manual benchmarks ignored).
-- SDK crate `cargo test --lib --offline` (Rust `1.99.1`) — passed (161 tests, 0 failed, 3 ignored), including regressions for `TintSource::Fixed` / `DryFoliage` tree tinting (spruce/birch/leaf litter), softer asymptotic relief shading, Horizon `1056×1056` dynamic-texture half-page 12-page packing budget, `performance_panel` setting toggle/roundtrip/reset, default-zoom level-0 detail, far-pan/return survival, full-queue nearest-chunk prioritization, expanded fallback palette, biome-aware LOD surface fallbacks, linear-to-sRGB LUT accuracy, and minimap material-colour/round-clipping preservation.
-- `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, deterministic packaging, `uses.json` schema/pin check, 5 locales / 98 keys each, installer fixture).
+- `cargo test --workspace --locked --offline` — passed (147 runtime tests, 1 audit test, 3 manual benchmarks ignored), including the new `zoom_out_and_in_restores_detail_quickly_under_16_mib_ram_budget` regression and updated crisp relief-shading assertion (`[168, 168, 168]` on a 3-block north drop, flat strictly `[200, 200, 200]`).
+- SDK crate `cargo test --lib --offline` (Rust `1.99.1`) — passed (159 tests, 0 failed, 3 ignored), including regressions for all leaf species (`oak`, `spruce`, `birch`, `dark_oak`, `jungle`, `acacia`, `mangrove`, `cherry`), cutout-alpha PNG averaging, interned `Arc<str>` biome deduplication, Horizon `1056×1056` dynamic-texture half-page 12-page packing budget, `performance_panel` setting toggle/roundtrip/reset, full-queue nearest-chunk prioritization, expanded fallback palette, biome-aware LOD surface fallbacks, linear-to-sRGB LUT accuracy, and minimap material-colour/round-clipping preservation.
+- `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, deterministic packaging, `uses.json` schema/pin check, 5 locales / 98 keys each, installer fixture, and verification of all 85 stitched 16×16 RGBA PNG icons: 67 visually distinct biome PNGs + `unknown.png` + `skull.png` + 16 button PNGs registered via `atlases/map_icons.json`).
 - `cargo-horizon-mod check target/minimap_worldmap_waypoints_reworked-0.8.0.hmod --json` — passed (`"ok":true`, `"kind":"native-mod"`).
-- `cargo-horizon-mod fits target/minimap_worldmap_waypoints_reworked-0.8.0.hmod --build 7ec3f5b46c2cd06bff377e8080bffef3e7edff19` — passed (`made for`).
-- `python3 tools/horizon.py check`, `python3 tools/horizon.py test`, and `python3 tools/test_stage.py` — passed (`native-7ec3f5b-f968e6465c8e`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`, `original_checkout_unchanged: true`).
+- `python3 tools/horizon.py check`, `python3 tools/horizon.py test`, and `python3 tools/test_stage.py` — passed (`native-7ec3f5b-946d7b1ab5c9`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`, `original_checkout_unchanged: true`).
 
-Live in-game GUI rendering, visual comparison with resource packs, live LOD/region streaming in a real world, live performance overlay visual inspection, and macOS/Windows execution remain unverified in this headless environment (no licensed account sign-in in the isolated launcher).
+Live in-game GUI rendering, visual comparison of trees/relief shading/icons with default and override resource packs, live zoom-out→zoom-in latency and RAM tracking in a real world, and macOS/Windows execution remain unverified in this headless environment (no licensed account sign-in in the isolated launcher). Note: in-game Mods list icons for native mods are currently omitted upstream by Horizon `7ec3f5b` (`crates/horizon-client/src/game/native_hooks/shared.rs:3485` passes `None` to `ModInfo::of`), while the Launcher displays `icon.png` normally.
 
-Archive `target/minimap_worldmap_waypoints_reworked-0.8.0.hmod`, 440,376 bytes.
-SHA-256 `201ae333e08253d53879fb4e56a6fccd9311a6dfb00fc5602531b98572251917`.
+Archive `target/minimap_worldmap_waypoints_reworked-0.8.0.hmod`, 458,966 bytes.
+SHA-256 `67f050376cd1c49fa0c805045b61e2cf2e8dd9b228cc5c89fc325ab2dd7421d4`.
 
 ## 0.7.19 — pure official Horizon SDK (`uses.json`) and vanilla UI
 

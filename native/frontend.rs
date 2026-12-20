@@ -67,6 +67,29 @@ enum ButtonIcon {
     Info,
 }
 
+impl ButtonIcon {
+    fn sprite_name(self) -> &'static str {
+        match self {
+            ButtonIcon::Add => "add",
+            ButtonIcon::Back => "back",
+            ButtonIcon::Edit => "edit",
+            ButtonIcon::Delete => "delete",
+            ButtonIcon::View => "view",
+            ButtonIcon::Save => "save",
+            ButtonIcon::Cancel => "cancel",
+            ButtonIcon::Cache => "cache",
+            ButtonIcon::Refresh => "refresh",
+            ButtonIcon::Previous => "previous",
+            ButtonIcon::Next => "next",
+            ButtonIcon::Move => "move",
+            ButtonIcon::Copy => "copy",
+            ButtonIcon::Teleport => "teleport",
+            ButtonIcon::Toggle => "toggle",
+            ButtonIcon::Info => "info",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum MenuAction {
     Information,
@@ -430,14 +453,13 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
         }
 
         if !st.world.is_empty() {
-            // Only persist `.mwwr` disk caches for remote servers; local saves stay in RAM.
-            let persist = !st.world.starts_with("save:");
-            controller.maps.configure_with_persistence(
+            // Persist `.mwwr` cache (with pre-shaded zoom overviews) for every world
+            // so RAM stays tight (16–32 MiB) and zoom-out -> zoom-in stays instant.
+            controller.maps.configure(
                 st.session,
                 &st.world,
                 st.actual_dimension,
                 settings.cache_ram_mib,
-                persist,
             );
             // Auto-remove reached death waypoints.
             if settings.death_waypoint_auto_remove {
@@ -789,7 +811,7 @@ pub fn draw_minimap(
             0xff00_0000 | (wp.color & 0x00ff_ffff),
         );
         if wp.icon == WaypointIcon::Skull {
-            runtime::draw_waypoint_skull([px, py], 6.0, |r, c| draw.fill(r, c));
+            draw_skull_icon(draw, [px, py], 6.0);
         } else {
             let tw = draw.text_width(label);
             draw.text(label, [px - tw * 0.5, py - 3.5], 0xff201800, false);
@@ -831,20 +853,6 @@ pub fn draw_minimap(
             [6.0, 6.0]
         };
         draw_performance_panel(draw, controller, &st, &settings, origin, [sw, sh]);
-    }
-
-    if crate::is_cleanup_running() {
-        draw_loading_banner(
-            draw,
-            [sw, sh],
-            tr(
-                "Cleaning old local map caches",
-                "Очистка старых кешей локальных миров",
-                "Nettoyage des anciens caches locaux",
-                "Limpiando cachés locales antiguos",
-                "Alte lokale Karten-Caches werden bereinigt",
-            ),
-        );
     }
 }
 
@@ -889,19 +897,6 @@ pub fn draw_screen(
     }
     if let Some(dialog) = &st.share {
         draw_share(draw, dialog, screen.mouse);
-    }
-    if crate::is_cleanup_running() {
-        draw_loading_banner(
-            draw,
-            [screen.rect[2], screen.rect[3]],
-            tr(
-                "Cleaning old local map caches",
-                "Очистка старых кешей локальных миров",
-                "Nettoyage des anciens caches locaux",
-                "Limpiando cachés locales antiguos",
-                "Alte lokale Karten-Caches werden bereinigt",
-            ),
-        );
     }
 }
 
@@ -1340,6 +1335,15 @@ fn draw_button(
 }
 
 fn paint_icon(draw: &mut dyn DrawContext, icon: ButtonIcon, at: [f32; 2], enabled: bool) {
+    if appearance::button_icon(
+        draw,
+        icon.sprite_name(),
+        [at[0] - 1.0, at[1] - 1.0],
+        10.0,
+        enabled,
+    ) {
+        return;
+    }
     let color = match icon {
         ButtonIcon::Add => 0xff55ff55,
         ButtonIcon::Delete => 0xffff5555,
@@ -1388,6 +1392,12 @@ fn paint_icon(draw: &mut dyn DrawContext, icon: ButtonIcon, at: [f32; 2], enable
     }
 }
 
+fn draw_skull_icon(draw: &mut dyn DrawContext, center: [f32; 2], size: f32) {
+    if !appearance::skull_icon(draw, center, size) {
+        runtime::draw_waypoint_skull(center, size, |r, c| draw.fill(r, c));
+    }
+}
+
 fn draw_classic_arrow(draw: &mut dyn DrawContext, center: [f32; 2], forward: [f32; 2], color: u32) {
     let right = [-forward[1], forward[0]];
     let tip = [center[0] + forward[0] * 5.0, center[1] + forward[1] * 5.0];
@@ -1404,19 +1414,8 @@ fn draw_classic_arrow(draw: &mut dyn DrawContext, center: [f32; 2], forward: [f3
 }
 
 fn draw_biome_icon(draw: &mut dyn DrawContext, biome: Option<&str>, at: [f32; 2]) {
-    let pic = runtime::biome_pictogram(biome);
-    let [x, y] = at;
-    for (row, bits) in pic.rows.iter().enumerate() {
-        for col in 0..16 {
-            let idx = (bits >> ((15 - col) * 2)) & 3;
-            let color = match idx {
-                1 => pic.colors[0],
-                2 => pic.colors[1],
-                3 => pic.colors[2],
-                _ => continue,
-            };
-            draw.fill([x + col as f32, y + row as f32, 1.0, 1.0], color);
-        }
+    if !appearance::biome_icon(draw, biome, at, runtime::BIOME_ICON_SIZE as f32) {
+        draw.fill([at[0] + 2.0, at[1] + 2.0, 12.0, 12.0], 0xff5a6672);
     }
 }
 
@@ -1637,7 +1636,7 @@ fn draw_map_screen(
         has_terrain = !atlas.chunks.is_empty() || !atlas.coarse.is_empty();
         draw_map_scene(draw, &atlas, &view, rect);
     }
-    if !has_terrain && !crate::is_cleanup_running() {
+    if !has_terrain {
         draw_loading_banner(
             draw,
             [sw, sh],
@@ -1694,7 +1693,7 @@ fn draw_map_screen(
             0xff00_0000 | (wp.color & 0x00ff_ffff),
         );
         if wp.icon == WaypointIcon::Skull {
-            runtime::draw_waypoint_skull([px, py], 7.0, |r, c| draw.fill(r, c));
+            draw_skull_icon(draw, [px, py], 7.0);
         } else {
             let tw = draw.text_width(label);
             draw.text(label, [px - tw * 0.5, py - 4.0], 0xff201800, false);
@@ -1935,27 +1934,14 @@ fn draw_performance_panel(
         map_stats.atlas_rebuilds,
         tex_stats.page_uploads,
     );
-    let terrain_line = if smp_stats.regions_total > 0 {
-        format!(
-            "{}: {} (draw {})  LOD: {}  Q: {}  MCA: {}/{}",
-            tr("Chunks", "Чанки", "Chunks", "Chunks", "Chunks"),
-            map_stats.detailed_tiles,
-            tex_stats.atlas_chunks,
-            map_stats.lod_tiles,
-            smp_stats.pending_chunks + map_stats.dirty_overviews,
-            smp_stats.regions_done,
-            smp_stats.regions_total,
-        )
-    } else {
-        format!(
-            "{}: {} (draw {})  LOD: {}  Q: {}",
-            tr("Chunks", "Чанки", "Chunks", "Chunks", "Chunks"),
-            map_stats.detailed_tiles,
-            tex_stats.atlas_chunks,
-            map_stats.lod_tiles,
-            smp_stats.pending_chunks + map_stats.dirty_overviews,
-        )
-    };
+    let terrain_line = format!(
+        "{}: {} (draw {})  LOD: {}  Q: {}",
+        tr("Chunks", "Чанки", "Chunks", "Chunks", "Chunks"),
+        map_stats.detailed_tiles,
+        tex_stats.atlas_chunks,
+        map_stats.lod_tiles,
+        smp_stats.pending_chunks + map_stats.dirty_overviews,
+    );
 
     let all_lines = [
         title,
@@ -2122,9 +2108,7 @@ fn draw_waypoints_screen(
         let letter_x = row[0] + 6.0;
         let letter = st.waypoint_labels.get(i).map(String::as_str).unwrap_or("?");
         if wp.icon == WaypointIcon::Skull {
-            runtime::draw_waypoint_skull([letter_x + 4.0, row[1] + 8.0], 10.0, |r, c| {
-                draw.fill(r, c)
-            });
+            draw_skull_icon(draw, [letter_x + 4.0, row[1] + 8.0], 10.0);
         } else {
             draw.text(
                 letter,

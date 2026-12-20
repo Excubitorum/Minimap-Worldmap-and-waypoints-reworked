@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Public-SDK terrain, distant-LOD, and local Anvil region sampler feeding `runtime::maps::Service`.
+//! Pure public-SDK terrain and distant-LOD sampler feeding `runtime::maps::Service`.
+//!
+//! Reads loaded chunks directly from Horizon's in-memory client world via
+//! `client_surface_columns` / `level_chunk_deltas` and distant terrain via
+//! `client_lod_columns` / `client_far_surface`, decoding winning resource-pack
+//! block PNGs through `block_sprites` + `resource(ClientResources, ...)` and
+//! live biome tints through `block_tint_color`.
 use crate::{
     palette,
-    regions::{PaletteBlock, RegionReader, TintKind, default_biome_tint, is_air_name, portal_kind},
     runtime::{
         Dimension,
         maps::{
@@ -12,8 +17,9 @@ use crate::{
     },
 };
 use mod_api::{
-    BlockState, ChunkDeltaCursor, ClientHost, Heightmap, LevelRef, LodTileFootprint, SurfaceColumn,
-    TerrainColumn, TintSource,
+    BlockSprites, BlockState, ChunkDeltaCursor, ClientHost, Direction, FaceSprite, Heightmap,
+    HostBlockStates, LevelRef, LodTileFootprint, PackType, SurfaceColumn, TerrainColumn,
+    TintSource,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -21,19 +27,30 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_CHUNKS_PER_FRAME_HUD: usize = 24;
-const MAX_CHUNKS_PER_FRAME_MAP: usize = 96;
-const CHUNK_BATCH_SIZE: usize = 8;
-const MAX_LOD_TILES_PER_POLL: usize = 12;
+const MAX_CHUNKS_PER_FRAME_HUD: usize = 32;
+const MAX_CHUNKS_PER_FRAME_MAP: usize = 128;
+const CHUNK_BATCH_SIZE: usize = 16;
+const MAX_LOD_TILES_PER_POLL: usize = 16;
 const MAX_LOD_REQUESTS: usize = 128;
 const MAX_LOD_CANDIDATES_PER_LEVEL: usize = 24;
-const MAX_PNG_DECODES_PER_FRAME: usize = 24;
+const MAX_PNG_DECODES_PER_FRAME: usize = 32;
 const FRAME_SAMPLING_BUDGET_HUD: Duration = Duration::from_millis(3);
 const FRAME_SAMPLING_BUDGET_MAP: Duration = Duration::from_millis(6);
 const LOD_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const LOD_MISS_COOLDOWN: Duration = Duration::from_secs(2);
 const EVICT_CHECK_INTERVAL: Duration = Duration::from_millis(1500);
 const DEFAULT_WATER_COLOR: u32 = 0x3f76e4;
+
+/// Vanilla `MapColor` base RGB table indexed by `BlockState.getMapColor()` ID (`0..=61`).
+const VANILLA_MAP_COLORS: [u32; 62] = [
+    0x000000, 0x7fb238, 0xf7e9a3, 0xc7c7c7, 0xff0000, 0xa0a0ff, 0xa7a7a7, 0x007c00, 0xffffff,
+    0xa4a8b8, 0x976d4d, 0x707070, 0x4040ff, 0x8f7748, 0xfffcf5, 0xd87f33, 0xb24cd8, 0x6699d8,
+    0xe5e533, 0x7fcc19, 0xf27fa5, 0x4c4c4c, 0x999999, 0x4c7f99, 0x7f3fb2, 0x334cb2, 0x664c33,
+    0x667f33, 0x993333, 0x191919, 0xfaee4d, 0x5cdbd5, 0x4a80ff, 0x00d93a, 0x815631, 0x700200,
+    0xd1b1a1, 0x9f5224, 0x95576c, 0x706c8a, 0xba8524, 0x677535, 0xa04d4e, 0x392923, 0x876b62,
+    0x575c5c, 0x7a4958, 0x4c3e5c, 0x4c3223, 0x4c522a, 0x8e3c2e, 0x251610, 0xbd3031, 0x943f61,
+    0x5c191d, 0x167e86, 0x3a8e8c, 0x562c3e, 0x14b485, 0x646464, 0xd8af93, 0x7fa796,
+];
 
 const CURATED_PALETTE_BLOCKS: &[&str] = &[
     "minecraft:stone",
@@ -156,6 +173,16 @@ const CURATED_PALETTE_BLOCKS: &[&str] = &[
     "minecraft:leaf_litter",
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TintKind {
+    None,
+    Grass,
+    Foliage,
+    DryFoliage,
+    Water,
+    Fixed(u32),
+}
+
 /// Cached block metadata resolved strictly through the public SDK.
 #[derive(Clone)]
 struct BlockInfo {
@@ -189,55 +216,153 @@ impl BlockInfo {
 
     fn tint_kind(&self) -> TintKind {
         if self.water {
-            TintKind::Water
-        } else {
-            match self.tint_source {
-                Some(TintSource::Grass) => TintKind::Grass,
-                Some(TintSource::Foliage) => TintKind::Foliage,
-                Some(TintSource::DryFoliage) => TintKind::DryFoliage,
-                Some(TintSource::Water) => TintKind::Water,
-                Some(TintSource::Fixed(rgb)) => TintKind::Fixed(rgb),
-                _ => infer_tint_from_name(&self.name),
-            }
+            return TintKind::Water;
         }
-    }
-
-    fn to_palette_block(&self) -> PaletteBlock {
-        PaletteBlock {
-            rgb: self.rgb,
-            alpha: self.alpha,
-            water: self.water,
-            air: self.air,
-            hidden: self.hidden,
-            aquatic: self.aquatic,
-            portal: self.portal,
-            tint: self.tint_kind(),
+        match self.tint_source {
+            Some(TintSource::Grass) => TintKind::Grass,
+            Some(TintSource::Foliage) => TintKind::Foliage,
+            Some(TintSource::DryFoliage) => TintKind::DryFoliage,
+            Some(TintSource::Water) => TintKind::Water,
+            Some(TintSource::Fixed(rgb)) if valid_tint(rgb) => TintKind::Fixed(rgb & 0x00ff_ffff),
+            _ => infer_tint_from_name(&self.name, self.rgb),
         }
     }
 }
 
-fn infer_tint_from_name(name: &str) -> TintKind {
+fn valid_tint(rgb: u32) -> bool {
+    let c = rgb & 0x00ff_ffff;
+    c != 0 && c != 0x00ff_ffff
+}
+
+fn is_grayscale(rgb: u32) -> bool {
+    let r = (rgb >> 16) & 255;
+    let g = (rgb >> 8) & 255;
+    let b = rgb & 255;
+    r.abs_diff(g) <= 4 && g.abs_diff(b) <= 4 && r.abs_diff(b) <= 4
+}
+
+fn multiply_rgb(base: u32, tint: u32) -> u32 {
+    let ch = |shift: u32| ((base >> shift) & 255) * ((tint >> shift) & 255) / 255;
+    (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+fn is_air_name(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:air"
+            | "minecraft:cave_air"
+            | "minecraft:void_air"
+            | "minecraft:barrier"
+            | "minecraft:light"
+            | "minecraft:structure_void"
+            | "minecraft:moving_piston"
+    )
+}
+
+fn portal_kind(name: &str) -> Option<Portal> {
     match name {
-        "minecraft:water" | "minecraft:bubble_column" => TintKind::Water,
-        "minecraft:grass_block"
-        | "minecraft:short_grass"
-        | "minecraft:tall_grass"
-        | "minecraft:fern"
-        | "minecraft:large_fern"
-        | "minecraft:sugar_cane"
-        | "minecraft:bush" => TintKind::Grass,
-        "minecraft:oak_leaves"
-        | "minecraft:jungle_leaves"
-        | "minecraft:acacia_leaves"
-        | "minecraft:dark_oak_leaves"
-        | "minecraft:mangrove_leaves"
-        | "minecraft:vine" => TintKind::Foliage,
-        "minecraft:spruce_leaves" => TintKind::Fixed(0x61_9961),
-        "minecraft:birch_leaves" => TintKind::Fixed(0x80_a755),
-        "minecraft:lily_pad" => TintKind::Fixed(0x20_8030),
-        "minecraft:leaf_litter" => TintKind::DryFoliage,
+        "minecraft:nether_portal" => Some(Portal::Nether),
+        "minecraft:end_portal" => Some(Portal::End),
+        "minecraft:end_gateway" => Some(Portal::Gateway),
+        _ => None,
+    }
+}
+
+fn infer_tint_from_name(name: &str, rgb: u32) -> TintKind {
+    let short = name.strip_prefix("minecraft:").unwrap_or(name);
+    match short {
+        "water" | "bubble_column" => TintKind::Water,
+        "grass_block" | "short_grass" | "tall_grass" | "fern" | "large_fern" | "sugar_cane"
+        | "bush" => TintKind::Grass,
+        "spruce_leaves" => TintKind::Fixed(0x61_9961),
+        "birch_leaves" => TintKind::Fixed(0x80_a755),
+        "cherry_leaves" | "azalea_leaves" | "flowering_azalea_leaves" | "pale_oak_leaves" => {
+            TintKind::None
+        }
+        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves"
+        | "mangrove_leaves" | "vine" => TintKind::Foliage,
+        "lily_pad" => TintKind::Fixed(0x20_8030),
+        "leaf_litter" => TintKind::DryFoliage,
+        s if s.ends_with("_leaves") && (name.starts_with("minecraft:") || is_grayscale(rgb)) => {
+            TintKind::Foliage
+        }
         _ => TintKind::None,
     }
+}
+
+pub(crate) fn default_biome_tint(kind: TintKind, biome: &str) -> u32 {
+    let b = biome.strip_prefix("minecraft:").unwrap_or(biome);
+    match kind {
+        TintKind::None => 0xffffff,
+        TintKind::Fixed(rgb) => rgb,
+        TintKind::DryFoliage => match b {
+            "desert" | "savanna" | "savanna_plateau" | "windswept_savanna" | "badlands"
+            | "eroded_badlands" | "wooded_badlands" => 0x9e814d,
+            "jungle" | "sparse_jungle" | "bamboo_jungle" => 0x627337,
+            "swamp" | "mangrove_swamp" => 0x6a7039,
+            "snowy_plains" | "snowy_taiga" | "snowy_slopes" | "frozen_peaks" | "jagged_peaks"
+            | "grove" | "ice_spikes" => 0x6e6a55,
+            _ => 0x7b5334,
+        },
+        TintKind::Water => match b {
+            "warm_ocean" => 0x43d5ee,
+            "lukewarm_ocean" | "deep_lukewarm_ocean" => 0x45adf2,
+            "cold_ocean" | "deep_cold_ocean" => 0x3d57d6,
+            "frozen_ocean" | "deep_frozen_ocean" | "frozen_river" => 0x3938c9,
+            "swamp" => 0x617b64,
+            "mangrove_swamp" => 0x3a7a6a,
+            "meadow" => 0x0e4ecf,
+            _ => DEFAULT_WATER_COLOR,
+        },
+        TintKind::Grass => match b {
+            "desert" | "savanna" | "savanna_plateau" | "windswept_savanna" | "badlands"
+            | "eroded_badlands" | "wooded_badlands" => 0xbfb755,
+            "jungle" | "sparse_jungle" | "bamboo_jungle" => 0x59c93c,
+            "swamp" | "mangrove_swamp" => 0x6a7039,
+            "dark_forest" | "pale_garden" => 0x507a32,
+            "taiga" | "old_growth_pine_taiga" | "old_growth_spruce_taiga" => 0x86b783,
+            "snowy_plains" | "snowy_taiga" | "snowy_slopes" | "frozen_peaks" | "jagged_peaks"
+            | "grove" | "ice_spikes" => 0x80b497,
+            "cherry_grove" => 0xb6db61,
+            "meadow" => 0x83bb6d,
+            "forest" | "flower_forest" | "birch_forest" | "old_growth_birch_forest" => 0x79c05a,
+            _ => 0x91bd59,
+        },
+        TintKind::Foliage => match b {
+            "desert" | "savanna" | "savanna_plateau" | "windswept_savanna" | "badlands"
+            | "eroded_badlands" | "wooded_badlands" => 0xaea42a,
+            "jungle" | "sparse_jungle" | "bamboo_jungle" => 0x30bb0b,
+            "swamp" | "mangrove_swamp" => 0x6a7039,
+            "taiga" | "old_growth_pine_taiga" | "old_growth_spruce_taiga" => 0x68a464,
+            "snowy_plains" | "snowy_taiga" | "snowy_slopes" | "frozen_peaks" | "jagged_peaks"
+            | "grove" | "ice_spikes" => 0x60a17b,
+            "cherry_grove" => 0xb6db61,
+            "meadow" => 0x63a948,
+            _ => 0x59ae30,
+        },
+    }
+}
+
+fn select_top_face(sprites: &BlockSprites) -> Option<&FaceSprite> {
+    sprites.sides[Direction::Up as usize]
+        .iter()
+        .min_by(|a, b| {
+            a.inset.total_cmp(&b.inset).then_with(|| {
+                let a_tinted = a.tint.is_some() || a.tint_index >= 0;
+                let b_tinted = b.tint.is_some() || b.tint_index >= 0;
+                b_tinted.cmp(&a_tinted)
+            })
+        })
+        .or_else(|| sprites.sides.iter().find_map(|side| side.first()))
+}
+
+fn intern_biome(cache: &mut Vec<Arc<str>>, name: &str) -> Arc<str> {
+    if let Some(existing) = cache.iter().find(|entry| entry.as_ref() == name) {
+        return Arc::clone(existing);
+    }
+    let arc: Arc<str> = Arc::from(name);
+    cache.push(Arc::clone(&arc));
+    arc
 }
 
 pub struct Sampler {
@@ -250,19 +375,22 @@ pub struct Sampler {
     lod_miss_until: BTreeMap<(Dimension, LodKey), Instant>,
     last_lod_poll: Instant,
     last_evict_check: Instant,
-    /// Fast O(1) lookup by `BlockState` (`Copy + Eq + Hash`) — zero string allocs per block.
+    /// Fast O(1) lookup by `BlockState` (`Copy + Eq + Hash`).
     state_cache: HashMap<BlockState, BlockInfo>,
-    /// Resource-pack texture color cache keyed by texture path.
-    texture_cache: HashMap<String, u32>,
+    /// Block-name palette shared with distant LOD resolution.
+    name_palette: HashMap<String, BlockInfo>,
+    /// Resource-pack texture color cache keyed by `(texture_path, cutout)`.
+    texture_cache: HashMap<(String, bool), u32>,
     /// Per-`(BlockState, biome)` live tint cache so `block_tint_color` runs once per biome.
     tint_cache: HashMap<(BlockState, String), u32>,
+    /// Live pack-aware biome tint colors learned from `block_tint_color` (reused for LOD).
+    biome_tints: HashMap<(TintKind, String), u32>,
     world_border: Option<[f64; 4]>,
     last_dimension: Dimension,
     last_session: u64,
     palette_version: Option<u64>,
     palette_warmed: bool,
     png_decodes_this_frame: usize,
-    regions: RegionReader,
 }
 
 impl Default for Sampler {
@@ -276,10 +404,6 @@ pub struct SamplerStats {
     pub loaded_chunks: usize,
     pub pending_chunks: usize,
     pub submitted_lod: usize,
-    pub regions_queued: usize,
-    pub regions_done: usize,
-    pub regions_total: usize,
-    pub regions_workers: usize,
 }
 
 impl Sampler {
@@ -295,15 +419,16 @@ impl Sampler {
             last_lod_poll: Instant::now() - LOD_POLL_INTERVAL,
             last_evict_check: Instant::now() - EVICT_CHECK_INTERVAL,
             state_cache: HashMap::with_capacity(512),
+            name_palette: HashMap::with_capacity(256),
             texture_cache: HashMap::with_capacity(512),
             tint_cache: HashMap::with_capacity(512),
+            biome_tints: HashMap::with_capacity(128),
             world_border: None,
             last_dimension: Dimension::Player,
             last_session: 0,
             palette_version: None,
             palette_warmed: false,
             png_decodes_this_frame: 0,
-            regions: RegionReader::new(),
         }
     }
 
@@ -311,20 +436,11 @@ impl Sampler {
         self.world_border
     }
 
-    pub fn is_loading_regions(&self) -> bool {
-        self.regions.is_loading()
-    }
-
     pub fn stats(&self) -> SamplerStats {
-        let r = self.regions.stats();
         SamplerStats {
             loaded_chunks: self.loaded.len(),
             pending_chunks: self.pending_chunks.len(),
             submitted_lod: self.submitted_lod.len(),
-            regions_queued: r.queued + r.in_flight,
-            regions_done: r.completed,
-            regions_total: r.total,
-            regions_workers: r.active_workers,
         }
     }
 
@@ -337,23 +453,19 @@ impl Sampler {
         self.submitted_lod.clear();
         self.lod_miss_until.clear();
         self.world_border = None;
-        self.regions.reset();
     }
 
     pub fn clear_palette(&mut self) {
         self.state_cache.clear();
+        self.name_palette.clear();
         self.texture_cache.clear();
         self.tint_cache.clear();
+        self.biome_tints.clear();
         self.sampled_chunks.clear();
         self.submitted_lod.clear();
         self.lod_miss_until.clear();
         self.palette_version = None;
         self.palette_warmed = false;
-        self.regions
-            .palette()
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
     }
 
     /// Re-queue a specific chunk after a remote chunk-load notification.
@@ -366,7 +478,8 @@ impl Sampler {
         }
     }
 
-    /// Warm the block color & biome-tint palette once per resource-pack version via `sprite_pixels`.
+    /// Warm curated terrain & foliage blocks once per resource-pack version by resolving
+    /// faces through `block_sprites` and reading winning PNGs via `resource(ClientResources, ...)`.
     fn warm_palette(&mut self, host: &dyn ClientHost) {
         if self.palette_warmed {
             return;
@@ -381,31 +494,7 @@ impl Sampler {
             }
         }
         let block_sprites = host.block_sprites(&states);
-        let mut sprite_entries = Vec::new();
-        let mut sprite_refs = Vec::new();
         for ((name, state), maybe_sprites) in resolved.into_iter().zip(block_sprites) {
-            if let Some(sprites) = maybe_sprites
-                && let Some(face) = sprites.sides[mod_api::Direction::Up as usize]
-                    .iter()
-                    .min_by(|a, b| a.inset.total_cmp(&b.inset))
-                    .or_else(|| sprites.sides.iter().find_map(|side| side.first()))
-            {
-                sprite_refs.push(face.sprite);
-                sprite_entries.push((name, state, Some(face.clone())));
-            } else {
-                sprite_entries.push((name, state, None));
-            }
-        }
-        let pixels_batch = if sprite_refs.is_empty() {
-            Vec::new()
-        } else {
-            host.sprite_pixels(&sprite_refs).unwrap_or_default()
-        };
-        let mut pixel_iter = pixels_batch.into_iter();
-        let mut palette_updates: Vec<(String, PaletteBlock)> =
-            Vec::with_capacity(sprite_entries.len());
-
-        for (name, state, maybe_face) in sprite_entries {
             let air = is_air_name(name);
             let portal = portal_kind(name);
             let water = matches!(name, "minecraft:water" | "minecraft:bubble_column");
@@ -414,20 +503,29 @@ impl Sampler {
             let alpha = translucent_alpha(name);
             let mut tint_source = None;
             let mut tint_index = -1;
-            let mut rgb = fallback_block_color(name);
+            let mut rgb = fallback_block_color(name)
+                .or_else(|| map_color_fallback(host, state))
+                .unwrap_or(0x7a7a7a);
 
-            if let Some(face) = maybe_face {
+            if let Some(sprites) = maybe_sprites
+                && let Some(face) = select_top_face(&sprites)
+            {
                 tint_source = face.tint;
                 tint_index = face.tint_index;
-                if let Some(rgba) = pixel_iter.next().flatten()
-                    && let Some(color) = average_rgba_srgb(&rgba)
+                if let Some(color) = self.decode_texture_color_unbounded(
+                    host,
+                    &face.texture,
+                    face.sprite.animated,
+                    face.sprite.cutout,
+                ) {
+                    rgb = color;
+                } else if let Ok(batch) = host.sprite_pixels(&[face.sprite])
+                    && let Some(Some(rgba)) = batch.into_iter().next()
+                    && let Some(color) = average_rgba_srgb(&rgba, face.sprite.cutout)
                 {
                     rgb = color;
-                    self.texture_cache.insert(face.texture.clone(), color);
-                } else if let Some(color) =
-                    self.decode_texture_color_unbounded(host, &face.texture, face.sprite.animated)
-                {
-                    rgb = color;
+                    self.texture_cache
+                        .insert((face.texture.clone(), face.sprite.cutout), color);
                 }
             }
             let info = BlockInfo {
@@ -442,24 +540,13 @@ impl Sampler {
                 tint_source,
                 tint_index,
             };
-            palette_updates.push((name.to_owned(), info.to_palette_block()));
+            self.name_palette.insert(name.to_owned(), info.clone());
             self.state_cache.insert(state, info);
-        }
-
-        if !palette_updates.is_empty() {
-            let mut table = self
-                .regions
-                .palette()
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
-            for (name, pb) in palette_updates {
-                table.insert_block(name, pb);
-            }
         }
         self.palette_warmed = true;
     }
 
-    /// Run a bounded sampling tick using the public `ClientHost` API + background region reader.
+    /// Run a bounded direct-SDK sampling tick for loaded chunks and distant LOD.
     #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
@@ -504,39 +591,7 @@ impl Sampler {
             focus_pos[1].div_euclid(16.0) as i32,
         ];
 
-        // Local worlds: stream explored chunks directly from Anvil `.mca` region files in background
-        // once the resource-pack palette has been warmed.
-        if self.palette_warmed {
-            let save_dir = crate::local_save_dir(host);
-            let region_dim = view.map_or(dimension, |v| v.dimension);
-            let region_layer = view.map_or(layer, |v| v.layer);
-            let frx = focus_chunk[0].div_euclid(32);
-            let frz = focus_chunk[1].div_euclid(32);
-            let visible_regions = if let Some(v) = view {
-                let half_x = (v.span[0] * 0.5).max(256.0);
-                let half_z = (v.span[1] * 0.5).max(256.0);
-                let min_rx = (((v.center[0] - half_x) / 512.0).floor() as i32).max(frx - 4);
-                let max_rx = (((v.center[0] + half_x) / 512.0).floor() as i32).min(frx + 4);
-                let min_rz = (((v.center[1] - half_z) / 512.0).floor() as i32).max(frz - 4);
-                let max_rz = (((v.center[1] + half_z) / 512.0).floor() as i32).min(frz + 4);
-                [min_rx, max_rx, min_rz, max_rz]
-            } else {
-                [frx - 1, frx + 1, frz - 1, frz + 1]
-            };
-            self.regions.tick(
-                maps,
-                session,
-                save_dir.as_deref(),
-                region_dim,
-                region_layer,
-                focus_chunk,
-                visible_regions,
-                version,
-                min_y,
-            );
-        }
-
-        // Drain chunk residency & content deltas from the client level.
+        // Drain chunk residency & content deltas directly from Horizon's client level.
         if let Some(deltas) = host.level_chunk_deltas(level, self.cursor) {
             self.cursor = Some(deltas.cursor);
             if deltas.full {
@@ -562,8 +617,8 @@ impl Sampler {
             }
         }
 
-        // If RAM eviction dropped a still-loaded chunk (e.g. after zooming out far and returning),
-        // re-queue it so loaded chunks always stay visible and sharp.
+        // If RAM eviction dropped a still-loaded chunk near the active view, re-queue it
+        // so loaded chunks stay immediately available even without waiting on disk reload.
         if self.last_evict_check.elapsed() >= EVICT_CHECK_INTERVAL {
             self.last_evict_check = Instant::now();
             let mut evicted = Vec::new();
@@ -631,7 +686,6 @@ impl Sampler {
                         self.pending_chunks.push(chunk);
                     }
                     channel_full = true;
-                    // Re-queue remaining chunks from this batch cleanly on the next iteration.
                     for &rest in &batch[idx + 1..] {
                         if self.queued_chunks.insert(rest) {
                             self.pending_chunks.push(rest);
@@ -690,23 +744,32 @@ impl Sampler {
 
         let mut tint_source = None;
         let mut tint_index = -1;
-        let mut rgb = fallback_block_color(&name);
+        let mut rgb = fallback_block_color(&name)
+            .or_else(|| map_color_fallback(host, state))
+            .unwrap_or(0x7a7a7a);
         let mut deferred_decode = false;
-        if !air && let Some(Some(sprites)) = host.block_sprites(&[state]).into_iter().next() {
-            if let Some(face) = sprites.sides[mod_api::Direction::Up as usize]
-                .iter()
-                .min_by(|a, b| a.inset.total_cmp(&b.inset))
-                .or_else(|| sprites.sides.iter().find_map(|side| side.first()))
+        if !air
+            && let Some(Some(sprites)) = host.block_sprites(&[state]).into_iter().next()
+            && let Some(face) = select_top_face(&sprites)
+        {
+            tint_source = face.tint;
+            tint_index = face.tint_index;
+            if let Some(color) = self.decode_texture_color(
+                host,
+                &face.texture,
+                face.sprite.animated,
+                face.sprite.cutout,
+            ) {
+                rgb = color;
+            } else if self.png_decodes_this_frame >= MAX_PNG_DECODES_PER_FRAME {
+                deferred_decode = true;
+            } else if let Ok(batch) = host.sprite_pixels(&[face.sprite])
+                && let Some(Some(rgba)) = batch.into_iter().next()
+                && let Some(color) = average_rgba_srgb(&rgba, face.sprite.cutout)
             {
-                tint_source = face.tint;
-                tint_index = face.tint_index;
-                if let Some(color) =
-                    self.decode_texture_color(host, &face.texture, face.sprite.animated)
-                {
-                    rgb = color;
-                } else if self.png_decodes_this_frame >= MAX_PNG_DECODES_PER_FRAME {
-                    deferred_decode = true;
-                }
+                rgb = color;
+                self.texture_cache
+                    .insert((face.texture.clone(), face.sprite.cutout), color);
             }
         }
         let info = BlockInfo {
@@ -725,14 +788,58 @@ impl Sampler {
             if self.state_cache.len() > 8192 {
                 self.state_cache.clear();
             }
+            self.name_palette.insert(name, info.clone());
             self.state_cache.insert(state, info.clone());
-            self.regions
-                .palette()
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert_block(name, info.to_palette_block());
         }
         info
+    }
+
+    fn resolve_block_by_name(&mut self, host: &dyn ClientHost, name: &str) -> BlockInfo {
+        if let Some(info) = self.name_palette.get(name) {
+            return info.clone();
+        }
+        if let Some(state) = host.block_state_id(name) {
+            return self.block_info(host, state);
+        }
+        let info = BlockInfo {
+            name: name.to_owned(),
+            rgb: fallback_block_color(name).unwrap_or(0x7a7a7a),
+            alpha: translucent_alpha(name),
+            water: matches!(name, "minecraft:water" | "minecraft:bubble_column"),
+            air: is_air_name(name),
+            hidden: hidden_ground_cover(name, &[]),
+            aquatic: is_aquatic_plant(name),
+            portal: portal_kind(name),
+            tint_source: None,
+            tint_index: -1,
+        };
+        if self.name_palette.len() < 4096 {
+            self.name_palette.insert(name.to_owned(), info.clone());
+        }
+        info
+    }
+
+    fn tint_for_lod(&self, info: &BlockInfo, biome: &str) -> u32 {
+        let kind = info.tint_kind();
+        if info.water {
+            return self
+                .biome_tints
+                .get(&(TintKind::Water, biome.to_owned()))
+                .copied()
+                .unwrap_or_else(|| default_biome_tint(TintKind::Water, biome));
+        }
+        match kind {
+            TintKind::None => info.rgb,
+            TintKind::Fixed(fixed) => multiply_rgb(info.rgb, fixed),
+            _ => {
+                let tint = self
+                    .biome_tints
+                    .get(&(kind, biome.to_owned()))
+                    .copied()
+                    .unwrap_or_else(|| default_biome_tint(kind, biome));
+                multiply_rgb(info.rgb, tint)
+            }
+        }
     }
 
     fn decode_texture_color(
@@ -740,15 +847,17 @@ impl Sampler {
         host: &dyn ClientHost,
         texture: &str,
         animated: bool,
+        cutout: bool,
     ) -> Option<u32> {
-        if let Some(&cached) = self.texture_cache.get(texture) {
+        let key = (texture.to_owned(), cutout);
+        if let Some(&cached) = self.texture_cache.get(&key) {
             return Some(cached);
         }
         if self.png_decodes_this_frame >= MAX_PNG_DECODES_PER_FRAME {
             return None;
         }
         self.png_decodes_this_frame += 1;
-        self.decode_texture_color_unbounded(host, texture, animated)
+        self.decode_texture_color_unbounded(host, texture, animated, cutout)
     }
 
     fn decode_texture_color_unbounded(
@@ -756,12 +865,14 @@ impl Sampler {
         host: &dyn ClientHost,
         texture: &str,
         animated: bool,
+        cutout: bool,
     ) -> Option<u32> {
-        if let Some(&cached) = self.texture_cache.get(texture) {
+        let key = (texture.to_owned(), cutout);
+        if let Some(&cached) = self.texture_cache.get(&key) {
             return Some(cached);
         }
         let id = palette::texture_resource(texture)?;
-        let bytes = host.resource(mod_api::PackType::ClientResources, &id)?;
+        let bytes = host.resource(PackType::ClientResources, &id)?;
         let (info, pixels) = palette::decode_texture(&bytes)?;
         let rows = if animated {
             info.height.min(info.width)
@@ -769,26 +880,9 @@ impl Sampler {
             info.height
         };
         let slice = &pixels[..info.line_size * rows as usize];
-        let mut sum = [0u64; 3];
-        let mut weight = 0u64;
-        for px in slice.chunks_exact(info.color_type.samples()) {
-            let [r, g, b, a] = palette::pixel_rgba(px);
-            if a == 0 {
-                continue;
-            }
-            let w = u64::from(a);
-            sum[0] += u64::from(r) * w;
-            sum[1] += u64::from(g) * w;
-            sum[2] += u64::from(b) * w;
-            weight += w;
-        }
-        if weight == 0 {
-            return None;
-        }
-        let rgb = (((sum[0] / weight) as u32) << 16)
-            | (((sum[1] / weight) as u32) << 8)
-            | ((sum[2] / weight) as u32);
-        self.texture_cache.insert(texture.to_owned(), rgb);
+        let samples = info.color_type.samples();
+        let rgb = average_packed_pixels(slice, samples, cutout)?;
+        self.texture_cache.insert(key, rgb);
         Some(rgb)
     }
 
@@ -809,27 +903,36 @@ impl Sampler {
         let tint_kind = info.tint_kind();
         let live_tint = if let TintKind::Fixed(fixed) = tint_kind {
             Some(fixed)
-        } else if info.tint_index >= 0 {
+        } else if info.tint_index >= 0 || tint_kind != TintKind::None {
+            let query_idx = if info.tint_index >= 0 {
+                info.tint_index
+            } else {
+                0
+            };
             if let Some(b) = biome {
                 let key = (state, b.to_owned());
                 if let Some(&cached) = self.tint_cache.get(&key) {
                     Some(cached)
-                } else if let Some(tint) = host.block_tint_color(state, info.tint_index, pos) {
+                } else if let Some(tint) = host
+                    .block_tint_color(state, query_idx, pos)
+                    .map(|t| t & 0x00ff_ffff)
+                    .filter(|&t| valid_tint(t))
+                {
                     if self.tint_cache.len() > 8192 {
                         self.tint_cache.clear();
                     }
                     self.tint_cache.insert(key, tint);
-                    self.regions
-                        .palette()
-                        .write()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert_biome_tint(tint_kind, b.to_owned(), tint);
+                    if !matches!(tint_kind, TintKind::None | TintKind::Fixed(_)) {
+                        self.biome_tints.insert((tint_kind, b.to_owned()), tint);
+                    }
                     Some(tint)
                 } else {
                     None
                 }
             } else {
-                host.block_tint_color(state, info.tint_index, pos)
+                host.block_tint_color(state, query_idx, pos)
+                    .map(|t| t & 0x00ff_ffff)
+                    .filter(|&t| valid_tint(t))
             }
         } else {
             None
@@ -839,12 +942,10 @@ impl Sampler {
                 default_biome_tint(TintKind::Water, biome.unwrap_or("minecraft:plains"))
             })
         } else if let Some(tint) = live_tint {
-            let ch = |shift: u32| ((info.rgb >> shift) & 255) * ((tint >> shift) & 255) / 255;
-            (ch(16) << 16) | (ch(8) << 8) | ch(0)
+            multiply_rgb(info.rgb, tint)
         } else if tint_kind != TintKind::None {
             let tint = default_biome_tint(tint_kind, biome.unwrap_or("minecraft:plains"));
-            let ch = |shift: u32| ((info.rgb >> shift) & 255) * ((tint >> shift) & 255) / 255;
-            (ch(16) << 16) | (ch(8) << 8) | ch(0)
+            multiply_rgb(info.rgb, tint)
         } else {
             info.rgb
         };
@@ -909,12 +1010,13 @@ impl Sampler {
         let mut present = [false; 256];
         let mut surface_states: [Option<BlockState>; 256] = [None; 256];
         let mut column_biomes: Vec<Option<Arc<str>>> = vec![None; 256];
+        let mut interned_biomes: Vec<Arc<str>> = Vec::with_capacity(4);
 
         for (i, col) in surface.iter().enumerate() {
             if let Some(c) = col {
                 heights[i] = c.height.clamp(min_y, max_y + 1);
                 surface_states[i] = Some(c.block);
-                column_biomes[i] = Some(Arc::from(c.biome.as_str()));
+                column_biomes[i] = Some(intern_biome(&mut interned_biomes, c.biome.as_str()));
                 present[i] = true;
             }
         }
@@ -1129,17 +1231,14 @@ impl Sampler {
             .client_far_surface(&all_coords)
             .unwrap_or_else(|_| vec![None; all_coords.len()]);
 
-        let table = self
-            .regions
-            .palette()
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
+        let water_info = self.resolve_block_by_name(host, "minecraft:water");
         let mut tiles_to_submit = Vec::with_capacity(ready.len());
         for (ti, (key, footprint)) in ready.into_iter().enumerate() {
             let surfaces = &all_surfaces[ti * 256..(ti + 1) * 256];
             let mut pixels = vec![0u8; 256 * 4];
             let mut heights = [0i32; 256];
             let mut biomes: Vec<Option<Arc<str>>> = vec![None; 256];
+            let mut interned_biomes: Vec<Arc<str>> = Vec::with_capacity(8);
             for idx in 0..256 {
                 let Some(col) = &footprint.columns[idx] else {
                     continue;
@@ -1148,21 +1247,20 @@ impl Sampler {
                 let biome_name = surfaces[idx]
                     .as_ref()
                     .map_or(col.biome.as_str(), |s| s.biome.as_str());
-                biomes[idx] = Some(Arc::from(biome_name));
+                biomes[idx] = Some(intern_biome(&mut interned_biomes, biome_name));
                 let block_name = surfaces[idx].as_ref().map_or_else(
                     || biome_surface_fallback(biome_name, i32::from(col.top_y)),
                     |s| s.block.as_str(),
                 );
-                let entry = table.resolve_public(block_name);
-                let mut rgb = table.tinted_rgb(&entry, Some(biome_name));
+                let info = self.resolve_block_by_name(host, block_name);
+                let mut rgb = self.tint_for_lod(&info, biome_name);
                 if let Some(surface) = &surfaces[idx]
                     && let Some(water_y) = surface.water
                     && water_y > surface.height
                 {
                     let depth = (water_y - surface.height).max(1) as u32;
                     let freezes = biome_name.contains("frozen") || biome_name.contains("ice");
-                    let water_rgb = table
-                        .tinted_rgb(&table.resolve_public("minecraft:water"), Some(biome_name));
+                    let water_rgb = self.tint_for_lod(&water_info, biome_name);
                     rgb = lod_water_color(Some(rgb), water_rgb, depth, freezes, 0x9bbdff);
                 } else if col.top_y > 95 && biome_name.contains("snow") {
                     rgb = lod_snow_color(block_name, rgb, 0xe8eff5, true);
@@ -1182,7 +1280,6 @@ impl Sampler {
                 },
             ));
         }
-        drop(table);
 
         for (key, tile) in tiles_to_submit {
             if maps.submit_lod_with_palette(session, dimension, key, false, move || tile) {
@@ -1192,19 +1289,31 @@ impl Sampler {
     }
 }
 
-fn average_rgba_srgb(rgba: &[u8]) -> Option<u32> {
+fn map_color_fallback(host: &dyn ClientHost, state: BlockState) -> Option<u32> {
+    let id = usize::from(host.block_states().map_color(state)?);
+    if id == 0 {
+        return None;
+    }
+    VANILLA_MAP_COLORS.get(id).copied().filter(|&c| c != 0)
+}
+
+fn average_packed_pixels(slice: &[u8], samples: usize, cutout: bool) -> Option<u32> {
     let mut sum = [0u64; 3];
     let mut weight = 0u64;
-    for px in rgba.chunks_exact(4) {
-        let a = px[3];
-        if a == 0 {
+    let threshold = if cutout { 128u8 } else { 1u8 };
+    for px in slice.chunks_exact(samples) {
+        let [r, g, b, a] = palette::pixel_rgba(px);
+        if a < threshold {
             continue;
         }
         let w = u64::from(a);
-        sum[0] += u64::from(px[0]) * w;
-        sum[1] += u64::from(px[1]) * w;
-        sum[2] += u64::from(px[2]) * w;
+        sum[0] += u64::from(r) * w;
+        sum[1] += u64::from(g) * w;
+        sum[2] += u64::from(b) * w;
         weight += w;
+    }
+    if weight == 0 && cutout {
+        return average_packed_pixels(slice, samples, false);
     }
     if weight == 0 {
         return None;
@@ -1214,6 +1323,10 @@ fn average_rgba_srgb(rgba: &[u8]) -> Option<u32> {
             | (((sum[1] / weight) as u32) << 8)
             | ((sum[2] / weight) as u32),
     )
+}
+
+fn average_rgba_srgb(rgba: &[u8], cutout: bool) -> Option<u32> {
+    average_packed_pixels(rgba, 4, cutout)
 }
 
 pub(crate) fn biome_surface_fallback(biome: &str, top_y: i32) -> &'static str {
@@ -1254,8 +1367,8 @@ pub(crate) fn translucent_alpha(name: &str) -> u8 {
     }
 }
 
-pub(crate) fn fallback_block_color(name: &str) -> u32 {
-    match name {
+pub(crate) fn fallback_block_color(name: &str) -> Option<u32> {
+    Some(match name {
         // Biome-tinted blocks carry a neutral grayscale base so tint multiplication stays accurate.
         "minecraft:grass_block" => 0xc8c8c8,
         "minecraft:short_grass"
@@ -1396,15 +1509,15 @@ pub(crate) fn fallback_block_color(name: &str) -> u32 {
         "minecraft:mangrove_log" | "minecraft:mangrove_wood" => 0x543832,
         "minecraft:cherry_log" | "minecraft:cherry_wood" => 0x38212b,
         "minecraft:pale_oak_log" | "minecraft:pale_oak_wood" => 0x5a585c,
-        n if n.ends_with("_leaves") => 0x5a8f3a,
+        n if n.ends_with("_leaves") => 0xb0b0b0,
         n if n.ends_with("_log") || n.ends_with("_wood") => 0x6c5334,
         n if n.ends_with("_planks") => 0x9c7f4e,
         n if n.ends_with("_ore") => 0x7d7d7d,
         n if n.ends_with("_terracotta") => 0x8f5b4a,
         n if n.ends_with("_concrete") || n.ends_with("_wool") => 0xb0b0b0,
         n if n.ends_with("_stained_glass") || n.ends_with("_stained_glass_pane") => 0x9cb4d0,
-        _ => 0x7a7a7a,
-    }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -1437,10 +1550,96 @@ mod tests {
             "minecraft:tuff",
             "minecraft:calcite",
         ] {
-            let color = fallback_block_color(block);
+            let color = fallback_block_color(block).expect(block);
             assert_ne!(color, 0x707070, "unexpected legacy gray for {block}");
             assert_ne!(color, 0x7a7a7a, "unexpected fallback gray for {block}");
         }
+    }
+
+    #[test]
+    fn leaf_tinting_resolves_green_never_gray_even_with_white_or_missing_model_tint() {
+        let sampler = Sampler::new();
+        for (name, biome, tint_source) in [
+            ("minecraft:oak_leaves", "minecraft:plains", None),
+            (
+                "minecraft:oak_leaves",
+                "minecraft:forest",
+                Some(TintSource::Fixed(0x00ff_ffff)),
+            ),
+            (
+                "minecraft:spruce_leaves",
+                "minecraft:taiga",
+                Some(TintSource::Fixed(0x61_9961)),
+            ),
+            ("minecraft:birch_leaves", "minecraft:birch_forest", None),
+            (
+                "minecraft:dark_oak_leaves",
+                "minecraft:dark_forest",
+                Some(TintSource::Foliage),
+            ),
+            ("minecraft:jungle_leaves", "minecraft:jungle", None),
+            (
+                "minecraft:mangrove_leaves",
+                "minecraft:mangrove_swamp",
+                None,
+            ),
+        ] {
+            let info = BlockInfo {
+                name: name.to_owned(),
+                rgb: 0x808080,
+                alpha: 0,
+                water: false,
+                air: false,
+                hidden: false,
+                aquatic: false,
+                portal: None,
+                tint_source,
+                tint_index: 0,
+            };
+            let rgb = sampler.tint_for_lod(&info, biome);
+            let (r, g, b) = ((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+            assert!(
+                g > r && g > b,
+                "expected vibrant green for {name} in {biome}, got #{rgb:06x}"
+            );
+        }
+        // Savanna acacia leaves take warm olive-yellow foliage tint, never neutral gray.
+        let acacia = BlockInfo {
+            name: "minecraft:acacia_leaves".to_owned(),
+            rgb: 0x808080,
+            alpha: 0,
+            water: false,
+            air: false,
+            hidden: false,
+            aquatic: false,
+            portal: None,
+            tint_source: None,
+            tint_index: 0,
+        };
+        let acacia_rgb = sampler.tint_for_lod(&acacia, "minecraft:savanna");
+        let (ar, ag, ab) = (
+            (acacia_rgb >> 16) & 255,
+            (acacia_rgb >> 8) & 255,
+            acacia_rgb & 255,
+        );
+        assert!(ar > ab && ag > ab && !is_grayscale(acacia_rgb));
+        // Pre-colored cherry leaves remain pink and untinted.
+        let cherry = BlockInfo {
+            name: "minecraft:cherry_leaves".to_owned(),
+            rgb: 0xeb9ec2,
+            alpha: 0,
+            water: false,
+            air: false,
+            hidden: false,
+            aquatic: false,
+            portal: None,
+            tint_source: None,
+            tint_index: -1,
+        };
+        assert_eq!(
+            sampler.tint_for_lod(&cherry, "minecraft:cherry_grove"),
+            0xeb9ec2
+        );
     }
 
     #[test]
@@ -1472,10 +1671,21 @@ mod tests {
     }
 
     #[test]
-    fn average_rgba_srgb_ignores_transparent_texels() {
-        // 2 opaque green pixels + 2 fully transparent black pixels -> pure green
-        let rgba = [0, 255, 0, 255, 0, 255, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0];
-        assert_eq!(average_rgba_srgb(&rgba), Some(0x00ff00));
-        assert_eq!(average_rgba_srgb(&[0, 0, 0, 0]), None);
+    fn average_rgba_srgb_ignores_transparent_and_cutout_fringe_texels() {
+        // 2 opaque green pixels + 2 cutout-discarded dark fringe pixels -> pure green
+        let rgba = [0, 255, 0, 255, 0, 255, 0, 255, 10, 10, 10, 40, 0, 0, 0, 0];
+        assert_eq!(average_rgba_srgb(&rgba, true), Some(0x00ff00));
+        assert_eq!(average_rgba_srgb(&[0, 0, 0, 0], false), None);
+    }
+
+    #[test]
+    fn intern_biome_reuses_arc_allocation_for_duplicate_columns() {
+        let mut pool = Vec::new();
+        let a = intern_biome(&mut pool, "minecraft:plains");
+        let b = intern_biome(&mut pool, "minecraft:plains");
+        let c = intern_biome(&mut pool, "minecraft:forest");
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &c));
+        assert_eq!(pool.len(), 2);
     }
 }

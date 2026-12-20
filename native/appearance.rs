@@ -3,17 +3,24 @@
 use crate::{
     palette::{decode_texture, pixel_rgba, texture_resource},
     runtime::{
-        Dimension, MOD_ID,
+        self, Dimension, MOD_ID,
         maps::Portal,
         minimap::{ArrowStyle, PlayerMarkerKind, Settings, SpearStyle},
     },
 };
 use mod_api::{ClientHost, DrawContext, Identifier, ItemKey, PackType, TextureAtlasRegistration};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard, OnceLock},
+};
 
 const BUTTON: &str = "gui/sprites/widget/button";
 const ICON_SIZE: usize = 16;
 const PORTAL_SPRITES: [&str; 4] = ["nether_portal", "end_frame", "end_portal", "end_gateway"];
+const BUTTON_ICON_SPRITES: [&str; 16] = [
+    "add", "back", "edit", "delete", "view", "save", "cancel", "cache", "refresh", "previous",
+    "next", "move", "copy", "teleport", "toggle", "info",
+];
 
 pub(crate) fn atlas() -> TextureAtlasRegistration {
     let id = Identifier::from_parts(MOD_ID, "map_icons").expect("valid map atlas id");
@@ -49,7 +56,12 @@ struct AtlasIcon {
 
 impl AtlasIcon {
     fn draw(&self, draw: &mut dyn DrawContext, dst: [f32; 4]) -> bool {
-        self.draw_crop(draw, dst, [0., 0., 1., 1.])
+        self.draw_tinted(draw, dst, None)
+    }
+
+    fn draw_tinted(&self, draw: &mut dyn DrawContext, dst: [f32; 4], tint: Option<u32>) -> bool {
+        let [w, h] = self.size.map(|v| v as f32);
+        draw.sprite(&self.name, [0., 0., w, h], dst, tint)
     }
 
     fn draw_crop(&self, draw: &mut dyn DrawContext, dst: [f32; 4], crop: [f32; 4]) -> bool {
@@ -186,10 +198,29 @@ fn frame_colors(image: &Image) -> FrameColors {
 struct Appearance {
     grass: Option<ItemKey>,
     icons: [Option<AtlasIcon>; PORTAL_SPRITES.len()],
+    biomes: BTreeMap<&'static str, AtlasIcon>,
+    unknown_biome: Option<AtlasIcon>,
+    skull: Option<AtlasIcon>,
+    buttons: BTreeMap<&'static str, AtlasIcon>,
     arrows: [Option<MarkerIcon>; ArrowStyle::ALL.len()],
     spears: [Option<MarkerIcon>; SpearStyle::ALL.len()],
     frame: FrameColors,
     button: bool,
+}
+
+fn load_atlas_icon(
+    host: &dyn ClientHost,
+    atlas: &TextureAtlasRegistration,
+    path: &str,
+    clamp_animated: bool,
+) -> Option<AtlasIcon> {
+    let sprite = atlas.sprite_name(&Identifier::from_parts(MOD_ID, path).ok()?);
+    let [w, h] = host.gui_sprite(&sprite)?.size;
+    let height = if clamp_animated { h.min(w) } else { h };
+    Some(AtlasIcon {
+        name: sprite.to_string(),
+        size: [w, height],
+    })
 }
 
 fn resources() -> MutexGuard<'static, Appearance> {
@@ -203,16 +234,24 @@ fn resources() -> MutexGuard<'static, Appearance> {
 pub(crate) fn refresh(host: &dyn ClientHost) {
     let atlas = atlas();
     let icons = PORTAL_SPRITES.map(|path| {
-        let sprite = atlas.sprite_name(&Identifier::from_parts(MOD_ID, path).ok()?);
-        let [w, h] = host.gui_sprite(&sprite)?.size;
         // The portal has square animation frames. If an atlas passes
         // through the strip, use its first frame instead of squeezing it.
-        let height = if path == "nether_portal" { h.min(w) } else { h };
-        Some(AtlasIcon {
-            name: sprite.to_string(),
-            size: [w, height],
-        })
+        load_atlas_icon(host, &atlas, path, path == "nether_portal")
     });
+    let mut biomes = BTreeMap::new();
+    for &name in runtime::BIOME_ICON_IDS {
+        if let Some(icon) = load_atlas_icon(host, &atlas, &format!("mwwr_biome/{name}"), false) {
+            biomes.insert(name, icon);
+        }
+    }
+    let unknown_biome = load_atlas_icon(host, &atlas, "mwwr_biome/unknown", false);
+    let skull = load_atlas_icon(host, &atlas, "mwwr_icon/skull", false);
+    let mut buttons = BTreeMap::new();
+    for &name in &BUTTON_ICON_SPRITES {
+        if let Some(icon) = load_atlas_icon(host, &atlas, &format!("mwwr_icon/btn_{name}"), false) {
+            buttons.insert(name, icon);
+        }
+    }
     let grass = Identifier::parse("minecraft:grass_block")
         .ok()
         .and_then(|id| host.item_key(&id));
@@ -227,11 +266,55 @@ pub(crate) fn refresh(host: &dyn ClientHost) {
     *resources() = Appearance {
         grass,
         icons,
+        biomes,
+        unknown_biome,
+        skull,
+        buttons,
         arrows,
         spears,
         frame,
         button,
     };
+}
+
+pub fn biome_icon(
+    draw: &mut dyn DrawContext,
+    biome: Option<&str>,
+    at: [f32; 2],
+    size: f32,
+) -> bool {
+    let appearance = resources();
+    let key = runtime::biome_icon_id(biome);
+    let icon = appearance
+        .biomes
+        .get(key)
+        .or(appearance.unknown_biome.as_ref());
+    icon.is_some_and(|icon| icon.draw(draw, [at[0], at[1], size, size]))
+}
+
+pub fn skull_icon(draw: &mut dyn DrawContext, center: [f32; 2], size: f32) -> bool {
+    let appearance = resources();
+    appearance.skull.as_ref().is_some_and(|icon| {
+        icon.draw(
+            draw,
+            [center[0] - size * 0.5, center[1] - size * 0.5, size, size],
+        )
+    })
+}
+
+pub fn button_icon(
+    draw: &mut dyn DrawContext,
+    name: &str,
+    at: [f32; 2],
+    size: f32,
+    enabled: bool,
+) -> bool {
+    let appearance = resources();
+    let tint = (!enabled).then_some(0xff888888);
+    appearance
+        .buttons
+        .get(name)
+        .is_some_and(|icon| icon.draw_tinted(draw, [at[0], at[1], size, size], tint))
 }
 
 pub fn dimension_icon(draw: &mut dyn DrawContext, dimension: Dimension, at: [f32; 2]) -> bool {

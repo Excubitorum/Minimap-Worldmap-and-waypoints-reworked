@@ -31,10 +31,6 @@
       "hash": "11fb75b600f50830d18413ead13ec770"
     },
     {
-      "id": "fn:profiling::guard",
-      "hash": "3177526825a8510b692d7d8c569dc11f"
-    },
-    {
       "id": "fn:strict_math::cos",
       "hash": "e251f07ef72f152cb0f329be9536c20c"
     },
@@ -71,6 +67,18 @@
       "hash": "8d027d482497b091963c426081d5b15c"
     },
     {
+      "id": "handle:BlockStates::definition",
+      "hash": "3b7d590d27a349a2d784b579d3b9d67f"
+    },
+    {
+      "id": "handle:BlockStates::map_color",
+      "hash": "cb409be72d46b9f0a5069277a6c85654"
+    },
+    {
+      "id": "handle:BlockStates::matches",
+      "hash": "c4e212bd95183df00598a0afafebb6b3"
+    },
+    {
       "id": "handle:ChunkRef::level",
       "hash": "2d655cd82ab7258d2a2e8018cc0f1724"
     },
@@ -81,10 +89,6 @@
     {
       "id": "handle:ChunkRef::pos",
       "hash": "fd627f9e54672893b3f04e2efb39c40c"
-    },
-    {
-      "id": "handle:ChunkRef::sections",
-      "hash": "9a473d0d1462a94f5dbb876bc81b550f"
     },
     {
       "id": "handle:ChunkRef::status",
@@ -213,10 +217,6 @@
     {
       "id": "handle:EntityRef::name",
       "hash": "b88495a60a96e624c771500dfe4f75ff"
-    },
-    {
-      "id": "handle:EntityRef::nbt",
-      "hash": "01776ba493bf897cbe614c42f651fb10"
     },
     {
       "id": "handle:EntityRef::parts",
@@ -355,10 +355,6 @@
       "hash": "eb8dd00ea8ec628bd31ed7074aa1f58c"
     },
     {
-      "id": "handle:LevelRef::biome_at",
-      "hash": "6b6ad4aca526149fc9cd8cbe78365470"
-    },
-    {
       "id": "handle:LevelRef::block",
       "hash": "8c3219a59cbcf42175a135dcabdca388"
     },
@@ -393,6 +389,10 @@
     {
       "id": "handle:MenuRef::click",
       "hash": "159b69d6e1245c10b1347078b6d26326"
+    },
+    {
+      "id": "handle:MenuRef::close",
+      "hash": "61e90547f13250570565a0e5e21ca13a"
     },
     {
       "id": "handle:MenuRef::cursor",
@@ -489,6 +489,14 @@
     {
       "id": "handle:SettingSpec::toggle",
       "hash": "4c8c8a4e01aa1427da9214f6a8a508ae"
+    },
+    {
+      "id": "handle:StateConstraint::new",
+      "hash": "4f3c780a559078b6f886ffe8b4cf5d75"
+    },
+    {
+      "id": "handle:StateProperty::new",
+      "hash": "26e69bd4676382048e3aa38e7c0ed1c1"
     },
     {
       "id": "handle:Tag::get",
@@ -1059,6 +1067,10 @@
       "hash": "00aeceb7828316ff18a2f96dfd721478"
     },
     {
+      "id": "method:HostBlockStates::block_states",
+      "hash": "a84f77a46e7c761b659fb504b7cf8ef2"
+    },
+    {
       "id": "method:ItemsRegistrar::item_key",
       "hash": "35feb508e70e7fe17a07489ab28ddc60",
       "reached_from": [
@@ -1559,6 +1571,10 @@
       "hash": "e2cde1a0bfba965c2c15677b5bc613cc"
     },
     {
+      "id": "trait:HostBlockStates",
+      "hash": "827e48022d21fc53887f1b38062a45d3"
+    },
+    {
       "id": "trait:ItemsRegistrar",
       "hash": "e2cde1a0bfba965c2c15677b5bc613cc"
     },
@@ -1812,6 +1828,10 @@
       "built": "none"
     },
     {
+      "id": "type:BlockProperties.map_color",
+      "hash": "db1c2efb8d6650004fe37b34ff21fd0a"
+    },
+    {
       "id": "type:BlockShapes",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "impls": [
@@ -1844,7 +1864,7 @@
         "particle",
         "cube"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:BlockSprites.sides",
@@ -1893,6 +1913,14 @@
       ]
     },
     {
+      "id": "type:BlockStates",
+      "hash": "b85c928b116ba7e2e6348f4381fa8060",
+      "impls": [
+        "BlockMetadata"
+      ],
+      "built": "none"
+    },
+    {
       "id": "type:BlocksEvent",
       "hash": "b85c928b116ba7e2e6348f4381fa8060",
       "built": "none"
@@ -1923,7 +1951,7 @@
         "projection",
         "dimension"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:Camera.dimension",
@@ -2061,7 +2089,7 @@
         "message",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ClientChatReceivedEvent.message",
@@ -2088,7 +2116,7 @@
         "dimension",
         "chunk"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ClientChunkLoadEvent.chunk",
@@ -2103,7 +2131,7 @@
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ClientModifiers",
@@ -2144,7 +2172,7 @@
       "fields": [
         "packet"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ClientPacketEvent.packet",
@@ -2173,7 +2201,7 @@
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ClientServer",
@@ -2203,14 +2231,14 @@
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ClientStoppingEvent",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ClientTabList",
@@ -2345,7 +2373,7 @@
         "command",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:CommandEvent.command",
@@ -2578,7 +2606,7 @@
         "tint_index",
         "translucent"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:FaceSprite.inset",
@@ -2710,7 +2738,7 @@
         "layer",
         "draw"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:GuiLayerPostEvent.draw",
@@ -2774,7 +2802,7 @@
         "action",
         "modifiers"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:InputKeyEvent.action",
@@ -3002,7 +3030,7 @@
       "fields": [
         "radius"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:MenuBackgroundEvent.radius",
@@ -3189,7 +3217,7 @@
       "fields": [
         "commands"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:RegisterClientCommandsEvent.commands",
@@ -3203,7 +3231,7 @@
       "fields": [
         "atlases"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:RegisterTextureAtlasesEvent.atlases",
@@ -3250,7 +3278,7 @@
         "world_partial_tick",
         "partial_tick"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:RenderFramePreEvent.elapsed",
@@ -3265,7 +3293,7 @@
         "draw",
         "corners"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:RenderGuiPostEvent.draw",
@@ -3313,7 +3341,7 @@
         "field",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ScreenCharTypedPreEvent.c",
@@ -3352,7 +3380,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ScreenKeyPressedPreEvent.key",
@@ -3381,7 +3409,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ScreenMouseButtonPressedPreEvent.button",
@@ -3407,7 +3435,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ScreenMouseDraggedPreEvent.button",
@@ -3436,7 +3464,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ScreenMouseScrolledPreEvent.modifiers",
@@ -3459,7 +3487,7 @@
         "draw",
         "screen"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:ScreenRenderPostEvent.draw",
@@ -3505,38 +3533,6 @@
       "hash": "95d0b55081560c9c808f55109de6c41c"
     },
     {
-      "id": "type:SectionData",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "impls": [
-        "Clone",
-        "Debug",
-        "Default",
-        "Eq",
-        "PartialEq"
-      ],
-      "built": "none"
-    },
-    {
-      "id": "type:SectionData.biome_palette",
-      "hash": "2fe2a9516c06ec253946c0fb9ea222d3"
-    },
-    {
-      "id": "type:SectionData.biomes",
-      "hash": "b637baff00b80047952d4c11eea51d1a"
-    },
-    {
-      "id": "type:SectionData.block_palette",
-      "hash": "2fe2a9516c06ec253946c0fb9ea222d3"
-    },
-    {
-      "id": "type:SectionData.blocks",
-      "hash": "4b58df4a9dea711d334825deaf9068b9"
-    },
-    {
-      "id": "type:SectionData.y",
-      "hash": "b593eae7719888f844e12277d9ba67db"
-    },
-    {
       "id": "type:SettingChangedEvent",
       "hash": "b85c928b116ba7e2e6348f4381fa8060",
       "built": "full",
@@ -3545,7 +3541,7 @@
         "mod_id",
         "key"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/appearance.rs:474"
     },
     {
       "id": "type:SettingChangedEvent.key",
@@ -3658,8 +3654,31 @@
       "hash": "4b8b107dfc9e09dd25e7bd82c465b43d"
     },
     {
+      "id": "type:SpriteRef.cutout",
+      "hash": "52bc10ce1420f58f07a6daa08e846481"
+    },
+    {
       "id": "type:SpriteRef.layer",
       "hash": "4b8b107dfc9e09dd25e7bd82c465b43d"
+    },
+    {
+      "id": "type:StateConstraint",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Clone",
+        "Debug",
+        "Eq",
+        "PartialEq"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:StateConstraint.name",
+      "hash": "9cc65ce4375d1ac5ae5dfc41a986e85c"
+    },
+    {
+      "id": "type:StateConstraint.value",
+      "hash": "9cc65ce4375d1ac5ae5dfc41a986e85c"
     },
     {
       "id": "type:StateLight",
@@ -3679,6 +3698,36 @@
     {
       "id": "type:StateLight.values",
       "hash": "c177521c8f12eacc847bdb78d4f0e61b"
+    },
+    {
+      "id": "type:StateMatchError",
+      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
+      "impls": [
+        "Clone",
+        "Copy",
+        "Debug",
+        "Eq",
+        "PartialEq"
+      ]
+    },
+    {
+      "id": "type:StateProperty",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Clone",
+        "Debug",
+        "Eq",
+        "PartialEq"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:StateProperty.name",
+      "hash": "3ecda92b7bccf7aab5ac9024a0c19d2d"
+    },
+    {
+      "id": "type:StateProperty.values",
+      "hash": "31408ac3530d19bfb3b2840bc0503a99"
     },
     {
       "id": "type:StructureRotation",
@@ -3812,7 +3861,7 @@
         "atlas",
         "definition"
       ],
-      "built_at": "src/appearance.rs:20"
+      "built_at": "src/appearance.rs:27"
     },
     {
       "id": "type:TextureAtlasRegistration.atlas",
@@ -3960,11 +4009,6 @@
         "Eq",
         "PartialEq"
       ],
-      "built": "none"
-    },
-    {
-      "id": "type:profiling::Guard",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "none"
     },
     {
