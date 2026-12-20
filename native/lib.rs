@@ -2,6 +2,7 @@
 use mod_api::{self, Hooks, KeyRegistration, Registrar, RegistrationContext, SettingSpec};
 pub mod appearance;
 pub mod frontend;
+pub mod local_chunks;
 pub mod palette;
 pub mod runtime;
 pub mod sampler;
@@ -23,6 +24,7 @@ use std::{
 type Settings = runtime::minimap::Settings;
 
 static INITIAL: OnceLock<Settings> = OnceLock::new();
+static INSTANCE_DIR: OnceLock<PathBuf> = OnceLock::new();
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static MIRROR: OnceLock<Mutex<Settings>> = OnceLock::new();
 static OPEN_CACHES: AtomicBool = AtomicBool::new(false);
@@ -55,6 +57,11 @@ fn mirror(controller: &runtime::Controller) -> &Mutex<Settings> {
 
 pub fn data_dir() -> Option<&'static std::path::Path> {
     DATA_DIR.get().map(PathBuf::as_path)
+}
+
+pub fn local_save_dir(host: &dyn ClientHost) -> Option<PathBuf> {
+    let folder = host.client_session().client_server()?.save_folder?;
+    Some(INSTANCE_DIR.get()?.join("saves").join(folder))
 }
 
 fn controller() -> Option<&'static runtime::Controller> {
@@ -113,6 +120,7 @@ fn native_path(directory: &mod_api::InstanceDirectory) -> Option<std::path::Path
 impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
         if let Some(root) = cx.instance_dir().ok().and_then(native_path) {
+            let _ = INSTANCE_DIR.set(root.clone());
             let _ = DATA_DIR.set(
                 root.join("horizon-mods/.horizon-mod-data")
                     .join(runtime::MOD_ID),

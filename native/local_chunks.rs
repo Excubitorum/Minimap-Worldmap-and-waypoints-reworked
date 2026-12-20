@@ -1,0 +1,1137 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Targeted, viewport-only, on-demand Anvil (`.mca`) chunk reader for already-generated
+//! local chunks outside Horizon's client render distance that are not yet cached in `.mwwr`.
+//!
+//! Unlike bulk region streaming, this reader never loads full multi-megabyte `.mca` files
+//! or scans off-screen regions: it caches only the 4 KiB chunk-location header per active
+//! region file (max 32 headers = 128 KiB), seeks directly to the exact 4–16 KiB chunk
+//! sector for missing visible chunks while zoomed in (`bpp <= 4.0`), decodes them using
+//! the live resource-pack palette, and submits them via `submit_ready_if_missing` so they
+//! persist in `.mwwr` permanently while keeping RAM strictly within `cache_ram_mib`.
+use crate::{
+    runtime::{
+        Dimension,
+        maps::{
+            Block, Layer, Portal, Service as MapService, Tile, hidden_ground_cover,
+            is_aquatic_plant, sample_with_biomes,
+        },
+    },
+    sampler::{
+        TintKind, default_biome_tint, fallback_block_color, infer_tint_from_name, is_air_name,
+        multiply_rgb, portal_kind, translucent_alpha,
+    },
+};
+use flate2::read::{GzDecoder, ZlibDecoder};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+const SECTOR_BYTES: usize = 4096;
+const MAX_CHUNK_COMPRESSED: usize = 4 * 1024 * 1024;
+const MAX_CHUNK_UNCOMPRESSED: usize = 16 * 1024 * 1024;
+const MAX_QUEUED_CHUNKS: usize = 256;
+const MAX_CACHED_HEADERS: usize = 32;
+const ABSENT_RECHECK_COOLDOWN: Duration = Duration::from_secs(10);
+const MAX_SEEN_ENTRIES: usize = 32768;
+
+#[derive(Clone, Debug)]
+pub struct PaletteEntry {
+    pub rgb: u32,
+    pub alpha: u8,
+    pub water: bool,
+    pub air: bool,
+    pub hidden: bool,
+    pub aquatic: bool,
+    pub portal: Option<Portal>,
+    pub tint: TintKind,
+}
+
+impl PaletteEntry {
+    pub fn air() -> Self {
+        Self {
+            rgb: 0,
+            alpha: 0,
+            water: false,
+            air: true,
+            hidden: false,
+            aquatic: false,
+            portal: None,
+            tint: TintKind::None,
+        }
+    }
+}
+
+/// Live resource-pack color & biome tint table shared from `Sampler` to `.mca` worker threads.
+#[derive(Default)]
+pub struct SharedPalette {
+    blocks: HashMap<String, PaletteEntry>,
+    biome_tints: HashMap<(TintKind, String), u32>,
+}
+
+impl SharedPalette {
+    pub fn insert_block(&mut self, name: String, entry: PaletteEntry) {
+        self.blocks.insert(name, entry);
+    }
+
+    pub fn insert_biome_tint(&mut self, kind: TintKind, biome: String, rgb: u32) {
+        if !matches!(kind, TintKind::None | TintKind::Fixed(_)) {
+            self.biome_tints.insert((kind, biome), rgb);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.blocks.clear();
+        self.biome_tints.clear();
+    }
+
+    fn resolve(&self, name: &str) -> PaletteEntry {
+        if let Some(entry) = self.blocks.get(name) {
+            return entry.clone();
+        }
+        let rgb = fallback_block_color(name).unwrap_or(0x7a7a7a);
+        PaletteEntry {
+            rgb,
+            alpha: translucent_alpha(name),
+            water: matches!(name, "minecraft:water" | "minecraft:bubble_column"),
+            air: is_air_name(name),
+            hidden: hidden_ground_cover(name, &[]),
+            aquatic: is_aquatic_plant(name),
+            portal: portal_kind(name),
+            tint: infer_tint_from_name(name, rgb),
+        }
+    }
+
+    fn tinted_rgb(&self, entry: &PaletteEntry, biome: Option<&str>) -> u32 {
+        let biome_name = biome.unwrap_or("minecraft:plains");
+        if entry.water {
+            return self
+                .biome_tints
+                .get(&(TintKind::Water, biome_name.to_owned()))
+                .copied()
+                .unwrap_or_else(|| default_biome_tint(TintKind::Water, biome_name));
+        }
+        match entry.tint {
+            TintKind::None => entry.rgb,
+            TintKind::Fixed(fixed) => multiply_rgb(entry.rgb, fixed),
+            kind => {
+                let tint = self
+                    .biome_tints
+                    .get(&(kind, biome_name.to_owned()))
+                    .copied()
+                    .unwrap_or_else(|| default_biome_tint(kind, biome_name));
+                multiply_rgb(entry.rgb, tint)
+            }
+        }
+    }
+}
+
+struct CachedHeader {
+    mtime: Option<SystemTime>,
+    /// 1024 big-endian location words from bytes 0..4096 of `r.x.z.mca`.
+    locations: Option<[u32; 1024]>,
+    checked_at: Instant,
+}
+
+#[derive(Default)]
+struct HeaderCache {
+    entries: HashMap<PathBuf, CachedHeader>,
+    order: VecDeque<PathBuf>,
+}
+
+impl HeaderCache {
+    fn location(&mut self, path: &Path, lx: usize, lz: usize) -> Option<u32> {
+        let now = Instant::now();
+        let meta_mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+        if let Some(entry) = self.entries.get(path) {
+            let fresh = match (entry.locations.is_some(), entry.mtime, meta_mtime) {
+                (true, a, b) => a == b,
+                (false, _, _) => now.duration_since(entry.checked_at) < ABSENT_RECHECK_COOLDOWN,
+            };
+            if fresh {
+                return entry.locations.map(|locs| locs[lz * 32 + lx]);
+            }
+        }
+        let locations = read_location_header(path);
+        if !self.entries.contains_key(path) {
+            while self.entries.len() >= MAX_CACHED_HEADERS {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.entries.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+            self.order.push_back(path.to_path_buf());
+        }
+        self.entries.insert(
+            path.to_path_buf(),
+            CachedHeader {
+                mtime: meta_mtime,
+                locations,
+                checked_at: now,
+            },
+        );
+        locations.map(|locs| locs[lz * 32 + lx])
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
+
+fn read_location_header(path: &Path) -> Option<[u32; 1024]> {
+    let mut file = File::open(path).ok()?;
+    let mut raw = [0u8; SECTOR_BYTES];
+    file.read_exact(&mut raw).ok()?;
+    let mut locs = [0u32; 1024];
+    for (i, slot) in locs.iter_mut().enumerate() {
+        let off = i * 4;
+        *slot = u32::from_be_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+    }
+    Some(locs)
+}
+
+#[derive(Clone)]
+struct WorkItem {
+    chunk: [i32; 2],
+    region_dir: PathBuf,
+    dimension: Dimension,
+    layer: Layer,
+    min_y: i32,
+}
+
+#[derive(Default)]
+struct SharedState {
+    queue: VecDeque<WorkItem>,
+    in_flight: BTreeSet<(Dimension, Layer, [i32; 2])>,
+    absent_until: BTreeMap<(Dimension, Layer, [i32; 2]), Instant>,
+    submitted: BTreeSet<(Dimension, Layer, [i32; 2])>,
+    headers: HeaderCache,
+}
+
+/// On-demand targeted `.mca` chunk loader for already-generated local chunks.
+pub struct LocalChunkLoader {
+    palette: Arc<RwLock<SharedPalette>>,
+    shared: Arc<Mutex<SharedState>>,
+    generation: Arc<AtomicU64>,
+    active_workers: Arc<AtomicUsize>,
+    last_scope: Option<(u64, PathBuf, Dimension, Layer, u64)>,
+}
+
+impl Default for LocalChunkLoader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LocalChunkLoader {
+    pub fn new() -> Self {
+        Self {
+            palette: Arc::new(RwLock::new(SharedPalette::default())),
+            shared: Arc::new(Mutex::new(SharedState::default())),
+            generation: Arc::new(AtomicU64::new(1)),
+            active_workers: Arc::new(AtomicUsize::new(0)),
+            last_scope: None,
+        }
+    }
+
+    pub fn palette(&self) -> &Arc<RwLock<SharedPalette>> {
+        &self.palette
+    }
+
+    pub fn reset(&mut self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.last_scope = None;
+        let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.queue.clear();
+        s.in_flight.clear();
+        s.absent_until.clear();
+        s.submitted.clear();
+        s.headers.clear();
+    }
+
+    pub fn pending_count(&self) -> usize {
+        let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.queue.len() + s.in_flight.len()
+    }
+
+    /// Queue missing visible chunks for targeted `.mca` sector decoding while zoomed in.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(
+        &mut self,
+        maps: &'static MapService,
+        session: u64,
+        save_dir: Option<&Path>,
+        dimension: Dimension,
+        layer: Layer,
+        palette_version: u64,
+        min_y: i32,
+        visible_bounds: [i32; 4],
+        focus_chunk: [i32; 2],
+        loaded: &std::collections::BTreeSet<[i32; 2]>,
+    ) {
+        let Some(save_dir) = save_dir else {
+            return;
+        };
+        let Some(region_dir) = dimension_region_dir(save_dir, dimension) else {
+            return;
+        };
+        let scope = (
+            session,
+            region_dir.clone(),
+            dimension,
+            layer,
+            palette_version,
+        );
+        if self.last_scope.as_ref() != Some(&scope) {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            s.queue.clear();
+            s.in_flight.clear();
+            if self.last_scope.as_ref().is_none_or(|old| {
+                old.0 != session || old.1 != region_dir || old.4 != palette_version
+            }) {
+                s.absent_until.clear();
+                s.submitted.clear();
+                s.headers.clear();
+            }
+            self.last_scope = Some(scope);
+        }
+
+        let [min_cx, max_cx, min_cz, max_cz] = visible_bounds;
+        let now = Instant::now();
+        let mut candidates: Vec<(i64, [i32; 2])> = Vec::new();
+        {
+            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            // Prune off-screen queued chunks immediately so workers always track the camera.
+            let mut retained = VecDeque::with_capacity(s.queue.len());
+            while let Some(item) = s.queue.pop_front() {
+                let c = item.chunk;
+                if c[0] >= min_cx && c[0] <= max_cx && c[1] >= min_cz && c[1] <= max_cz {
+                    retained.push_back(item);
+                } else {
+                    s.in_flight.remove(&(item.dimension, item.layer, c));
+                }
+            }
+            s.queue = retained;
+
+            if s.submitted.len() > MAX_SEEN_ENTRIES {
+                s.submitted.clear();
+            }
+            if s.absent_until.len() > MAX_SEEN_ENTRIES {
+                s.absent_until.retain(|_, until| *until > now);
+            }
+
+            for cz in min_cz..=max_cz {
+                for cx in min_cx..=max_cx {
+                    let chunk = [cx, cz];
+                    let key = (dimension, layer, chunk);
+                    if loaded.contains(&chunk)
+                        || maps.contains(dimension, layer, chunk)
+                        || s.in_flight.contains(&key)
+                        || s.submitted.contains(&key)
+                        || s.absent_until.get(&key).is_some_and(|until| *until > now)
+                    {
+                        continue;
+                    }
+                    let dx = i64::from(cx - focus_chunk[0]);
+                    let dz = i64::from(cz - focus_chunk[1]);
+                    candidates.push((dx * dx + dz * dz, chunk));
+                }
+            }
+            if candidates.is_empty() && s.queue.is_empty() {
+                return;
+            }
+            candidates.sort_unstable_by_key(|c| c.0);
+            let room = MAX_QUEUED_CHUNKS.saturating_sub(s.queue.len());
+            for (_, chunk) in candidates.into_iter().take(room) {
+                let key = (dimension, layer, chunk);
+                if s.in_flight.insert(key) {
+                    s.queue.push_back(WorkItem {
+                        chunk,
+                        region_dir: region_dir.clone(),
+                        dimension,
+                        layer,
+                        min_y,
+                    });
+                }
+            }
+        }
+
+        let queued = self
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .len();
+        if queued == 0 {
+            return;
+        }
+        let max_workers = thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 2));
+        let active = self.active_workers.load(Ordering::Acquire);
+        let need = max_workers.saturating_sub(active).min(queued);
+        let my_gen = self.generation.load(Ordering::Acquire);
+
+        for idx in 0..need {
+            let shared = Arc::clone(&self.shared);
+            let palette = Arc::clone(&self.palette);
+            let generation = Arc::clone(&self.generation);
+            let active_workers = Arc::clone(&self.active_workers);
+            active_workers.fetch_add(1, Ordering::AcqRel);
+            let _ = thread::Builder::new()
+                .name(format!("mwwr-mca-{idx}"))
+                .spawn(move || {
+                    struct Guard(Arc<AtomicUsize>);
+                    impl Drop for Guard {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::AcqRel);
+                        }
+                    }
+                    let _guard = Guard(active_workers);
+
+                    loop {
+                        if generation.load(Ordering::Acquire) != my_gen {
+                            break;
+                        }
+                        let next = {
+                            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            s.queue.pop_front()
+                        };
+                        let Some(item) = next else {
+                            break;
+                        };
+                        let key = (item.dimension, item.layer, item.chunk);
+                        if maps.contains(item.dimension, item.layer, item.chunk) {
+                            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            s.in_flight.remove(&key);
+                            s.submitted.insert(key);
+                            continue;
+                        }
+
+                        let rx = item.chunk[0].div_euclid(32);
+                        let rz = item.chunk[1].div_euclid(32);
+                        let lx = item.chunk[0].rem_euclid(32) as usize;
+                        let lz = item.chunk[1].rem_euclid(32) as usize;
+                        let path = item.region_dir.join(format!("r.{rx}.{rz}.mca"));
+                        let loc = {
+                            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            s.headers.location(&path, lx, lz)
+                        };
+                        let tile = loc
+                            .filter(|&entry| entry != 0)
+                            .and_then(|entry| read_single_chunk_bytes(&path, entry))
+                            .and_then(|raw| parse_chunk_nbt(&raw))
+                            .and_then(|nbt| {
+                                decode_chunk_tile(
+                                    &nbt, item.chunk, item.min_y, item.layer, &palette,
+                                )
+                            });
+
+                        if generation.load(Ordering::Acquire) != my_gen {
+                            break;
+                        }
+                        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        s.in_flight.remove(&key);
+                        if let Some(tile) = tile {
+                            drop(s);
+                            let ok = maps.submit_ready_if_missing(
+                                session,
+                                item.dimension,
+                                item.layer,
+                                item.chunk,
+                                tile,
+                            );
+                            if ok {
+                                shared
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .submitted
+                                    .insert(key);
+                            }
+                        } else {
+                            s.absent_until
+                                .insert(key, Instant::now() + ABSENT_RECHECK_COOLDOWN);
+                        }
+                    }
+                });
+        }
+    }
+}
+
+fn dimension_region_dir(save_dir: &Path, dimension: Dimension) -> Option<PathBuf> {
+    let dir = match dimension {
+        Dimension::Overworld => save_dir.join("region"),
+        Dimension::Nether => save_dir.join("DIM-1").join("region"),
+        Dimension::End => save_dir.join("DIM1").join("region"),
+        Dimension::Player => return None,
+    };
+    dir.is_dir().then_some(dir)
+}
+
+/// Seek directly to one chunk's sectors inside `r.x.z.mca` and decompress its NBT payload.
+fn read_single_chunk_bytes(path: &Path, loc: u32) -> Option<Vec<u8>> {
+    let sector_offset = (loc >> 8) as u64;
+    let sector_count = (loc & 0xff) as usize;
+    if sector_offset < 2 || sector_count == 0 {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(sector_offset * SECTOR_BYTES as u64))
+        .ok()?;
+    let mut header = [0u8; 5];
+    file.read_exact(&mut header).ok()?;
+    let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    let compression = header[4];
+    if length <= 1 || length - 1 > MAX_CHUNK_COMPRESSED {
+        return None;
+    }
+    let payload_len = length - 1;
+    let mut compressed = vec![0u8; payload_len];
+    file.read_exact(&mut compressed).ok()?;
+    decompress_chunk(&compressed, compression)
+}
+
+fn decompress_chunk(compressed: &[u8], compression: u8) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    match compression {
+        1 => {
+            let mut dec = GzDecoder::new(compressed).take(MAX_CHUNK_UNCOMPRESSED as u64 + 1);
+            dec.read_to_end(&mut out).ok()?;
+        }
+        2 => {
+            let mut dec = ZlibDecoder::new(compressed).take(MAX_CHUNK_UNCOMPRESSED as u64 + 1);
+            dec.read_to_end(&mut out).ok()?;
+        }
+        3 => {
+            if compressed.len() > MAX_CHUNK_UNCOMPRESSED {
+                return None;
+            }
+            out.extend_from_slice(compressed);
+        }
+        _ => return None,
+    }
+    if out.len() > MAX_CHUNK_UNCOMPRESSED {
+        return None;
+    }
+    Some(out)
+}
+
+struct NbtSection {
+    y: i32,
+    block_palette: Vec<String>,
+    block_data: Vec<i64>,
+    biome_palette: Vec<String>,
+    biome_data: Vec<i64>,
+}
+
+struct ChunkNbt {
+    sections: Vec<NbtSection>,
+}
+
+fn decode_chunk_tile(
+    nbt: &ChunkNbt,
+    chunk: [i32; 2],
+    min_y: i32,
+    layer: Layer,
+    palette_lock: &RwLock<SharedPalette>,
+) -> Option<Tile> {
+    let table = palette_lock.read().unwrap_or_else(|e| e.into_inner());
+
+    struct ResolvedSection<'a> {
+        y: i32,
+        blocks: Vec<PaletteEntry>,
+        block_bits: usize,
+        block_mask: u64,
+        block_per_long: usize,
+        block_data: &'a [i64],
+        all_air: bool,
+        biomes: Vec<Arc<str>>,
+        biome_bits: usize,
+        biome_mask: u64,
+        biome_per_long: usize,
+        biome_data: &'a [i64],
+    }
+
+    impl ResolvedSection<'_> {
+        fn block_at(&self, lx: usize, ly: usize, lz: usize) -> &PaletteEntry {
+            if self.blocks.is_empty() {
+                static AIR: std::sync::OnceLock<PaletteEntry> = std::sync::OnceLock::new();
+                return AIR.get_or_init(PaletteEntry::air);
+            }
+            if self.blocks.len() == 1 || self.block_data.is_empty() {
+                return &self.blocks[0];
+            }
+            let idx = (ly << 8) | (lz << 4) | lx;
+            let long_idx = idx / self.block_per_long;
+            let bit_off = (idx % self.block_per_long) * self.block_bits;
+            let palette_idx = self
+                .block_data
+                .get(long_idx)
+                .map_or(0, |&v| ((v as u64 >> bit_off) & self.block_mask) as usize);
+            self.blocks.get(palette_idx).unwrap_or(&self.blocks[0])
+        }
+
+        fn biome_at(&self, lx: usize, ly: usize, lz: usize) -> Option<&Arc<str>> {
+            if self.biomes.is_empty() {
+                return None;
+            }
+            if self.biomes.len() == 1 || self.biome_data.is_empty() {
+                return Some(&self.biomes[0]);
+            }
+            let idx = ((ly >> 2) << 4) | ((lz >> 2) << 2) | (lx >> 2);
+            let long_idx = idx / self.biome_per_long;
+            let bit_off = (idx % self.biome_per_long) * self.biome_bits;
+            let palette_idx = self
+                .biome_data
+                .get(long_idx)
+                .map_or(0, |&v| ((v as u64 >> bit_off) & self.biome_mask) as usize);
+            self.biomes.get(palette_idx).or_else(|| self.biomes.first())
+        }
+    }
+
+    let mut interned_biomes: Vec<Arc<str>> = Vec::with_capacity(8);
+    let mut intern = |name: &str| -> Arc<str> {
+        if let Some(existing) = interned_biomes.iter().find(|b| b.as_ref() == name) {
+            return Arc::clone(existing);
+        }
+        let arc: Arc<str> = Arc::from(name);
+        interned_biomes.push(Arc::clone(&arc));
+        arc
+    };
+
+    let mut sections: Vec<ResolvedSection> = Vec::with_capacity(nbt.sections.len());
+    for s in &nbt.sections {
+        if s.block_palette.is_empty() {
+            continue;
+        }
+        let blocks: Vec<PaletteEntry> = s
+            .block_palette
+            .iter()
+            .map(|name| table.resolve(name))
+            .collect();
+        let all_air = blocks.iter().all(|b| b.air);
+        let block_bits = bits_for_palette(blocks.len(), 4);
+        let block_per_long = (64 / block_bits).max(1);
+        let block_mask = (1u64 << block_bits) - 1;
+
+        let biomes: Vec<Arc<str>> = s.biome_palette.iter().map(|b| intern(b)).collect();
+        let biome_bits = bits_for_palette(biomes.len(), 1);
+        let biome_per_long = (64 / biome_bits).max(1);
+        let biome_mask = (1u64 << biome_bits) - 1;
+
+        sections.push(ResolvedSection {
+            y: s.y,
+            blocks,
+            block_bits,
+            block_mask,
+            block_per_long,
+            block_data: &s.block_data,
+            all_air,
+            biomes,
+            biome_bits,
+            biome_mask,
+            biome_per_long,
+            biome_data: &s.biome_data,
+        });
+    }
+    if sections.is_empty() {
+        return None;
+    }
+    sections.sort_unstable_by_key(|s| s.y);
+    let min_sec = sections[0].y;
+    let max_sec = sections[sections.len() - 1].y;
+    let span = (max_sec - min_sec + 1) as usize;
+    let mut by_y: Vec<Option<usize>> = vec![None; span];
+    for (i, s) in sections.iter().enumerate() {
+        by_y[(s.y - min_sec) as usize] = Some(i);
+    }
+
+    let mut tops = [min_y; 256];
+    let mut any_solid = false;
+    for lz in 0..16 {
+        for lx in 0..16 {
+            let mut found = min_y;
+            'sec: for sec in sections.iter().rev() {
+                if sec.all_air {
+                    continue;
+                }
+                for ly in (0..16).rev() {
+                    let b = sec.block_at(lx, ly, lz);
+                    if !b.air {
+                        found = sec.y * 16 + ly as i32 + 1;
+                        any_solid = true;
+                        break 'sec;
+                    }
+                }
+            }
+            tops[lz * 16 + lx] = found;
+        }
+    }
+    if !any_solid {
+        return None;
+    }
+
+    let base_x = chunk[0] * 16;
+    let base_z = chunk[1] * 16;
+    let tile = sample_with_biomes(
+        |wx, y, wz| {
+            let sec_y = y.div_euclid(16);
+            if sec_y < min_sec || sec_y > max_sec {
+                return Block {
+                    air: true,
+                    ..Block::default()
+                };
+            }
+            let Some(si) = by_y[(sec_y - min_sec) as usize] else {
+                return Block {
+                    air: true,
+                    ..Block::default()
+                };
+            };
+            let sec = &sections[si];
+            if sec.all_air {
+                return Block {
+                    air: true,
+                    ..Block::default()
+                };
+            }
+            let lx = (wx - base_x).clamp(0, 15) as usize;
+            let ly = y.rem_euclid(16) as usize;
+            let lz = (wz - base_z).clamp(0, 15) as usize;
+            let entry = sec.block_at(lx, ly, lz);
+            if entry.air {
+                return Block {
+                    air: true,
+                    ..Block::default()
+                };
+            }
+            let biome = sec.biome_at(lx, ly, lz).map(Arc::as_ref);
+            let rgb = table.tinted_rgb(entry, biome);
+            Block {
+                rgb,
+                air: false,
+                alpha: entry.alpha,
+                hidden: entry.hidden,
+                water: entry.water,
+                aquatic: entry.aquatic.then_some(rgb),
+                portal: entry.portal,
+            }
+        },
+        |wx, wz| {
+            let lx = (wx - base_x).clamp(0, 15) as usize;
+            let lz = (wz - base_z).clamp(0, 15) as usize;
+            tops[lz * 16 + lx]
+        },
+        chunk,
+        min_y,
+        layer,
+        |[wx, y, wz]| {
+            let sec_y = y.div_euclid(16);
+            if sec_y < min_sec || sec_y > max_sec {
+                return None;
+            }
+            let si = by_y[(sec_y - min_sec) as usize]?;
+            let lx = (wx - base_x).clamp(0, 15) as usize;
+            let ly = y.rem_euclid(16) as usize;
+            let lz = (wz - base_z).clamp(0, 15) as usize;
+            sections[si].biome_at(lx, ly, lz).cloned()
+        },
+    );
+    Some(tile)
+}
+
+fn bits_for_palette(len: usize, min_bits: usize) -> usize {
+    if len <= 1 {
+        return min_bits;
+    }
+    let needed = (usize::BITS - (len - 1).leading_zeros()) as usize;
+    needed.max(min_bits)
+}
+
+// ---------------------------------------------------------------------------
+// Minimal streaming NBT parser for Anvil chunk `sections`
+// ---------------------------------------------------------------------------
+
+struct NbtCursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> NbtCursor<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn read_u8(&mut self) -> Option<u8> {
+        let b = *self.data.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn read_i8(&mut self) -> Option<i8> {
+        Some(self.read_u8()? as i8)
+    }
+
+    fn read_u16(&mut self) -> Option<u16> {
+        let s = self.data.get(self.pos..self.pos + 2)?;
+        self.pos += 2;
+        Some(u16::from_be_bytes([s[0], s[1]]))
+    }
+
+    fn read_i32(&mut self) -> Option<i32> {
+        let s = self.data.get(self.pos..self.pos + 4)?;
+        self.pos += 4;
+        Some(i32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    }
+
+    fn read_i64(&mut self) -> Option<i64> {
+        let s = self.data.get(self.pos..self.pos + 8)?;
+        self.pos += 8;
+        Some(i64::from_be_bytes([
+            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+        ]))
+    }
+
+    fn skip(&mut self, n: usize) -> Option<()> {
+        let end = self.pos.checked_add(n)?;
+        if end > self.data.len() {
+            return None;
+        }
+        self.pos = end;
+        Some(())
+    }
+
+    fn read_str(&mut self) -> Option<&'a str> {
+        let len = self.read_u16()? as usize;
+        let s = self.data.get(self.pos..self.pos + len)?;
+        self.pos += len;
+        std::str::from_utf8(s).ok()
+    }
+
+    fn read_long_array(&mut self) -> Option<Vec<i64>> {
+        let count = self.read_i32()?;
+        if !(0..=65536).contains(&count) {
+            return None;
+        }
+        let count = count as usize;
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            out.push(self.read_i64()?);
+        }
+        Some(out)
+    }
+
+    fn skip_payload(&mut self, tag: u8, depth: usize) -> Option<()> {
+        if depth > 64 {
+            return None;
+        }
+        match tag {
+            0 => Some(()),
+            1 => self.skip(1),
+            2 => self.skip(2),
+            3 | 5 => self.skip(4),
+            4 | 6 => self.skip(8),
+            7 => {
+                let len = usize::try_from(self.read_i32()?).ok()?;
+                self.skip(len)
+            }
+            8 => {
+                let len = self.read_u16()? as usize;
+                self.skip(len)
+            }
+            9 => {
+                let elem_tag = self.read_u8()?;
+                let len = usize::try_from(self.read_i32()?).ok()?;
+                match elem_tag {
+                    1 => self.skip(len),
+                    2 => self.skip(len.checked_mul(2)?),
+                    3 | 5 => self.skip(len.checked_mul(4)?),
+                    4 | 6 => self.skip(len.checked_mul(8)?),
+                    _ => {
+                        for _ in 0..len {
+                            self.skip_payload(elem_tag, depth + 1)?;
+                        }
+                        Some(())
+                    }
+                }
+            }
+            10 => loop {
+                let child = self.read_u8()?;
+                if child == 0 {
+                    return Some(());
+                }
+                let name_len = self.read_u16()? as usize;
+                self.skip(name_len)?;
+                self.skip_payload(child, depth + 1)?;
+            },
+            11 => {
+                let len = usize::try_from(self.read_i32()?).ok()?;
+                self.skip(len.checked_mul(4)?)
+            }
+            12 => {
+                let len = usize::try_from(self.read_i32()?).ok()?;
+                self.skip(len.checked_mul(8)?)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn parse_chunk_nbt(bytes: &[u8]) -> Option<ChunkNbt> {
+    let mut cur = NbtCursor::new(bytes);
+    if cur.read_u8()? != 10 {
+        return None;
+    }
+    let _root_name = cur.read_str()?;
+    let mut sections = Vec::new();
+    loop {
+        let tag = cur.read_u8()?;
+        if tag == 0 {
+            break;
+        }
+        let name = cur.read_str()?;
+        if tag == 9 && name == "sections" {
+            sections = parse_sections_list(&mut cur)?;
+        } else {
+            cur.skip_payload(tag, 0)?;
+        }
+    }
+    Some(ChunkNbt { sections })
+}
+
+fn parse_sections_list(cur: &mut NbtCursor<'_>) -> Option<Vec<NbtSection>> {
+    let elem_tag = cur.read_u8()?;
+    let len = cur.read_i32()?;
+    if len <= 0 || elem_tag != 10 || len > 128 {
+        if len > 0 {
+            for _ in 0..len {
+                cur.skip_payload(elem_tag, 1)?;
+            }
+        }
+        return Some(Vec::new());
+    }
+    let mut out = Vec::with_capacity(len as usize);
+    for _ in 0..len {
+        let mut y: Option<i32> = None;
+        let mut block_palette = Vec::new();
+        let mut block_data = Vec::new();
+        let mut biome_palette = Vec::new();
+        let mut biome_data = Vec::new();
+        loop {
+            let tag = cur.read_u8()?;
+            if tag == 0 {
+                break;
+            }
+            let name = cur.read_str()?;
+            match (tag, name) {
+                (1, "Y") => y = Some(i32::from(cur.read_i8()?)),
+                (10, "block_states") => {
+                    let (p, d) = parse_palette_compound(cur, 4096, true)?;
+                    block_palette = p;
+                    block_data = d;
+                }
+                (10, "biomes") => {
+                    let (p, d) = parse_palette_compound(cur, 256, false)?;
+                    biome_palette = p;
+                    biome_data = d;
+                }
+                _ => cur.skip_payload(tag, 1)?,
+            }
+        }
+        if let Some(y) = y
+            && !block_palette.is_empty()
+        {
+            out.push(NbtSection {
+                y,
+                block_palette,
+                block_data,
+                biome_palette,
+                biome_data,
+            });
+        }
+    }
+    Some(out)
+}
+
+fn parse_palette_compound(
+    cur: &mut NbtCursor<'_>,
+    max_len: i32,
+    strip_props: bool,
+) -> Option<(Vec<String>, Vec<i64>)> {
+    let mut palette = Vec::new();
+    let mut data = Vec::new();
+    loop {
+        let tag = cur.read_u8()?;
+        if tag == 0 {
+            break;
+        }
+        let name = cur.read_str()?;
+        match (tag, name) {
+            (9, "palette") => {
+                let elem_tag = cur.read_u8()?;
+                let len = cur.read_i32()?;
+                if elem_tag == 8 && len > 0 && len <= max_len {
+                    palette.reserve(len as usize);
+                    for _ in 0..len {
+                        let raw = cur.read_str()?;
+                        let clean = if strip_props {
+                            raw.split('[').next().unwrap_or(raw)
+                        } else {
+                            raw
+                        };
+                        palette.push(clean.to_owned());
+                    }
+                } else if elem_tag == 10 && len > 0 && len <= max_len {
+                    palette.reserve(len as usize);
+                    for _ in 0..len {
+                        let mut item_name = String::new();
+                        loop {
+                            let ctag = cur.read_u8()?;
+                            if ctag == 0 {
+                                break;
+                            }
+                            let cname = cur.read_str()?;
+                            if ctag == 8 && (cname == "Name" || cname.is_empty()) {
+                                let raw = cur.read_str()?;
+                                let clean = if strip_props {
+                                    raw.split('[').next().unwrap_or(raw)
+                                } else {
+                                    raw
+                                };
+                                item_name = clean.to_owned();
+                            } else {
+                                cur.skip_payload(ctag, 2)?;
+                            }
+                        }
+                        palette.push(item_name);
+                    }
+                } else if len > 0 {
+                    for _ in 0..len {
+                        cur.skip_payload(elem_tag, 2)?;
+                    }
+                }
+            }
+            (12, "data") => data = cur.read_long_array()?,
+            _ => cur.skip_payload(tag, 2)?,
+        }
+    }
+    Some((palette, data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+
+    fn put_str(buf: &mut Vec<u8>, s: &str) {
+        buf.extend_from_slice(&(s.len() as u16).to_be_bytes());
+        buf.extend_from_slice(s.as_bytes());
+    }
+
+    fn build_sample_chunk_nbt(block_name: &str, biome_name: &str) -> Vec<u8> {
+        let mut nbt = Vec::new();
+        nbt.push(10);
+        put_str(&mut nbt, "");
+        nbt.push(9);
+        put_str(&mut nbt, "sections");
+        nbt.push(10);
+        nbt.extend_from_slice(&1i32.to_be_bytes());
+        // Section Y=4
+        nbt.push(1);
+        put_str(&mut nbt, "Y");
+        nbt.push(4);
+        // block_states with MC 26.3 compact string palette
+        nbt.push(10);
+        put_str(&mut nbt, "block_states");
+        nbt.push(9);
+        put_str(&mut nbt, "palette");
+        nbt.push(8);
+        nbt.extend_from_slice(&1i32.to_be_bytes());
+        put_str(&mut nbt, block_name);
+        nbt.push(0);
+        // biomes with wrapped heterogeneous compound palette
+        nbt.push(10);
+        put_str(&mut nbt, "biomes");
+        nbt.push(9);
+        put_str(&mut nbt, "palette");
+        nbt.push(10);
+        nbt.extend_from_slice(&1i32.to_be_bytes());
+        nbt.push(8);
+        put_str(&mut nbt, "");
+        put_str(&mut nbt, biome_name);
+        nbt.push(0);
+        nbt.push(0);
+        nbt.push(0); // end section
+        nbt.push(0); // end root
+        nbt
+    }
+
+    #[test]
+    fn targeted_mca_seek_reads_generated_chunk_and_tints_trees_green() {
+        let dir = std::env::temp_dir().join(format!(
+            "mwwr-mca-seek-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("r.0.0.mca");
+
+        let nbt = build_sample_chunk_nbt("minecraft:oak_leaves[distance=2]", "minecraft:forest");
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(&nbt).unwrap();
+        let compressed = enc.finish().unwrap();
+
+        // Build minimal 3-sector .mca file with chunk (3, 5) at sector 2.
+        let mut region = vec![0u8; SECTOR_BYTES * 3];
+        let header_idx = (5 * 32 + 3) * 4;
+        let loc: u32 = (2 << 8) | 1;
+        region[header_idx..header_idx + 4].copy_from_slice(&loc.to_be_bytes());
+        let off = SECTOR_BYTES * 2;
+        let payload_len = (compressed.len() + 1) as u32;
+        region[off..off + 4].copy_from_slice(&payload_len.to_be_bytes());
+        region[off + 4] = 2; // zlib
+        region[off + 5..off + 5 + compressed.len()].copy_from_slice(&compressed);
+        std::fs::write(&path, &region).unwrap();
+
+        let mut headers = HeaderCache::default();
+        assert_eq!(headers.location(&path, 0, 0), Some(0));
+        let got_loc = headers.location(&path, 3, 5).unwrap();
+        assert_eq!(got_loc, loc);
+
+        let raw = read_single_chunk_bytes(&path, got_loc).unwrap();
+        let parsed = parse_chunk_nbt(&raw).unwrap();
+        let palette = RwLock::new(SharedPalette::default());
+        let tile = decode_chunk_tile(&parsed, [3, 5], -64, Layer::Surface, &palette).unwrap();
+
+        // Every pixel must be opaque vibrant green, and biomes must share one Arc<str>.
+        let [r, g, b, a] = [
+            tile.pixels[0],
+            tile.pixels[1],
+            tile.pixels[2],
+            tile.pixels[3],
+        ];
+        assert_eq!(a, 255);
+        assert!(
+            g > r && g > b,
+            "expected green oak canopy, got #{r:02x}{g:02x}{b:02x}"
+        );
+        assert!(Arc::ptr_eq(
+            tile.biomes[0].as_ref().unwrap(),
+            tile.biomes[255].as_ref().unwrap()
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

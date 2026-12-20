@@ -6788,6 +6788,7 @@ pub mod maps {
         lod_levels: BTreeMap<Dimension, u32>,
         overviews: Overviews,
         evicted_tiles: Vec<Key>,
+        known_visible: Vec<Key>,
     }
     impl Cache {
         fn merge_transient(&mut self, transient: &Cache) -> io::Result<()> {
@@ -7053,6 +7054,19 @@ pub mod maps {
         fn take_evicted_tiles(&mut self) -> Vec<Key> {
             std::mem::take(&mut self.evicted_tiles)
         }
+        fn take_known_visible(&mut self) -> Vec<Key> {
+            std::mem::take(&mut self.known_visible)
+        }
+        fn has_detailed(&self, dimension: Dimension, layer: Layer, chunk: [i32; 2]) -> bool {
+            let key = (dimension, layer, chunk[0], chunk[1]);
+            self.tiles.contains_key(&key)
+                || self.backing.as_ref().is_some_and(|b| {
+                    b.borrow()
+                        .store
+                        .version(record_key(dimension, layer, chunk[0], chunk[1]))
+                        .is_some()
+                })
+        }
         fn clear_payloads(&mut self) {
             self.lod_current_colors.clear();
             self.tiles.clear();
@@ -7219,9 +7233,9 @@ pub mod maps {
                 self.overviews.wanted.insert(key);
             }
             let capacity = if self.backing.is_some() {
-                (self.limit / 2).clamp(32 * 1024 * 1024, 64 * 1024 * 1024) / 1680
+                ((self.limit / 2).clamp(8 * 1024 * 1024, 64 * 1024 * 1024) / 1680).max(1)
             } else {
-                self.limit.clamp(64 * 1024 * 1024, 128 * 1024 * 1024) / 1680
+                (self.limit.clamp(16 * 1024 * 1024, 128 * 1024 * 1024) / 1680).max(1)
             };
             self.overviews.bad.remove(&key);
             self.overviews.remember(key, Arc::new(image), capacity);
@@ -7338,6 +7352,8 @@ pub mod maps {
                     i128::from(dx).pow(2) + i128::from(dz).pow(2)
                 });
                 for source in sources.into_iter().take(3072) {
+                    self.known_visible
+                        .push((v.dimension, v.layer, source[3], source[4]));
                     let key = self.seed_visual_source(source);
                     if self.overviews.dirty.contains(&key) {
                         self.overviews.rebuild_order.push_back(key.1);
@@ -8845,6 +8861,7 @@ pub mod maps {
             dimension: Dimension,
             layer: Layer,
             chunk: [i32; 2],
+            only_if_missing: bool,
             sample: Box<dyn FnOnce() -> Tile + Send>,
         },
         Wake,
@@ -8957,6 +8974,7 @@ pub mod maps {
                                     dimension,
                                     layer,
                                     chunk,
+                                    only_if_missing,
                                     sample,
                                 } if session == sampling_session.load(Ordering::Acquire)
                                     && !sampling_paused.load(Ordering::Acquire) =>
@@ -8967,6 +8985,7 @@ pub mod maps {
                                         dimension,
                                         layer,
                                         chunk,
+                                        only_if_missing,
                                         sample: Box::new(move || tile),
                                     })
                                 }
@@ -9236,10 +9255,20 @@ pub mod maps {
                                     dimension,
                                     layer,
                                     chunk,
+                                    only_if_missing,
                                     sample,
                                 } if session == current
                                     && session == active.load(Ordering::Acquire) =>
                                 {
+                                    if only_if_missing
+                                        && cache.has_detailed(dimension, layer, chunk)
+                                    {
+                                        residency
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .insert((dimension, layer, chunk[0], chunk[1]));
+                                        continue;
+                                    }
                                     let tile = sample();
                                     if session != active.load(Ordering::Acquire) {
                                         continue;
@@ -9287,7 +9316,14 @@ pub mod maps {
                                 *errors.lock().unwrap_or_else(|e| e.into_inner()) =
                                     Some(format!("Cache write failed; sampling paused: {e}"));
                             }
-                            let evicted = cache.take_evicted_tiles();
+                            let known_visible = cache.take_known_visible();
+                        if !known_visible.is_empty() {
+                            residency
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .extend(known_visible);
+                        }
+                        let evicted = cache.take_evicted_tiles();
                             if !evicted.is_empty() {
                                 let mut res = residency.lock().unwrap_or_else(|e| e.into_inner());
                                 for key in evicted {
@@ -9344,7 +9380,10 @@ pub mod maps {
                                     let mut points=BTreeMap::new();
                                     for ((d,_,_,_),tile) in &summary.detailed_data {for (at,kind) in &tile.portals {points.insert((*d,at[0],at[2],*kind),*at);}}
                                     *portal_points.lock().unwrap_or_else(|e|e.into_inner())=points;
-                                    *residency.lock().unwrap_or_else(|e|e.into_inner())=summary.detailed.clone();
+                                    residency
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .extend(summary.detailed.iter().copied());
                                     *coverage_state.lock().unwrap_or_else(|e|e.into_inner())=Arc::new(summary);
                                 }
                                 last_probe=Some(tag);
@@ -9359,6 +9398,13 @@ pub mod maps {
                         }
                         if cache.clock != before || cache.visual_work() {
                             last_step_us = step_started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+                        }
+                        let known_visible = cache.take_known_visible();
+                        if !known_visible.is_empty() {
+                            residency
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .extend(known_visible);
                         }
                         let evicted = cache.take_evicted_tiles();
                         if !evicted.is_empty() {
@@ -9723,6 +9769,7 @@ pub mod maps {
                         dimension,
                         layer,
                         chunk,
+                        only_if_missing: false,
                         sample: Box::new(sample),
                     })
                     .is_ok()
@@ -9736,6 +9783,27 @@ pub mod maps {
             chunk: [i32; 2],
             tile: Tile,
         ) -> bool {
+            self.submit_ready_inner(session, dimension, layer, chunk, tile, false)
+        }
+        pub fn submit_ready_if_missing(
+            &self,
+            session: u64,
+            dimension: Dimension,
+            layer: Layer,
+            chunk: [i32; 2],
+            tile: Tile,
+        ) -> bool {
+            self.submit_ready_inner(session, dimension, layer, chunk, tile, true)
+        }
+        fn submit_ready_inner(
+            &self,
+            session: u64,
+            dimension: Dimension,
+            layer: Layer,
+            chunk: [i32; 2],
+            tile: Tile,
+            only_if_missing: bool,
+        ) -> bool {
             if self.paused.load(Ordering::Acquire)
                 || session != self.session.load(Ordering::Acquire)
             {
@@ -9748,6 +9816,7 @@ pub mod maps {
                     dimension,
                     layer,
                     chunk,
+                    only_if_missing,
                     sample: Box::new(move || tile),
                 })
                 .is_ok()

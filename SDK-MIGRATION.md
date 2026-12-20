@@ -3,7 +3,7 @@
 Status: mod **0.8.0** — **100% pure official Horizon SDK (`api = "0.2"`)**, signed SDK for
 `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (`nightly-2026-12-13-7ec3f5b`, Launcher `0.2.110`).
 Zero `[[native.module]]` entries, zero `[[native.mixin]]` injections. The package
-ships `uses.json` (731 API-surface entries, schema 1), verified as **portable**
+ships `uses.json` (742 API-surface entries, schema 1), verified as **portable**
 by `cargo-horizon-mod build` so future Nightly builds can recompile it automatically
 whenever those API items stay unchanged.
 
@@ -12,13 +12,14 @@ The remaining source files inside `native/` are:
 - `native/appearance.rs` — stitched GUI atlas icons (`map_icons.json` directory sources for 68 biome PNGs, skull PNG, 16 button icon PNGs, plus portal sprites, rotated player markers, and button-themed minimap frames).
 - `native/textures.rs` — bounded dynamic GUI texture manager (`create_dynamic_texture` / `update_dynamic_texture` / `free_dynamic_texture`, capped at 12 `1024×64` atlas pages + `256×256` minimap + 16 thumbnails within Horizon's 4 MiB / 1056×1056 half-page budget).
 - `native/sampler.rs` — pure direct-SDK chunk/surface/LOD/tint sampler (`level_chunk_deltas`, `client_surface_columns`, `block_state`, `block_sprites`, `resource(ClientResources, …)`, `block_states().map_color()`, `block_tint_color`, `client_lod_columns`, `client_far_surface`, `world_border`).
+- `native/local_chunks.rs` — lightweight, viewport-only, targeted `.mca` sector reader for already-generated local chunks outside client render distance and not yet cached in `.mwwr`, using the live resource-pack palette and `submit_ready_if_missing`.
 - `native/frontend.rs` — pure `ClientHost` + `DrawContext` minimap, world map, waypoints, dialogs, performance overlay, and cache manager with vanilla Minecraft sprites.
 
 Accepted pure-SDK trade-offs & verified upstream Horizon `7ec3f5b` API gaps:
 - `create_dynamic_texture` is `WorldOnly`, so cache thumbnails and offline preview render in-world while the title-screen cache manager uses fallback `W`/`S` badges.
 - Title-screen gamepad mixins (`cache-pad-*`) are removed.
 - Top-right minimap offsets below `hud_layer_bounds("minecraft:effects")` instead of patching `potions.rs`.
-- Local saves and remote servers both use direct SDK reads + persistent `.mwwr` caches (with pre-shaded visual overviews); direct `.mca` region parsing is removed.
+- Loaded chunks come directly from the Horizon SDK and persist into `.mwwr` (with pre-shaded visual overviews) for both local saves and remote servers; already-generated unloaded local chunks load on demand via targeted `.mca` sector seeks only when zoomed into detail (`bpp <= 4.0`) and persist into `.mwwr` once read.
 - Teleportation sends `/tp` via `host.send_chat` (enforced by server permissions).
 - `LodColumnFootprint.state` (`mod_api::BlockStateId`) has no public converter to `mod_api::BlockState` or block name in `7ec3f5b`, so distant LOD block lookup relies on `client_far_surface` (with biome-aware surface fallbacks when `surface` is cleared on chunk-baked LOD cells, which detailed `.mwwr` tiles already supersede).
 - In-game Mods list icons for native mods are omitted upstream in Horizon `7ec3f5b` (`crates/horizon-client/src/game/native_hooks/shared.rs:3485` passes `None` to `ModInfo::of` instead of `package.icon`); the Launcher displays `icon.png` normally.

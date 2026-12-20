@@ -36,6 +36,7 @@ def inputs():
              'src/appearance.rs': ROOT / 'native/appearance.rs',
              'src/textures.rs': ROOT / 'native/textures.rs',
              'src/sampler.rs': ROOT / 'native/sampler.rs',
+             'src/local_chunks.rs': ROOT / 'native/local_chunks.rs',
              'src/frontend.rs': ROOT / 'native/frontend.rs',
              'src/runtime.rs': BUNDLE / 'runtime.rs',
              'uses.json': ROOT / 'native/uses.json',

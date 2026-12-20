@@ -91,6 +91,10 @@
       "hash": "fd627f9e54672893b3f04e2efb39c40c"
     },
     {
+      "id": "handle:ChunkRef::sections",
+      "hash": "9a473d0d1462a94f5dbb876bc81b550f"
+    },
+    {
       "id": "handle:ChunkRef::status",
       "hash": "df493ea40cbdbf9c6cab8b2bd0385268"
     },
@@ -217,6 +221,10 @@
     {
       "id": "handle:EntityRef::name",
       "hash": "b88495a60a96e624c771500dfe4f75ff"
+    },
+    {
+      "id": "handle:EntityRef::nbt",
+      "hash": "01776ba493bf897cbe614c42f651fb10"
     },
     {
       "id": "handle:EntityRef::parts",
@@ -353,6 +361,10 @@
     {
       "id": "handle:KeyRegistration::new",
       "hash": "eb8dd00ea8ec628bd31ed7074aa1f58c"
+    },
+    {
+      "id": "handle:LevelRef::biome_at",
+      "hash": "6b6ad4aca526149fc9cd8cbe78365470"
     },
     {
       "id": "handle:LevelRef::block",
@@ -1782,7 +1794,7 @@
         "base_block",
         "scaffolding_collision"
       ],
-      "built_at": "src/minimap_maps_tests.rs:2166"
+      "built_at": "src/local_chunks.rs:719"
     },
     {
       "id": "type:Block.id",
@@ -2332,6 +2344,10 @@
     {
       "id": "type:ClipHit.inside",
       "hash": "8edde7a0a9b56a858905d877f8c8a43d"
+    },
+    {
+      "id": "type:ClipHit.location",
+      "hash": "a899defcf24c99ca6c32d5f6e3d80a98"
     },
     {
       "id": "type:ClipHit.world_border",
@@ -3533,6 +3549,38 @@
       "hash": "95d0b55081560c9c808f55109de6c41c"
     },
     {
+      "id": "type:SectionData",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Clone",
+        "Debug",
+        "Default",
+        "Eq",
+        "PartialEq"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:SectionData.biome_palette",
+      "hash": "2fe2a9516c06ec253946c0fb9ea222d3"
+    },
+    {
+      "id": "type:SectionData.biomes",
+      "hash": "b637baff00b80047952d4c11eea51d1a"
+    },
+    {
+      "id": "type:SectionData.block_palette",
+      "hash": "2fe2a9516c06ec253946c0fb9ea222d3"
+    },
+    {
+      "id": "type:SectionData.blocks",
+      "hash": "4b58df4a9dea711d334825deaf9068b9"
+    },
+    {
+      "id": "type:SectionData.y",
+      "hash": "b593eae7719888f844e12277d9ba67db"
+    },
+    {
       "id": "type:SettingChangedEvent",
       "hash": "b85c928b116ba7e2e6348f4381fa8060",
       "built": "full",
@@ -4010,6 +4058,13 @@
         "PartialEq"
       ],
       "built": "none"
+    },
+    {
+      "id": "type:profiling::Guard",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "built": "full",
+      "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
+      "built_at": "src/local_chunks.rs:399"
     },
     {
       "id": "type:runtime::Flow",

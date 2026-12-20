@@ -7,6 +7,7 @@
 //! block PNGs through `block_sprites` + `resource(ClientResources, ...)` and
 //! live biome tints through `block_tint_color`.
 use crate::{
+    local_chunks::{LocalChunkLoader, PaletteEntry},
     palette,
     runtime::{
         Dimension,
@@ -174,7 +175,7 @@ const CURATED_PALETTE_BLOCKS: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum TintKind {
+pub enum TintKind {
     None,
     Grass,
     Foliage,
@@ -227,6 +228,18 @@ impl BlockInfo {
             _ => infer_tint_from_name(&self.name, self.rgb),
         }
     }
+    fn to_palette_entry(&self) -> PaletteEntry {
+        PaletteEntry {
+            rgb: self.rgb,
+            alpha: self.alpha,
+            water: self.water,
+            air: self.air,
+            hidden: self.hidden,
+            aquatic: self.aquatic,
+            portal: self.portal,
+            tint: self.tint_kind(),
+        }
+    }
 }
 
 fn valid_tint(rgb: u32) -> bool {
@@ -241,12 +254,12 @@ fn is_grayscale(rgb: u32) -> bool {
     r.abs_diff(g) <= 4 && g.abs_diff(b) <= 4 && r.abs_diff(b) <= 4
 }
 
-fn multiply_rgb(base: u32, tint: u32) -> u32 {
+pub(crate) fn multiply_rgb(base: u32, tint: u32) -> u32 {
     let ch = |shift: u32| ((base >> shift) & 255) * ((tint >> shift) & 255) / 255;
     (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
-fn is_air_name(name: &str) -> bool {
+pub(crate) fn is_air_name(name: &str) -> bool {
     matches!(
         name,
         "minecraft:air"
@@ -259,7 +272,7 @@ fn is_air_name(name: &str) -> bool {
     )
 }
 
-fn portal_kind(name: &str) -> Option<Portal> {
+pub(crate) fn portal_kind(name: &str) -> Option<Portal> {
     match name {
         "minecraft:nether_portal" => Some(Portal::Nether),
         "minecraft:end_portal" => Some(Portal::End),
@@ -268,7 +281,7 @@ fn portal_kind(name: &str) -> Option<Portal> {
     }
 }
 
-fn infer_tint_from_name(name: &str, rgb: u32) -> TintKind {
+pub(crate) fn infer_tint_from_name(name: &str, rgb: u32) -> TintKind {
     let short = name.strip_prefix("minecraft:").unwrap_or(name);
     match short {
         "water" | "bubble_column" => TintKind::Water,
@@ -391,6 +404,7 @@ pub struct Sampler {
     palette_version: Option<u64>,
     palette_warmed: bool,
     png_decodes_this_frame: usize,
+    local_chunks: LocalChunkLoader,
 }
 
 impl Default for Sampler {
@@ -429,6 +443,7 @@ impl Sampler {
             palette_version: None,
             palette_warmed: false,
             png_decodes_this_frame: 0,
+            local_chunks: LocalChunkLoader::new(),
         }
     }
 
@@ -439,7 +454,7 @@ impl Sampler {
     pub fn stats(&self) -> SamplerStats {
         SamplerStats {
             loaded_chunks: self.loaded.len(),
-            pending_chunks: self.pending_chunks.len(),
+            pending_chunks: self.pending_chunks.len() + self.local_chunks.pending_count(),
             submitted_lod: self.submitted_lod.len(),
         }
     }
@@ -453,6 +468,7 @@ impl Sampler {
         self.submitted_lod.clear();
         self.lod_miss_until.clear();
         self.world_border = None;
+        self.local_chunks.reset();
     }
 
     pub fn clear_palette(&mut self) {
@@ -466,6 +482,11 @@ impl Sampler {
         self.lod_miss_until.clear();
         self.palette_version = None;
         self.palette_warmed = false;
+        self.local_chunks
+            .palette()
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     /// Re-queue a specific chunk after a remote chunk-load notification.
@@ -494,6 +515,7 @@ impl Sampler {
             }
         }
         let block_sprites = host.block_sprites(&states);
+        let mut palette_updates = Vec::with_capacity(resolved.len());
         for ((name, state), maybe_sprites) in resolved.into_iter().zip(block_sprites) {
             let air = is_air_name(name);
             let portal = portal_kind(name);
@@ -540,8 +562,19 @@ impl Sampler {
                 tint_source,
                 tint_index,
             };
+            palette_updates.push((name.to_owned(), info.to_palette_entry()));
             self.name_palette.insert(name.to_owned(), info.clone());
             self.state_cache.insert(state, info);
+        }
+        if !palette_updates.is_empty() {
+            let mut shared = self
+                .local_chunks
+                .palette()
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            for (name, entry) in palette_updates {
+                shared.insert_block(name, entry);
+            }
         }
         self.palette_warmed = true;
     }
@@ -707,6 +740,41 @@ impl Sampler {
             self.last_lod_poll = Instant::now();
             self.poll_lod(host, maps, session, dimension, player_pos, view);
         }
+
+        // Local singleplayer saves: when zoomed into detail on already-generated chunks
+        // outside Horizon's client render distance and not yet persisted in `.mwwr`,
+        // seek only those missing visible chunk sectors on demand and persist into `.mwwr`.
+        if self.palette_warmed
+            && let Some(v) = view
+        {
+            let bpp = (v.span[0] / v.width.max(1) as f64).max(v.span[1] / v.height.max(1) as f64);
+            if bpp <= 4.0
+                && let Some(save_dir) = crate::local_save_dir(host)
+            {
+                let half_x = (v.span[0] * 0.5).max(16.0);
+                let half_z = (v.span[1] * 0.5).max(16.0);
+                let min_cx =
+                    (((v.center[0] - half_x) / 16.0).floor() as i32).max(focus_chunk[0] - 32);
+                let max_cx =
+                    (((v.center[0] + half_x) / 16.0).floor() as i32).min(focus_chunk[0] + 32);
+                let min_cz =
+                    (((v.center[1] - half_z) / 16.0).floor() as i32).max(focus_chunk[1] - 32);
+                let max_cz =
+                    (((v.center[1] + half_z) / 16.0).floor() as i32).min(focus_chunk[1] + 32);
+                self.local_chunks.tick(
+                    maps,
+                    session,
+                    Some(&save_dir),
+                    v.dimension,
+                    v.layer,
+                    version,
+                    min_y,
+                    [min_cx, max_cx, min_cz, max_cz],
+                    focus_chunk,
+                    &self.loaded,
+                );
+            }
+        }
     }
 
     fn pop_nearest(&mut self, center: [i32; 2]) -> Option<[i32; 2]> {
@@ -788,6 +856,11 @@ impl Sampler {
             if self.state_cache.len() > 8192 {
                 self.state_cache.clear();
             }
+            self.local_chunks
+                .palette()
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert_block(name.clone(), info.to_palette_entry());
             self.name_palette.insert(name, info.clone());
             self.state_cache.insert(state, info.clone());
         }
@@ -924,6 +997,11 @@ impl Sampler {
                     self.tint_cache.insert(key, tint);
                     if !matches!(tint_kind, TintKind::None | TintKind::Fixed(_)) {
                         self.biome_tints.insert((tint_kind, b.to_owned()), tint);
+                        self.local_chunks
+                            .palette()
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert_biome_tint(tint_kind, b.to_owned(), tint);
                     }
                     Some(tint)
                 } else {

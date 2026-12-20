@@ -5,23 +5,23 @@
 Linux, signed Horizon Nightly `nightly-2026-12-13-7ec3f5b`
 (`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`), SDK Rust `1.99.1` and launcher
 `0.2.110`. Pure official SDK (`api = "0.2"`, zero `[[native.module]]` entries,
-zero `[[native.mixin]]` injections), shipping `native/uses.json` (101,075 bytes,
-schema 1, 731 entries). `cargo-horizon-mod build` reported
+zero `[[native.mixin]]` injections), shipping `native/uses.json` (102,440 bytes,
+schema 1, 742 entries). `cargo-horizon-mod build` reported
 `Nightly compatibility: portable`.
 
 Validation results:
 - `cargo fmt --all -- --check` and `rustfmt --edition 2024 --check --config skip_children=true native/*.rs` — passed.
 - `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
-- `cargo test --workspace --locked --offline` — passed (147 runtime tests, 1 audit test, 3 manual benchmarks ignored), including the new `zoom_out_and_in_restores_detail_quickly_under_16_mib_ram_budget` regression and updated crisp relief-shading assertion (`[168, 168, 168]` on a 3-block north drop, flat strictly `[200, 200, 200]`).
-- SDK crate `cargo test --lib --offline` (Rust `1.99.1`) — passed (159 tests, 0 failed, 3 ignored), including regressions for all leaf species (`oak`, `spruce`, `birch`, `dark_oak`, `jungle`, `acacia`, `mangrove`, `cherry`), cutout-alpha PNG averaging, interned `Arc<str>` biome deduplication, Horizon `1056×1056` dynamic-texture half-page 12-page packing budget, `performance_panel` setting toggle/roundtrip/reset, full-queue nearest-chunk prioritization, expanded fallback palette, biome-aware LOD surface fallbacks, linear-to-sRGB LUT accuracy, and minimap material-colour/round-clipping preservation.
+- `cargo test --workspace --locked --offline` — passed (147 runtime tests, 1 audit test, 3 manual benchmarks ignored), including `zoom_out_and_in_restores_detail_quickly_under_16_mib_ram_budget` (verifying `submit_ready_if_missing` preserves existing detailed chunks while inserting missing chunks) and the crisp relief-shading assertion (`[168, 168, 168]` on a 3-block north drop, flat strictly `[200, 200, 200]`).
+- SDK crate `cargo test --lib --offline` (Rust `1.99.1`) — passed (160 tests, 0 failed, 3 ignored), including `local_chunks::tests::targeted_mca_seek_reads_generated_chunk_and_tints_trees_green`, all leaf species (`oak`, `spruce`, `birch`, `dark_oak`, `jungle`, `acacia`, `mangrove`, `cherry`), cutout-alpha PNG averaging, interned `Arc<str>` biome deduplication, Horizon `1056×1056` dynamic-texture half-page 12-page packing budget, `performance_panel` setting toggle/roundtrip/reset, full-queue nearest-chunk prioritization, expanded fallback palette, biome-aware LOD surface fallbacks, linear-to-sRGB LUT accuracy, and minimap material-colour/round-clipping preservation.
 - `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, deterministic packaging, `uses.json` schema/pin check, 5 locales / 98 keys each, installer fixture, and verification of all 85 stitched 16×16 RGBA PNG icons: 67 visually distinct biome PNGs + `unknown.png` + `skull.png` + 16 button PNGs registered via `atlases/map_icons.json`).
 - `cargo-horizon-mod check target/minimap_worldmap_waypoints_reworked-0.8.0.hmod --json` — passed (`"ok":true`, `"kind":"native-mod"`).
-- `python3 tools/horizon.py check`, `python3 tools/horizon.py test`, and `python3 tools/test_stage.py` — passed (`native-7ec3f5b-946d7b1ab5c9`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`, `original_checkout_unchanged: true`).
+- `python3 tools/horizon.py test` and `python3 tools/test_stage.py` — passed (`native-7ec3f5b-ace92cdae4f8`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`, `original_checkout_unchanged: true`).
 
 Live in-game GUI rendering, visual comparison of trees/relief shading/icons with default and override resource packs, live zoom-out→zoom-in latency and RAM tracking in a real world, and macOS/Windows execution remain unverified in this headless environment (no licensed account sign-in in the isolated launcher). Note: in-game Mods list icons for native mods are currently omitted upstream by Horizon `7ec3f5b` (`crates/horizon-client/src/game/native_hooks/shared.rs:3485` passes `None` to `ModInfo::of`), while the Launcher displays `icon.png` normally.
 
-Archive `target/minimap_worldmap_waypoints_reworked-0.8.0.hmod`, 458,966 bytes.
-SHA-256 `67f050376cd1c49fa0c805045b61e2cf2e8dd9b228cc5c89fc325ab2dd7421d4`.
+Archive `target/minimap_worldmap_waypoints_reworked-0.8.0.hmod`, 470,219 bytes.
+SHA-256 `18026197bf7e38184998ee410aadea329d102b0a93afe000f07e4c7f2db063d6`.
 
 ## 0.7.19 — pure official Horizon SDK (`uses.json`) and vanilla UI
 

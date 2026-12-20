@@ -351,6 +351,47 @@ macro_rules! define_tests {
                     "RAM exceeded 16 MiB budget: {}",
                     stats.ram_bytes
                 );
+                // submit_ready_if_missing must never overwrite an existing detailed chunk
+                // (in RAM or `.mwwr`), while still inserting genuinely missing chunks.
+                assert!(service.submit_ready_if_missing(
+                    1,
+                    Dimension::Overworld,
+                    Layer::Surface,
+                    [0, 0],
+                    Tile {
+                        pixels: [255, 0, 0, 255].repeat(256),
+                        heights: [64; 256],
+                        ..Tile::default()
+                    }
+                ));
+                assert!(service.submit_ready_if_missing(
+                    1,
+                    Dimension::Overworld,
+                    Layer::Surface,
+                    [4, 4],
+                    Tile {
+                        pixels: [40, 120, 220, 255].repeat(256),
+                        heights: [64; 256],
+                        ..Tile::default()
+                    }
+                ));
+                let updated = wait(&service, |f| {
+                    f.atlas
+                        .as_ref()
+                        .is_some_and(|a| a.chunks.contains(&[4, 4]) && a.chunks.contains(&[0, 0]))
+                });
+                let atlas = updated.atlas.as_ref().unwrap();
+                let idx = atlas.chunks.iter().position(|c| *c == [0, 0]).unwrap();
+                let slot = atlas.slots[idx];
+                let page = &atlas.pages[slot / 256];
+                let sx = (slot % 64) * 16;
+                let sy = ((slot / 64) % 4) * 16;
+                let off = (sy * 1024 + sx) * 4;
+                assert_eq!(
+                    &page.pixels[off..off + 3],
+                    &[92, 164, 58],
+                    "existing chunk must not be overwritten by submit_ready_if_missing"
+                );
                 service.shutdown();
                 let _ = std::fs::remove_dir_all(&dir);
             }
