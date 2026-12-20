@@ -230,6 +230,30 @@ with `ModInfo::of(m, None)` instead of passing `package.icon.as_ref()`. Until
 Horizon forwards packaged icons for native mods, no pure-SDK native mod can
 display an icon in the in-game Mods list.
 
+### Client-only native mods recorded in `level.dat` (`fml.LoadingModList`)
+
+Although [horizon-mod.toml](horizon-mod.toml) declares `side = "client"` and the
+mod registers zero blocks, items, entities, or mob effects (`horizon.BlockNamespaces`
+stays empty), Horizon `7ec3f5b` still prompts with the Missing Mods screen when a
+world saved with this mod is later opened on another Nightly without the native mod
+built in:
+
+1. `crates/horizon-mod-package/src/manifest.rs:644` rejects any `api = "0.2"`
+   manifest whose `capabilities` differs from `["registries"]` (`Capability` has
+   no other variant and `Manifest` has no world-optional field).
+2. `crates/horizon-mod-host/src/loading.rs:134-145` passes every loaded code mod
+   into `horizon_client::save::level_mods::set_loaded` without filtering out
+   `manifests[i].side == Side::Client`, so every saved `level.dat` records this
+   mod in `fml.LoadingModList`.
+3. `crates/horizon-client/src/save/level_mods.rs:384-419` flags every unloaded
+   `fml.LoadingModList` entry as `MissingMod { code: true, content: false, blocks: false }`,
+   and `Hooks::mod_mismatch` cannot resolve it when the mod is absent.
+
+Because no mod code runs when opening a world without the mod, fixing this requires
+an upstream Horizon change (excluding `Side::Client` code mods from
+`level_mods::set_loaded` in `crates/horizon-mod-host/src/loading.rs`). Opening a
+world saved with this mod without the mod installed is safe and loses no world data.
+
 ## Completion criteria and compatibility
 
 Port the remaining frontend to public SDK values/handles, remove every native
