@@ -1794,7 +1794,7 @@
         "base_block",
         "scaffolding_collision"
       ],
-      "built_at": "src/local_chunks.rs:719"
+      "built_at": "src/local_chunks.rs:746"
     },
     {
       "id": "type:Block.id",
@@ -1876,7 +1876,7 @@
         "particle",
         "cube"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:BlockSprites.sides",
@@ -1963,7 +1963,7 @@
         "projection",
         "dimension"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:Camera.dimension",
@@ -2101,7 +2101,7 @@
         "message",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ClientChatReceivedEvent.message",
@@ -2128,7 +2128,7 @@
         "dimension",
         "chunk"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ClientChunkLoadEvent.chunk",
@@ -2143,7 +2143,7 @@
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ClientModifiers",
@@ -2184,7 +2184,7 @@
       "fields": [
         "packet"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ClientPacketEvent.packet",
@@ -2213,7 +2213,7 @@
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ClientServer",
@@ -2243,14 +2243,14 @@
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ClientStoppingEvent",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ClientTabList",
@@ -2389,7 +2389,7 @@
         "command",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:CommandEvent.command",
@@ -2622,7 +2622,7 @@
         "tint_index",
         "translucent"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:FaceSprite.inset",
@@ -2754,7 +2754,7 @@
         "layer",
         "draw"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:GuiLayerPostEvent.draw",
@@ -2818,7 +2818,7 @@
         "action",
         "modifiers"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:InputKeyEvent.action",
@@ -3046,7 +3046,7 @@
       "fields": [
         "radius"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:MenuBackgroundEvent.radius",
@@ -3233,7 +3233,7 @@
       "fields": [
         "commands"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:RegisterClientCommandsEvent.commands",
@@ -3247,7 +3247,7 @@
       "fields": [
         "atlases"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:RegisterTextureAtlasesEvent.atlases",
@@ -3294,7 +3294,7 @@
         "world_partial_tick",
         "partial_tick"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:RenderFramePreEvent.elapsed",
@@ -3309,7 +3309,7 @@
         "draw",
         "corners"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:RenderGuiPostEvent.draw",
@@ -3357,7 +3357,7 @@
         "field",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ScreenCharTypedPreEvent.c",
@@ -3396,7 +3396,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ScreenKeyPressedPreEvent.key",
@@ -3425,7 +3425,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ScreenMouseButtonPressedPreEvent.button",
@@ -3451,7 +3451,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ScreenMouseDraggedPreEvent.button",
@@ -3480,7 +3480,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ScreenMouseScrolledPreEvent.modifiers",
@@ -3503,7 +3503,7 @@
         "draw",
         "screen"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:ScreenRenderPostEvent.draw",
@@ -3589,7 +3589,7 @@
         "mod_id",
         "key"
       ],
-      "built_at": "src/appearance.rs:474"
+      "built_at": "src/appearance.rs:493"
     },
     {
       "id": "type:SettingChangedEvent.key",

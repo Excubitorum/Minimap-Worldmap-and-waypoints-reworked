@@ -5,7 +5,7 @@
 //! Unlike bulk region streaming, this reader never loads full multi-megabyte `.mca` files
 //! or scans off-screen regions: it caches only the 4 KiB chunk-location header per active
 //! region file (max 32 headers = 128 KiB), seeks directly to the exact 4–16 KiB chunk
-//! sector for missing visible chunks while zoomed in (`bpp <= 4.0`), decodes them using
+//! sector for missing visible chunks while zoomed in (`bpp <= 8.0`), decodes them using
 //! the live resource-pack palette, and submits them via `submit_ready_if_missing` so they
 //! persist in `.mwwr` permanently while keeping RAM strictly within `cache_ram_mib`.
 use crate::{
@@ -376,7 +376,7 @@ impl LocalChunkLoader {
         if queued == 0 {
             return;
         }
-        let max_workers = thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 2));
+        let max_workers = thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
         let active = self.active_workers.load(Ordering::Acquire);
         let need = max_workers.saturating_sub(active).min(queued);
         let my_gen = self.generation.load(Ordering::Acquire);
@@ -468,13 +468,40 @@ impl LocalChunkLoader {
 }
 
 fn dimension_region_dir(save_dir: &Path, dimension: Dimension) -> Option<PathBuf> {
-    let dir = match dimension {
-        Dimension::Overworld => save_dir.join("region"),
-        Dimension::Nether => save_dir.join("DIM-1").join("region"),
-        Dimension::End => save_dir.join("DIM1").join("region"),
+    let (modern, legacy) = match dimension {
+        Dimension::Overworld => (
+            save_dir
+                .join("dimensions")
+                .join("minecraft")
+                .join("overworld")
+                .join("region"),
+            save_dir.join("region"),
+        ),
+        Dimension::Nether => (
+            save_dir
+                .join("dimensions")
+                .join("minecraft")
+                .join("the_nether")
+                .join("region"),
+            save_dir.join("DIM-1").join("region"),
+        ),
+        Dimension::End => (
+            save_dir
+                .join("dimensions")
+                .join("minecraft")
+                .join("the_end")
+                .join("region"),
+            save_dir.join("DIM1").join("region"),
+        ),
         Dimension::Player => return None,
     };
-    dir.is_dir().then_some(dir)
+    if modern.is_dir() {
+        Some(modern)
+    } else if legacy.is_dir() {
+        Some(legacy)
+    } else {
+        None
+    }
 }
 
 /// Seek directly to one chunk's sectors inside `r.x.z.mca` and decompress its NBT payload.
@@ -886,6 +913,14 @@ impl<'a> NbtCursor<'a> {
     }
 }
 
+fn status_is_generated(status: &str) -> bool {
+    let short = status.strip_prefix("minecraft:").unwrap_or(status);
+    matches!(
+        short,
+        "full" | "spawn" | "light" | "initialize_light" | "features" | "postprocessed" | "terrain"
+    )
+}
+
 fn parse_chunk_nbt(bytes: &[u8]) -> Option<ChunkNbt> {
     let mut cur = NbtCursor::new(bytes);
     if cur.read_u8()? != 10 {
@@ -893,6 +928,7 @@ fn parse_chunk_nbt(bytes: &[u8]) -> Option<ChunkNbt> {
     }
     let _root_name = cur.read_str()?;
     let mut sections = Vec::new();
+    let mut status_ok = true;
     loop {
         let tag = cur.read_u8()?;
         if tag == 0 {
@@ -901,9 +937,14 @@ fn parse_chunk_nbt(bytes: &[u8]) -> Option<ChunkNbt> {
         let name = cur.read_str()?;
         if tag == 9 && name == "sections" {
             sections = parse_sections_list(&mut cur)?;
+        } else if tag == 8 && name == "Status" {
+            status_ok = status_is_generated(cur.read_str()?);
         } else {
             cur.skip_payload(tag, 0)?;
         }
+    }
+    if !status_ok {
+        return None;
     }
     Some(ChunkNbt { sections })
 }
@@ -934,6 +975,7 @@ fn parse_sections_list(cur: &mut NbtCursor<'_>) -> Option<Vec<NbtSection>> {
             let name = cur.read_str()?;
             match (tag, name) {
                 (1, "Y") => y = Some(i32::from(cur.read_i8()?)),
+                (3, "Y") => y = Some(cur.read_i32()?),
                 (10, "block_states") => {
                     let (p, d) = parse_palette_compound(cur, 4096, true)?;
                     block_palette = p;
@@ -1000,7 +1042,7 @@ fn parse_palette_compound(
                                 break;
                             }
                             let cname = cur.read_str()?;
-                            if ctag == 8 && (cname == "Name" || cname.is_empty()) {
+                            if ctag == 8 && (cname == "Name" || cname == "id" || cname.is_empty()) {
                                 let raw = cur.read_str()?;
                                 let clean = if strip_props {
                                     raw.split('[').next().unwrap_or(raw)
@@ -1133,5 +1175,124 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dimension_region_dir_supports_mc_26_3_and_legacy_layouts() {
+        let root = std::env::temp_dir().join(format!(
+            "mwwr-dim-dirs-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let modern_ow = root.join("modern/dimensions/minecraft/overworld/region");
+        let modern_nether = root.join("modern/dimensions/minecraft/the_nether/region");
+        let modern_end = root.join("modern/dimensions/minecraft/the_end/region");
+        std::fs::create_dir_all(&modern_ow).unwrap();
+        std::fs::create_dir_all(&modern_nether).unwrap();
+        std::fs::create_dir_all(&modern_end).unwrap();
+        assert_eq!(
+            dimension_region_dir(&root.join("modern"), Dimension::Overworld),
+            Some(modern_ow)
+        );
+        assert_eq!(
+            dimension_region_dir(&root.join("modern"), Dimension::Nether),
+            Some(modern_nether)
+        );
+        assert_eq!(
+            dimension_region_dir(&root.join("modern"), Dimension::End),
+            Some(modern_end)
+        );
+
+        let legacy_ow = root.join("legacy/region");
+        let legacy_nether = root.join("legacy/DIM-1/region");
+        let legacy_end = root.join("legacy/DIM1/region");
+        std::fs::create_dir_all(&legacy_ow).unwrap();
+        std::fs::create_dir_all(&legacy_nether).unwrap();
+        std::fs::create_dir_all(&legacy_end).unwrap();
+        assert_eq!(
+            dimension_region_dir(&root.join("legacy"), Dimension::Overworld),
+            Some(legacy_ow)
+        );
+        assert_eq!(
+            dimension_region_dir(&root.join("legacy"), Dimension::Nether),
+            Some(legacy_nether)
+        );
+        assert_eq!(
+            dimension_region_dir(&root.join("legacy"), Dimension::End),
+            Some(legacy_end)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_mc_26_3_heterogeneous_id_palette_and_filters_protochunk_status() {
+        let build = |status: &str| {
+            let mut nbt = Vec::new();
+            nbt.push(10);
+            put_str(&mut nbt, "");
+            nbt.push(8);
+            put_str(&mut nbt, "Status");
+            put_str(&mut nbt, status);
+            nbt.push(9);
+            put_str(&mut nbt, "sections");
+            nbt.push(10);
+            nbt.extend_from_slice(&1i32.to_be_bytes());
+            // Section Y=4
+            nbt.push(1);
+            put_str(&mut nbt, "Y");
+            nbt.push(4);
+            // MC 26.3 heterogeneous compound palette: {"id": "minecraft:oak_leaves", "properties": {...}}
+            nbt.push(10);
+            put_str(&mut nbt, "block_states");
+            nbt.push(9);
+            put_str(&mut nbt, "palette");
+            nbt.push(10);
+            nbt.extend_from_slice(&1i32.to_be_bytes());
+            nbt.push(8);
+            put_str(&mut nbt, "id");
+            put_str(&mut nbt, "minecraft:oak_leaves");
+            nbt.push(10);
+            put_str(&mut nbt, "properties");
+            nbt.push(8);
+            put_str(&mut nbt, "distance");
+            put_str(&mut nbt, "2");
+            nbt.push(0); // end properties
+            nbt.push(0); // end palette item
+            nbt.push(0); // end block_states
+            nbt.push(10);
+            put_str(&mut nbt, "biomes");
+            nbt.push(9);
+            put_str(&mut nbt, "palette");
+            nbt.push(8);
+            nbt.extend_from_slice(&1i32.to_be_bytes());
+            put_str(&mut nbt, "minecraft:forest");
+            nbt.push(0); // end biomes
+            nbt.push(0); // end section
+            nbt.push(0); // end root
+            nbt
+        };
+
+        // Unfinished protochunk must be skipped.
+        assert!(parse_chunk_nbt(&build("minecraft:noise")).is_none());
+
+        // Full MC 26.3 chunk with `id` + `properties` must decode green oak canopy.
+        let parsed = parse_chunk_nbt(&build("minecraft:full")).unwrap();
+        assert_eq!(parsed.sections[0].block_palette, ["minecraft:oak_leaves"]);
+        let palette = RwLock::new(SharedPalette::default());
+        let tile = decode_chunk_tile(&parsed, [0, 0], -64, Layer::Surface, &palette).unwrap();
+        let [r, g, b, a] = [
+            tile.pixels[0],
+            tile.pixels[1],
+            tile.pixels[2],
+            tile.pixels[3],
+        ];
+        assert_eq!(a, 255);
+        assert!(
+            g > r && g > b,
+            "expected green oak leaves from MC 26.3 id palette, got #{r:02x}{g:02x}{b:02x}"
+        );
     }
 }

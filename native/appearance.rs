@@ -289,15 +289,22 @@ pub fn biome_icon(
         .biomes
         .get(key)
         .or(appearance.unknown_biome.as_ref());
-    icon.is_some_and(|icon| icon.draw(draw, [at[0], at[1], size, size]))
+    let side = size.round();
+    icon.is_some_and(|icon| icon.draw(draw, [at[0].round(), at[1].round(), side, side]))
 }
 
 pub fn skull_icon(draw: &mut dyn DrawContext, center: [f32; 2], size: f32) -> bool {
     let appearance = resources();
+    let side = size.round();
     appearance.skull.as_ref().is_some_and(|icon| {
         icon.draw(
             draw,
-            [center[0] - size * 0.5, center[1] - size * 0.5, size, size],
+            [
+                (center[0] - side * 0.5).round(),
+                (center[1] - side * 0.5).round(),
+                side,
+                side,
+            ],
         )
     })
 }
@@ -311,32 +318,35 @@ pub fn button_icon(
 ) -> bool {
     let appearance = resources();
     let tint = (!enabled).then_some(0xff888888);
-    appearance
-        .buttons
-        .get(name)
-        .is_some_and(|icon| icon.draw_tinted(draw, [at[0], at[1], size, size], tint))
+    let side = size.round();
+    appearance.buttons.get(name).is_some_and(|icon| {
+        icon.draw_tinted(draw, [at[0].round(), at[1].round(), side, side], tint)
+    })
 }
 
 pub fn dimension_icon(draw: &mut dyn DrawContext, dimension: Dimension, at: [f32; 2]) -> bool {
     let appearance = resources();
-    let [x, y] = at;
+    let [x, y] = [at[0].round(), at[1].round()];
     match dimension {
         Dimension::Player => false,
         Dimension::Overworld => appearance
             .grass
-            .is_some_and(|item| draw.item(item, at, 16.)),
+            .is_some_and(|item| draw.item(item, [x, y], 16.)),
         Dimension::Nether => appearance.icons[0].as_ref().is_some_and(|icon| {
             draw.fill([x + 1., y, 14., 16.], 0xff20172a);
-            icon.draw(draw, [x + 3., y + 2., 10., 12.])
+            icon.draw_crop(
+                draw,
+                [x + 3., y + 2., 10., 12.],
+                [3. / 16., 2. / 16., 10. / 16., 12. / 16.],
+            )
         }),
-        Dimension::End => appearance.icons[1].as_ref().is_some_and(|icon| {
-            draw.fill([x, y, 16., 16.], 0xff191724);
-            icon.draw(draw, [x + 1., y + 1., 14., 14.])
-        }),
+        Dimension::End => appearance.icons[1]
+            .as_ref()
+            .is_some_and(|icon| icon.draw(draw, [x, y, 16., 16.])),
     }
 }
 
-pub fn portal_marker(draw: &mut dyn DrawContext, kind: Portal, [x, y]: [f32; 2]) -> bool {
+pub fn portal_marker(draw: &mut dyn DrawContext, kind: Portal, [raw_x, raw_y]: [f32; 2]) -> bool {
     let appearance = resources();
     let index = match kind {
         Portal::Nether => 0,
@@ -346,25 +356,34 @@ pub fn portal_marker(draw: &mut dyn DrawContext, kind: Portal, [x, y]: [f32; 2])
     let Some(icon) = appearance.icons[index].as_ref() else {
         return false;
     };
+    let [x, y] = [raw_x.round(), raw_y.round()];
     let border = 0xff15121c;
     match kind {
         Portal::Nether => {
             draw.fill([x - 4., y - 6., 8., 12.], border);
-            icon.draw(draw, [x - 3., y - 5., 6., 10.])
+            icon.draw_crop(
+                draw,
+                [x - 3., y - 5., 6., 10.],
+                [5. / 16., 3. / 16., 6. / 16., 10. / 16.],
+            )
         }
         Portal::End => {
             draw.fill([x - 5., y - 5., 10., 10.], border);
             draw.fill([x - 4., y - 4., 8., 8.], 0xffc7ce96);
-            icon.draw(draw, [x - 3., y - 3., 6., 6.])
+            icon.draw_crop(
+                draw,
+                [x - 3., y - 3., 6., 6.],
+                [5. / 16., 5. / 16., 6. / 16., 6. / 16.],
+            )
         }
         Portal::Gateway => {
             draw.quad([[x, y - 6.], [x + 6., y], [x, y + 6.], [x - 6., y]], border);
             for (row, width) in [2., 4., 6., 8., 6., 4., 2.].into_iter().enumerate() {
-                let src_x = (8. - width) / 16.;
+                let src_x = (16. - width) / 32.;
                 let _ = icon.draw_crop(
                     draw,
-                    [x - width / 2., y - 3.5 + row as f32, width, 1.],
-                    [src_x, row as f32 / 7., width / 8., 1. / 7.],
+                    [x - width / 2., y - 3. + row as f32, width, 1.],
+                    [src_x, (4. + row as f32) / 16., width / 16., 1. / 16.],
                 );
             }
             true

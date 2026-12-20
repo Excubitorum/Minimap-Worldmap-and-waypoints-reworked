@@ -508,7 +508,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
             let mini_dim = effective_dimension(settings.mini_dimension, st.actual_dimension);
             let mini_layer = active_layer(mini_dim, st.player_pos[1]);
             let mini_bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
-            let mini_size = f64::from(settings.size_px.clamp(64, 256));
+            let mini_size = f64::from(minimap_inner_px(settings, st.last_gui_size));
             let mini_view = View {
                 session: st.session,
                 dimension: mini_dim,
@@ -556,14 +556,14 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
                 textures::queue_atlas(atlas.clone());
             }
             if settings.enabled && !st.world_map_open {
-                let tex_size = u32::from(settings.size_px.clamp(64, 256));
+                let tex_size = minimap_inner_px(settings, st.last_gui_size);
                 let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
                 let key = (
                     tex_size,
                     (bpp * 100.0).round() as i32,
-                    (st.player_pos[0] * 4.0) as i32,
-                    (st.player_pos[2] * 4.0) as i32,
-                    (st.player_yaw / 2.0) as i32,
+                    (st.player_pos[0] * 4.0).floor() as i32,
+                    (st.player_pos[2] * 4.0).floor() as i32,
+                    (st.player_yaw / 2.0).floor() as i32,
                     settings.rotate_with_player,
                     settings.round,
                 );
@@ -724,6 +724,19 @@ fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing:
 // Minimap HUD (called from render_gui_post)
 // ---------------------------------------------------------------------------
 
+fn minimap_outer_size(settings: Settings, gui_size: [f32; 2]) -> f32 {
+    let max_size = (gui_size[0].min(gui_size[1]) - 16.0).max(64.0).floor();
+    f32::from(settings.size_px.clamp(64, 256))
+        .min(max_size)
+        .round()
+}
+
+fn minimap_inner_px(settings: Settings, gui_size: [f32; 2]) -> u32 {
+    (minimap_outer_size(settings, gui_size) as u32)
+        .saturating_sub(4)
+        .clamp(16, 256)
+}
+
 pub fn draw_minimap(
     controller: &runtime::Controller,
     host: &dyn ClientHost,
@@ -741,8 +754,7 @@ pub fn draw_minimap(
         }
         return;
     }
-    let max_size = (sw.min(sh) - 16.0).max(64.0);
-    let size = f32::from(settings.size_px.clamp(64, 256)).min(max_size);
+    let size = minimap_outer_size(settings, [sw, sh]);
     let margin = 6.0;
     let effects_bottom = if settings.corner == Corner::TopRight {
         host.hud_layer_bounds("minecraft:effects")
@@ -750,12 +762,13 @@ pub fn draw_minimap(
     } else {
         0.0
     };
-    let (x, y) = match settings.corner {
+    let (raw_x, raw_y) = match settings.corner {
         Corner::TopLeft => (margin, margin),
         Corner::TopRight => (sw - size - margin, margin.max(effects_bottom)),
         Corner::BottomLeft => (margin, sh - size - margin),
         Corner::BottomRight => (sw - size - margin, sh - size - margin),
     };
+    let (x, y) = (raw_x.round(), raw_y.round());
     let rect = [x, y, size, size];
     {
         let mut st = state();
@@ -803,18 +816,28 @@ pub fn draw_minimap(
         } else if sx.abs() > f64::from(radius) || sy.abs() > f64::from(radius) {
             continue;
         }
-        let px = center[0] + sx as f32;
-        let py = center[1] + sy as f32;
-        draw.fill([px - 4.0, py - 4.0, 8.0, 8.0], 0xff101010);
-        draw.fill(
-            [px - 3.0, py - 3.0, 6.0, 6.0],
-            0xff00_0000 | (wp.color & 0x00ff_ffff),
-        );
+        let px = (center[0] + sx as f32).round();
+        let py = (center[1] + sy as f32).round();
         if wp.icon == WaypointIcon::Skull {
-            draw_skull_icon(draw, [px, py], 6.0);
+            draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
+            draw.fill(
+                [px - 4.0, py - 4.0, 8.0, 8.0],
+                0xff00_0000 | (wp.color & 0x00ff_ffff),
+            );
+            draw_skull_icon(draw, [px, py], 8.0);
         } else {
+            draw.fill([px - 4.0, py - 4.0, 8.0, 8.0], 0xff101010);
+            draw.fill(
+                [px - 3.0, py - 3.0, 6.0, 6.0],
+                0xff00_0000 | (wp.color & 0x00ff_ffff),
+            );
             let tw = draw.text_width(label);
-            draw.text(label, [px - tw * 0.5, py - 3.5], 0xff201800, false);
+            draw.text(
+                label,
+                [(px - tw * 0.5).round(), py - 3.5],
+                0xff201800,
+                false,
+            );
         }
     }
 
@@ -1315,33 +1338,28 @@ fn draw_button(
 ) {
     button_background(draw, rect, enabled, inside(mouse, rect));
     let text_color = if enabled { 0xffffffff } else { 0xffa0a0a0 };
-    let icon_w = if label.is_empty() { 8.0 } else { 12.0 };
+    let icon_w = if label.is_empty() { 10.0 } else { 14.0 };
     let label = fit_text(label, (rect[2] - icon_w - 6.0).max(0.0), |s| {
         draw.text_width(s)
     });
-    let x = rect[0] + (rect[2] - draw.text_width(&label) - icon_w) * 0.5;
+    let x = (rect[0] + (rect[2] - draw.text_width(&label) - icon_w) * 0.5).round();
     paint_icon(
         draw,
         icon,
-        [x.round(), (rect[1] + (rect[3] - 8.0) * 0.5).round()],
+        [x, (rect[1] + (rect[3] - 10.0) * 0.5).round()],
         enabled,
     );
     draw.text(
         &label,
-        [x + icon_w, rect[1] + (rect[3] - 10.0) * 0.5],
+        [x + icon_w, (rect[1] + (rect[3] - 9.0) * 0.5).round()],
         text_color,
         true,
     );
 }
 
 fn paint_icon(draw: &mut dyn DrawContext, icon: ButtonIcon, at: [f32; 2], enabled: bool) {
-    if appearance::button_icon(
-        draw,
-        icon.sprite_name(),
-        [at[0] - 1.0, at[1] - 1.0],
-        10.0,
-        enabled,
-    ) {
+    let at = [at[0].round(), at[1].round()];
+    if appearance::button_icon(draw, icon.sprite_name(), at, 10.0, enabled) {
         return;
     }
     let color = match icon {
@@ -1683,7 +1701,7 @@ fn draw_map_screen(
             continue;
         }
         let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
-        let [px, py] = [sp[0] as f32, sp[1] as f32];
+        let [px, py] = [(sp[0] as f32).round(), (sp[1] as f32).round()];
         if !inside([px, py], rect) {
             continue;
         }
@@ -1693,10 +1711,15 @@ fn draw_map_screen(
             0xff00_0000 | (wp.color & 0x00ff_ffff),
         );
         if wp.icon == WaypointIcon::Skull {
-            draw_skull_icon(draw, [px, py], 7.0);
+            draw_skull_icon(draw, [px, py], 8.0);
         } else {
             let tw = draw.text_width(label);
-            draw.text(label, [px - tw * 0.5, py - 4.0], 0xff201800, false);
+            draw.text(
+                label,
+                [(px - tw * 0.5).round(), py - 4.0],
+                0xff201800,
+                false,
+            );
         }
     }
 
@@ -2108,7 +2131,7 @@ fn draw_waypoints_screen(
         let letter_x = row[0] + 6.0;
         let letter = st.waypoint_labels.get(i).map(String::as_str).unwrap_or("?");
         if wp.icon == WaypointIcon::Skull {
-            draw_skull_icon(draw, [letter_x + 4.0, row[1] + 8.0], 10.0);
+            draw_skull_icon(draw, [letter_x + 4.0, row[1] + 7.0], 8.0);
         } else {
             draw.text(
                 letter,
@@ -2137,12 +2160,12 @@ fn draw_waypoints_screen(
         paint_icon(
             draw,
             ButtonIcon::Toggle,
-            [toggle[0] + 3.0, toggle[1] + 5.0],
+            [toggle[0] + 2.0, toggle[1] + 4.0],
             wp.show_3d,
         );
         draw.text(
             "3D",
-            [toggle[0] + 12.0, toggle[1] + 4.0],
+            [toggle[0] + 13.0, toggle[1] + 5.0],
             if wp.show_3d { 0xffffffff } else { 0xffa0a0a0 },
             true,
         );
@@ -2303,7 +2326,7 @@ fn draw_context_menu(
         paint_icon(
             draw,
             action_icon(*action),
-            [row[0] + 5.0, row[1] + 3.0],
+            [row[0] + 4.0, row[1] + 2.0],
             true,
         );
         let text = fit_text(label, row[2] - 23.0, |s| draw.text_width(s));
@@ -2318,7 +2341,7 @@ fn draw_info_modal(draw: &mut dyn DrawContext, info: Menu, _scroll: &ListScroll,
     let [x, y, w, h] = rect;
     vanilla_popup(draw, rect);
     draw.fill([x + 6.0, y + INFO_HEADER - 7.0, w - 12.0, 1.0], 0x50ffffff);
-    paint_icon(draw, ButtonIcon::Info, [x + 10.0, y + 10.0], true);
+    paint_icon(draw, ButtonIcon::Info, [x + 9.0, y + 9.0], true);
     draw.text(
         tr(
             "Chunk and region information",
@@ -2807,7 +2830,7 @@ fn draw_preview_screen(
             continue;
         }
         let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
-        let [px, py] = [sp[0] as f32, sp[1] as f32];
+        let [px, py] = [(sp[0] as f32).round(), (sp[1] as f32).round()];
         if !inside([px, py], rect) {
             continue;
         }
@@ -2816,8 +2839,17 @@ fn draw_preview_screen(
             [px - 4.0, py - 4.0, 8.0, 8.0],
             0xff00_0000 | (wp.color & 0x00ff_ffff),
         );
-        let tw = draw.text_width(label);
-        draw.text(label, [px - tw * 0.5, py - 4.0], 0xff201800, false);
+        if wp.icon == WaypointIcon::Skull {
+            draw_skull_icon(draw, [px, py], 8.0);
+        } else {
+            let tw = draw.text_width(label);
+            draw.text(
+                label,
+                [(px - tw * 0.5).round(), py - 4.0],
+                0xff201800,
+                false,
+            );
+        }
     }
     draw_button(
         draw,
@@ -3516,7 +3548,7 @@ fn large_target_view(
 }
 
 fn tab_rect(width: f32, index: usize) -> [f32; 4] {
-    let tab_w = 88.0_f32.min((width - 140.0) / 4.0).max(48.0);
+    let tab_w = 88.0_f32.min(((width - 140.0) / 4.0).floor()).max(48.0);
     [8.0 + index as f32 * (tab_w + 4.0), 8.0, tab_w, 18.0]
 }
 

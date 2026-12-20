@@ -51,14 +51,18 @@ def mod_tool(explicit=None):
         ROOT / 'target/ci/tools/release/cargo-horizon-mod'], 'cargo-horizon-mod')
 
 
-def installed_base():
+def installed_launcher_home():
     if sys.platform == 'darwin':
         data = Path.home() / 'Library/Application Support'
     elif os.name == 'nt':
         data = Path(os.environ.get('APPDATA', Path.home()))
     else:
         data = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
-    return data / 'horizon-launcher/versions' / COMPAT['nightly_version']
+    return data / 'horizon-launcher'
+
+
+def installed_base():
+    return installed_launcher_home() / 'versions' / COMPAT['nightly_version']
 
 
 def owned(path):
@@ -103,12 +107,29 @@ def copy_link(source, target):
 
 def reuse_base(base, home):
     destination = home / 'versions' / COMPAT['nightly_version']
-    if destination.is_dir():
-        return
-    if not base.is_dir():
-        raise ValueError('install the pinned Nightly in the launcher first, or pass --installed-version-dir PATH')
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(base, destination, copy_function=copy_link, symlinks=True)
+    if not destination.is_dir():
+        if not base.is_dir():
+            raise ValueError('install the pinned Nightly in the launcher first, or pass --installed-version-dir PATH')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(base, destination, copy_function=copy_link, symlinks=True)
+    # Hard-link read-only launcher caches (prebuilt game, pinned source, tools,
+    # SDK metadata, bundled rustc) so isolated builds share disk blocks with the
+    # host launcher instead of duplicating ~2.2 GiB inside target/.
+    host_launcher = base.parent.parent if base.parent.name == 'versions' else installed_launcher_home()
+    for rel in (
+        Path('dist'),
+        Path('rust'),
+        Path('native/prebuilt'),
+        Path('native/prebuilt-package'),
+        Path('native/source') / PIN,
+        Path('native/tools'),
+        Path('native/sdk'),
+    ):
+        src = host_launcher / rel
+        dst = home / rel
+        if src.is_dir() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src, dst, copy_function=copy_link, symlinks=True)
 
 
 def compiled_mod(patch, mod_id):
@@ -186,12 +207,11 @@ def build(args):
                   source=str(source), seconds=time.monotonic() - started,
                   original_checkout_unchanged=True, native_build=True)
     REPORT.write_text(json.dumps(record, indent=2) + '\n')
-    if home == ISOLATED_LAUNCHER:
-        try:
-            run([exe, 'storage', '--clear', 'spare-game-builds', '--json'], env,
-                ROOT / 'target/sdk-native-cleanup.log')
-        except ValueError as error:
-            print(f'Skipped cleanup of spare native game builds: {error}', file=sys.stderr)
+    try:
+        run([exe, 'storage', '--clear', 'spare-game-builds', '--json'], env,
+            ROOT / 'target/sdk-native-cleanup.log')
+    except ValueError as error:
+        print(f'Skipped cleanup of spare native game builds: {error}', file=sys.stderr)
     return record
 
 

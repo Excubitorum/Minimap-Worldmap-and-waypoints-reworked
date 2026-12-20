@@ -748,7 +748,7 @@ impl Sampler {
             && let Some(v) = view
         {
             let bpp = (v.span[0] / v.width.max(1) as f64).max(v.span[1] / v.height.max(1) as f64);
-            if bpp <= 4.0
+            if bpp <= 8.0
                 && let Some(save_dir) = crate::local_save_dir(host)
             {
                 let half_x = (v.span[0] * 0.5).max(16.0);
@@ -761,6 +761,19 @@ impl Sampler {
                     (((v.center[1] - half_z) / 16.0).floor() as i32).max(focus_chunk[1] - 32);
                 let max_cz =
                     (((v.center[1] + half_z) / 16.0).floor() as i32).min(focus_chunk[1] + 32);
+                let empty_loaded = BTreeSet::new();
+                let loaded_for_dim = if v.dimension == dimension {
+                    &self.loaded
+                } else {
+                    &empty_loaded
+                };
+                let target_min_y = if v.dimension == dimension {
+                    min_y
+                } else if v.dimension == Dimension::Overworld {
+                    -64
+                } else {
+                    0
+                };
                 self.local_chunks.tick(
                     maps,
                     session,
@@ -768,10 +781,10 @@ impl Sampler {
                     v.dimension,
                     v.layer,
                     version,
-                    min_y,
+                    target_min_y,
                     [min_cx, max_cx, min_cz, max_cz],
                     focus_chunk,
-                    &self.loaded,
+                    loaded_for_dim,
                 );
             }
         }

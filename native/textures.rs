@@ -573,7 +573,7 @@ pub fn compose_minimap(
         let v0 = ((slot / 64) % 4) * 16;
         detailed.insert(chunk, (page.as_ref(), u0, v0));
     }
-    let supersample = blocks_per_pixel > 0.75 || rotate;
+    let supersample = blocks_per_pixel > 1.25;
     let to_lin = srgb_to_linear_lut();
     let to_srgb = linear_to_srgb_lut();
     let lut_scale = (LINEAR_LUT_LEN - 1) as f32;
@@ -709,5 +709,42 @@ mod tests {
         // Center pixel at (16, 16) must preserve exact material color without gamma washout.
         let center_off = (16 * 32 + 16) * 4;
         assert_eq!(&out[center_off..center_off + 4], &[0x70, 0xb8, 0x48, 255]);
+    }
+
+    #[test]
+    fn compose_minimap_stays_crisp_at_fractional_player_positions() {
+        const A: [u8; 4] = [0x20, 0x40, 0x80, 255];
+        const B: [u8; 4] = [0xe0, 0xc0, 0x40, 255];
+        let mut pixels = vec![0u8; 1024 * 64 * 4];
+        for row in 0..16 {
+            for col in 0..16 {
+                let off = (row * 1024 + col) * 4;
+                pixels[off..off + 4].copy_from_slice(if (row + col) % 2 == 0 { &A } else { &B });
+            }
+        }
+        let page = Arc::new(AtlasPage {
+            pixels,
+            width: 1024,
+            height: 64,
+        });
+        let atlas = TerrainAtlas::test_atlas(vec![page], vec![[0, 0]], vec![0], vec![0]);
+        for &(cx, cz, rotate) in &[
+            (8.37, 8.62, false),
+            (8.50, 8.50, false),
+            (8.15, 8.85, false),
+            (8.37, 8.62, true),
+        ] {
+            let out = compose_minimap(&atlas, [cx, cz], 1.0, 23.0, rotate, false, 16);
+            for py in 4..12 {
+                for px in 4..12 {
+                    let off = (py * 16 + px) * 4;
+                    let got = [out[off], out[off + 1], out[off + 2], out[off + 3]];
+                    assert!(
+                        got == A || got == B,
+                        "blurry averaged pixel {got:?} at ({px},{py}) for center=({cx},{cz}) rotate={rotate}"
+                    );
+                }
+            }
+        }
     }
 }

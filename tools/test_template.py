@@ -12,13 +12,13 @@ import horizon
 import package
 
 
-def verify_png_16x16_rgba(data: bytes, name: str):
+def verify_png_rgba(data: bytes, name: str, expected_w: int, expected_h: int):
     assert data[:8] == b'\x89PNG\r\n\x1a\n', f'invalid PNG signature: {name}'
     length, kind = struct.unpack('>I4s', data[8:16])
     assert kind == b'IHDR' and length == 13, f'invalid IHDR: {name}'
     width, height, depth, color_type = struct.unpack('>IIBB', data[16:26])
-    assert (width, height, depth, color_type) == (16, 16, 8, 6), (
-        f'expected 16x16 8-bit RGBA PNG for {name}, got {(width, height, depth, color_type)}'
+    assert (width, height, depth, color_type) == (expected_w, expected_h, 8, 6), (
+        f'expected {expected_w}x{expected_h} 8-bit RGBA PNG for {name}, got {(width, height, depth, color_type)}'
     )
 
 
@@ -60,19 +60,23 @@ def main():
         biome_digests = set()
         for name in biome_pngs:
             raw = archive.read(name)
-            verify_png_16x16_rgba(raw, name)
+            verify_png_rgba(raw, name, 16, 16)
             if not name.endswith('/unknown.png'):
                 biome_digests.add(hashlib.sha256(raw).digest())
         assert len(biome_digests) == 67, 'all 67 biome PNGs must be visually distinct'
         icon_prefix = f"assets/{manifest['id']}/textures/mwwr_icon/"
         expected_icons = {
-            'skull', 'btn_add', 'btn_back', 'btn_edit', 'btn_delete', 'btn_view', 'btn_save',
-            'btn_cancel', 'btn_cache', 'btn_refresh', 'btn_previous', 'btn_next', 'btn_move',
-            'btn_copy', 'btn_teleport', 'btn_toggle', 'btn_info',
+            'skull': (8, 8),
+            'btn_add': (10, 10), 'btn_back': (10, 10), 'btn_edit': (10, 10),
+            'btn_delete': (10, 10), 'btn_view': (10, 10), 'btn_save': (10, 10),
+            'btn_cancel': (10, 10), 'btn_cache': (10, 10), 'btn_refresh': (10, 10),
+            'btn_previous': (10, 10), 'btn_next': (10, 10), 'btn_move': (10, 10),
+            'btn_copy': (10, 10), 'btn_teleport': (10, 10), 'btn_toggle': (10, 10),
+            'btn_info': (10, 10),
         }
-        for stem in sorted(expected_icons):
+        for stem, (ew, eh) in sorted(expected_icons.items()):
             name = f"{icon_prefix}{stem}.png"
-            verify_png_16x16_rgba(archive.read(name), name)
+            verify_png_rgba(archive.read(name), name, ew, eh)
     subprocess.run([str(horizon.mod_tool()), 'check', first['file'], '--json'], check=True)
     # Settings/control labels are generated from the same state cycles as the SDK registrar.
     result = subprocess.check_output(['cargo', 'run', '--locked', '--offline', '--quiet', '--example', 'export_settings'], cwd=package.ROOT, text=True)
