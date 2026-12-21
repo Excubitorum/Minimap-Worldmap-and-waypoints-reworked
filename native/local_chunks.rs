@@ -12,7 +12,7 @@ use crate::{
     runtime::{
         Dimension,
         maps::{
-            Block, Layer, Portal, Service as MapService, Tile, hidden_ground_cover,
+            Layer, MapBlock, Portal, Service as MapService, Tile, hidden_ground_cover,
             is_aquatic_plant, sample_with_biomes,
         },
     },
@@ -390,13 +390,13 @@ impl LocalChunkLoader {
             let _ = thread::Builder::new()
                 .name(format!("mwwr-mca-{idx}"))
                 .spawn(move || {
-                    struct Guard(Arc<AtomicUsize>);
-                    impl Drop for Guard {
+                    struct WorkerGuard(Arc<AtomicUsize>);
+                    impl Drop for WorkerGuard {
                         fn drop(&mut self) {
                             self.0.fetch_sub(1, Ordering::AcqRel);
                         }
                     }
-                    let _guard = Guard(active_workers);
+                    let _guard = WorkerGuard(active_workers);
 
                     loop {
                         if generation.load(Ordering::Acquire) != my_gen {
@@ -713,22 +713,22 @@ fn decode_chunk_tile(
         |wx, y, wz| {
             let sec_y = y.div_euclid(16);
             if sec_y < min_sec || sec_y > max_sec {
-                return Block {
+                return MapBlock {
                     air: true,
-                    ..Block::default()
+                    ..MapBlock::default()
                 };
             }
             let Some(si) = by_y[(sec_y - min_sec) as usize] else {
-                return Block {
+                return MapBlock {
                     air: true,
-                    ..Block::default()
+                    ..MapBlock::default()
                 };
             };
             let sec = &sections[si];
             if sec.all_air {
-                return Block {
+                return MapBlock {
                     air: true,
-                    ..Block::default()
+                    ..MapBlock::default()
                 };
             }
             let lx = (wx - base_x).clamp(0, 15) as usize;
@@ -736,14 +736,14 @@ fn decode_chunk_tile(
             let lz = (wz - base_z).clamp(0, 15) as usize;
             let entry = sec.block_at(lx, ly, lz);
             if entry.air {
-                return Block {
+                return MapBlock {
                     air: true,
-                    ..Block::default()
+                    ..MapBlock::default()
                 };
             }
             let biome = sec.biome_at(lx, ly, lz).map(Arc::as_ref);
             let rgb = table.tinted_rgb(entry, biome);
-            Block {
+            MapBlock {
                 rgb,
                 air: false,
                 alpha: entry.alpha,

@@ -31,7 +31,10 @@ pub(crate) fn atlas() -> TextureAtlasRegistration {
 }
 
 struct Image {
-    info: png::OutputInfo,
+    width: u32,
+    height: u32,
+    line_size: usize,
+    samples: usize,
     pixels: Vec<u8>,
 }
 
@@ -39,13 +42,18 @@ impl Image {
     fn load(host: &dyn ClientHost, path: &str) -> Option<Self> {
         let bytes = host.resource(PackType::ClientResources, &texture_resource(path)?)?;
         let (info, pixels) = decode_texture(&bytes)?;
-        Some(Self { info, pixels })
+        Some(Self {
+            width: info.width,
+            height: info.height,
+            line_size: info.line_size,
+            samples: info.color_type.samples(),
+            pixels,
+        })
     }
 
     fn rgba(&self, x: u32, y: u32) -> [u8; 4] {
-        let samples = self.info.color_type.samples();
-        let index = y as usize * self.info.line_size + x as usize * samples;
-        pixel_rgba(&self.pixels[index..index + samples])
+        let index = y as usize * self.line_size + x as usize * self.samples;
+        pixel_rgba(&self.pixels[index..index + self.samples])
     }
 }
 
@@ -120,7 +128,7 @@ fn item_pixels(
         let y = index / ICON_SIZE;
         // Pixel art stays crisp at high pack resolutions. Read only the first
         // square if a pack uses an animated strip for the inventory sprite.
-        let side = image.info.width.min(image.info.height);
+        let side = image.width.min(image.height);
         let sample = |p: usize| ((p * 2 + 1) as u32 * side / (2 * ICON_SIZE as u32)).min(side - 1);
         let [r, g, b, a] = image.rgba(sample(x), sample(y));
         let shade = |value, tint| (u16::from(value) * u16::from(tint) / 255) as u8;
@@ -180,7 +188,7 @@ impl Default for FrameColors {
 }
 
 fn frame_colors(image: &Image) -> FrameColors {
-    let [w, h] = [image.info.width, image.info.height];
+    let [w, h] = [image.width, image.height];
     let read = |x, y| {
         let [r, g, b, a] = image.rgba(x, y);
         (a != 0).then_some(u32::from_be_bytes([a, r, g, b]))
@@ -490,13 +498,10 @@ mod tests {
         let mut pixels = [0x10, 0x20, 0x30, 255].repeat(9);
         pixels[16..20].copy_from_slice(&[0x73, 0x95, 0xb7, 255]);
         let image = Image {
-            info: png::OutputInfo {
-                width: 3,
-                height: 3,
-                color_type: png::ColorType::Rgba,
-                bit_depth: png::BitDepth::Eight,
-                line_size: 12,
-            },
+            width: 3,
+            height: 3,
+            line_size: 12,
+            samples: 4,
             pixels,
         };
         let theme = frame_colors(&image);

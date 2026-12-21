@@ -4756,7 +4756,7 @@ pub mod maps {
         Gateway,
     }
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub struct Block {
+    pub struct MapBlock {
         pub rgb: u32,
         pub air: bool,
         /// How much this block's colour covers what is below it, 0..=255.
@@ -4960,7 +4960,7 @@ pub mod maps {
     /// Resolve the biome at the visible top of each column, including water,
     /// from the same snapshot as its terrain, before the game unloads it.
     pub fn sample_with_biomes(
-        mut block: impl FnMut(i32, i32, i32) -> Block,
+        mut block: impl FnMut(i32, i32, i32) -> MapBlock,
         top: impl Fn(i32, i32) -> i32,
         chunk: [i32; 2],
         minimum: i32,

@@ -632,7 +632,7 @@ macro_rules! define_tests {
                 assert_eq!(threaded.pixels, first.pixels);
             }
             fn sample(
-                block: impl FnMut(i32, i32, i32) -> Block,
+                block: impl FnMut(i32, i32, i32) -> MapBlock,
                 top: impl Fn(i32, i32) -> i32,
                 chunk: [i32; 2],
                 minimum: i32,
@@ -2007,11 +2007,11 @@ macro_rules! define_tests {
             }
             #[test]
             fn biome_sampling_uses_the_visible_water_surface_and_selected_cave_layer() {
-                let blocks = |_: i32, y: i32, _: i32| Block {
+                let blocks = |_: i32, y: i32, _: i32| MapBlock {
                     rgb: if y > 40 { 0x3366aa } else { 0x888888 },
                     alpha: if y > 40 { 120 } else { 0 },
                     water: y > 40,
-                    ..Block::default()
+                    ..MapBlock::default()
                 };
                 let names = |at: [i32; 3]| {
                     Some(Arc::from(if at[1] > 40 {
@@ -2163,7 +2163,7 @@ macro_rules! define_tests {
             #[test]
             fn an_underground_slice_does_not_sample_the_bedrock_roof() {
                 let tile = sample(
-                    |_, y, _| Block {
+                    |_, y, _| MapBlock {
                         rgb: if y == 127 {
                             0x222222
                         } else if y == 32 {
@@ -2189,7 +2189,7 @@ macro_rules! define_tests {
             fn water_is_translucent_and_reveals_the_seabed() {
                 let tile = sample(
                     |_, y, _| match y {
-                        40 => Block {
+                        40 => MapBlock {
                             rgb: 0xff0000,
                             air: false,
                             alpha: 0,
@@ -2198,7 +2198,7 @@ macro_rules! define_tests {
                             aquatic: None,
                             portal: None,
                         },
-                        41..=60 => Block {
+                        41..=60 => MapBlock {
                             rgb: 0x0000ff,
                             air: false,
                             alpha: 128,
@@ -2207,7 +2207,7 @@ macro_rules! define_tests {
                             aquatic: None,
                             portal: None,
                         },
-                        _ => Block::default(),
+                        _ => MapBlock::default(),
                     },
                     |_, _| 64,
                     [0, 0],
@@ -2223,7 +2223,7 @@ macro_rules! define_tests {
                 let tile = |depth: i32| {
                     sample(
                         |_, y, _| match y {
-                            40 => Block {
+                            40 => MapBlock {
                                 rgb: 0x00ff00,
                                 air: false,
                                 alpha: 0,
@@ -2232,7 +2232,7 @@ macro_rules! define_tests {
                                 aquatic: None,
                                 portal: None,
                             },
-                            41..=60 if y <= 40 + depth => Block {
+                            41..=60 if y <= 40 + depth => MapBlock {
                                 rgb: 0x0000ff,
                                 air: false,
                                 alpha: 128,
@@ -2241,7 +2241,7 @@ macro_rules! define_tests {
                                 aquatic: None,
                                 portal: None,
                             },
-                            _ => Block::default(),
+                            _ => MapBlock::default(),
                         },
                         |_, _| 64,
                         [0, 0],
@@ -2260,7 +2260,7 @@ macro_rules! define_tests {
                 let tile = sample(
                     |x, y, z| {
                         if x == 0 && z == 0 && y == 40 {
-                            Block {
+                            MapBlock {
                                 rgb: 0x8a2be2,
                                 air: false,
                                 alpha: 140,
@@ -2270,7 +2270,7 @@ macro_rules! define_tests {
                                 portal: Some(Portal::Nether),
                             }
                         } else {
-                            Block::default()
+                            MapBlock::default()
                         }
                     },
                     |_, _| 64,
@@ -2284,7 +2284,7 @@ macro_rules! define_tests {
             fn stacked_glass_and_water_blend_in_drawing_order() {
                 let tile = sample(
                     |_, y, _| match y {
-                        40 => Block {
+                        40 => MapBlock {
                             rgb: 0x102030,
                             air: false,
                             alpha: 0,
@@ -2293,7 +2293,7 @@ macro_rules! define_tests {
                             aquatic: None,
                             portal: None,
                         },
-                        41 => Block {
+                        41 => MapBlock {
                             rgb: 0x0000ff,
                             air: false,
                             alpha: 128,
@@ -2302,7 +2302,7 @@ macro_rules! define_tests {
                             aquatic: None,
                             portal: None,
                         },
-                        42 => Block {
+                        42 => MapBlock {
                             rgb: 0xffffff,
                             air: false,
                             alpha: 64,
@@ -2311,7 +2311,7 @@ macro_rules! define_tests {
                             aquatic: None,
                             portal: None,
                         },
-                        _ => Block::default(),
+                        _ => MapBlock::default(),
                     },
                     |_, _| 64,
                     [0, 0],
@@ -2333,7 +2333,7 @@ macro_rules! define_tests {
                 let tile = sample(
                     |_, y, _| {
                         if (0..=5).contains(&y) {
-                            Block {
+                            MapBlock {
                                 rgb: 0x4040ff,
                                 air: false,
                                 alpha: 150,
@@ -2343,7 +2343,7 @@ macro_rules! define_tests {
                                 portal: None,
                             }
                         } else {
-                            Block::default()
+                            MapBlock::default()
                         }
                     },
                     |_, _| 6,
@@ -2360,15 +2360,15 @@ macro_rules! define_tests {
                 assert!(!hidden_ground_cover("minecraft:seagrass", &[Arc::from("BushBlock")]));
                 let sample_ocean = |with_floor| sample(
                     |x, y, _| match y {
-                        40 if with_floor => Block { rgb: 0xc2b280, ..Block::default() },
-                        41..=56 => Block {
+                        40 if with_floor => MapBlock { rgb: 0xc2b280, ..MapBlock::default() },
+                        41..=56 => MapBlock {
                             rgb: 0x2860ad,
                             alpha: 120,
                             water: true,
                             aquatic: matches!((x, y), (1, 55) | (2, 42)).then_some(0x3f9f3f),
-                            ..Block::default()
+                            ..MapBlock::default()
                         },
-                        _ => Block { air: true, ..Block::default() },
+                        _ => MapBlock { air: true, ..MapBlock::default() },
                     },
                     |_, _| 57,
                     [0, 0],
@@ -2393,12 +2393,12 @@ macro_rules! define_tests {
                             40 => ("minecraft:grass_block", 0x68a04b),
                             41 => ("minecraft:leaf_litter", 0x8a6a3a),
                             45 if x == 1 => ("minecraft:oak_leaves", 0x387040),
-                            _ => return Block { air: true, ..Block::default() },
+                            _ => return MapBlock { air: true, ..MapBlock::default() },
                         };
-                        Block {
+                        MapBlock {
                             rgb,
                             hidden: hidden_ground_cover(name, &[]),
-                            ..Block::default()
+                            ..MapBlock::default()
                         }
                     },
                     |_, _| 46,

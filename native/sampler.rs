@@ -12,8 +12,9 @@ use crate::{
     runtime::{
         Dimension,
         maps::{
-            Block, Layer, LodKey, Portal, Service as MapService, Tile, View, hidden_ground_cover,
-            is_aquatic_plant, lod_snow_color, lod_water_color, sample_with_biomes,
+            Layer, LodKey, MapBlock, Portal, Service as MapService, Tile, View,
+            hidden_ground_cover, is_aquatic_plant, lod_snow_color, lod_water_color,
+            sample_with_biomes,
         },
     },
 };
@@ -978,12 +979,12 @@ impl Sampler {
         state: BlockState,
         pos: [i32; 3],
         biome: Option<&str>,
-    ) -> Block {
+    ) -> MapBlock {
         let info = self.block_info(host, state);
         if info.air {
-            return Block {
+            return MapBlock {
                 air: true,
-                ..Block::default()
+                ..MapBlock::default()
             };
         }
         let tint_kind = info.tint_kind();
@@ -1040,7 +1041,7 @@ impl Sampler {
         } else {
             info.rgb
         };
-        Block {
+        MapBlock {
             rgb,
             air: false,
             alpha: info.alpha,
@@ -1112,7 +1113,7 @@ impl Sampler {
             }
         }
 
-        let mut column_blocks: Vec<Vec<(i32, Block)>> = vec![Vec::new(); 256];
+        let mut column_blocks: Vec<Vec<(i32, MapBlock)>> = vec![Vec::new(); 256];
         for i in 0..256 {
             if !present[i] {
                 continue;
@@ -1172,9 +1173,9 @@ impl Sampler {
                     .iter()
                     .find(|(by, _)| *by == y)
                     .map(|(_, b)| *b)
-                    .unwrap_or(Block {
+                    .unwrap_or(MapBlock {
                         air: true,
-                        ..Block::default()
+                        ..MapBlock::default()
                     })
             },
             |wx, wz| {
