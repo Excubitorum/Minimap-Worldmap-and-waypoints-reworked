@@ -3985,6 +3985,54 @@ fn waypoint_at_screen<'a>(
     best.map(|(_, wp)| wp)
 }
 
+#[derive(Clone, Copy, Debug)]
+struct WaypointPillLayout {
+    left: f32,
+    cur_w: f32,
+    short_x: f32,
+    full_x: f32,
+    skull_cx: f32,
+}
+
+fn waypoint_pill_layout(
+    px: f32,
+    rect: [f32; 4],
+    base_w: f32,
+    full_w: f32,
+    label_w: f32,
+    fitted_w: f32,
+    is_skull: bool,
+    t: f32,
+) -> WaypointPillLayout {
+    let min_x = rect[0] + 4.0;
+    let base_left = (px - base_w * 0.5)
+        .clamp(min_x, (rect[0] + rect[2] - base_w - 4.0).max(min_x))
+        .round();
+    let final_left = (px - full_w * 0.5)
+        .clamp(min_x, (rect[0] + rect[2] - full_w - 4.0).max(min_x))
+        .round();
+    let left = (base_left + (final_left - base_left) * t).round();
+    let base_right = base_left + base_w;
+    let final_right = final_left + full_w;
+    let right = (base_right + (final_right - base_right) * t).round();
+    let cur_w = (right - left).max(base_w);
+    // Keep text anchored at constant integer coordinates so glyphs never jitter while the pill expands.
+    let short_x = (base_left + (base_w - label_w) * 0.5).round();
+    let full_x = if is_skull {
+        (final_left + 11.0).round()
+    } else {
+        (final_left + (full_w - fitted_w) * 0.5).round()
+    };
+    let skull_cx = (px + (final_left + 5.0 - px) * t).round();
+    WaypointPillLayout {
+        left,
+        cur_w,
+        short_x,
+        full_x,
+        skull_cx,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_map_waypoints(
     draw: &mut dyn DrawContext,
@@ -4023,13 +4071,9 @@ fn draw_map_waypoints(
             }
             .min((rect[2] - 12.0).max(base_w));
             let t = hover.value(wp);
-            let cur_w = base_w + (full_w - base_w) * t;
-            let left = (px - cur_w * 0.5).clamp(
-                rect[0] + 4.0,
-                (rect[0] + rect[2] - cur_w - 4.0).max(rect[0] + 4.0),
-            );
-            if mouse[0] >= left - 3.0
-                && mouse[0] <= left + cur_w + 3.0
+            let pill = waypoint_pill_layout(px, rect, base_w, full_w, 0.0, 0.0, is_skull, t);
+            if mouse[0] >= pill.left - 3.0
+                && mouse[0] <= pill.left + pill.cur_w + 3.0
                 && (mouse[1] - py).abs() <= 7.0
             {
                 let dist = (mouse[0] - px).powi(2) + (mouse[1] - py).powi(2);
@@ -4071,29 +4115,37 @@ fn draw_map_waypoints(
             (full_name_w.ceil() + 8.0).max(base_w)
         }
         .min(max_w);
-        let cur_w = (base_w + (full_w - base_w) * t).round();
-        let left = (px - cur_w * 0.5)
-            .clamp(
-                rect[0] + 4.0,
-                (rect[0] + rect[2] - cur_w - 4.0).max(rect[0] + 4.0),
-            )
-            .round();
+        let fitted = if wp.name.is_empty() {
+            String::new()
+        } else {
+            let max_text_w = if is_skull {
+                (full_w - 14.0).max(8.0)
+            } else {
+                (full_w - 6.0).max(8.0)
+            };
+            fit_text(&wp.name, max_text_w, |s| draw.text_width(s))
+        };
+        let fitted_w = draw.text_width(&fitted);
+        let pill = waypoint_pill_layout(px, rect, base_w, full_w, label_w, fitted_w, is_skull, t);
         let fill_color = 0xff00_0000 | (wp.color & 0x00ff_ffff);
         let border_color = if t > 0.05 { 0xffe8edf5 } else { 0xff101010 };
-        draw.fill([left - 1.0, py - 5.0, cur_w + 2.0, 10.0], border_color);
-        draw.fill([left, py - 4.0, cur_w, 8.0], fill_color);
+        draw.fill(
+            [pill.left - 1.0, py - 5.0, pill.cur_w + 2.0, 10.0],
+            border_color,
+        );
+        draw.fill([pill.left, py - 4.0, pill.cur_w, 8.0], fill_color);
 
-        let clipped = draw.push_clip([left, py - 4.0, cur_w, 8.0]).is_ok();
+        let clipped = draw
+            .push_clip([pill.left, py - 4.0, pill.cur_w, 8.0])
+            .is_ok();
         if is_skull {
-            let skull_cx = (px + (left + 5.0 - px) * t).round();
-            draw_skull_icon(draw, [skull_cx, py], 8.0);
+            draw_skull_icon(draw, [pill.skull_cx, py], 8.0);
             let text_alpha = ((t - 0.15) / 0.5).clamp(0.0, 1.0);
             let a = (text_alpha * 255.0).round() as u32;
-            if a >= 24 && !wp.name.is_empty() {
-                let fitted = fit_text(&wp.name, (full_w - 14.0).max(8.0), |s| draw.text_width(s));
+            if a >= 24 && !fitted.is_empty() {
                 draw.text(
                     &fitted,
-                    [left + 11.0, py - 4.0],
+                    [pill.full_x, py - 4.0],
                     (a << 24) | 0x0020_1800,
                     false,
                 );
@@ -4105,18 +4157,16 @@ fn draw_map_waypoints(
             if sa >= 24 {
                 draw.text(
                     label,
-                    [(left + (cur_w - label_w) * 0.5).round(), py - 4.0],
+                    [pill.short_x, py - 4.0],
                     (sa << 24) | 0x0020_1800,
                     false,
                 );
             }
             let fa = (full_alpha * 255.0).round() as u32;
-            if fa >= 24 && !wp.name.is_empty() {
-                let fitted = fit_text(&wp.name, (full_w - 6.0).max(8.0), |s| draw.text_width(s));
-                let fw = draw.text_width(&fitted);
+            if fa >= 24 && !fitted.is_empty() {
                 draw.text(
                     &fitted,
-                    [(left + (cur_w - fw) * 0.5).round(), py - 4.0],
+                    [pill.full_x, py - 4.0],
                     (fa << 24) | 0x0020_1800,
                     false,
                 );
@@ -4577,5 +4627,26 @@ mod tests {
             "60Hz ({a}) and 240Hz ({b}) diverged after 100ms"
         );
         assert!(a > 0.75 && a < 0.85, "unexpected 100ms progress {a}");
+    }
+
+    #[test]
+    fn waypoint_pill_text_anchors_never_jitter_during_expansion() {
+        let rect = [0.0, 0.0, 800.0, 400.0];
+        let mut prev_left = f32::INFINITY;
+        let mut prev_right = f32::NEG_INFINITY;
+        let first = waypoint_pill_layout(400.0, rect, 10.0, 79.0, 5.0, 71.0, false, 0.0);
+        for step in 0..=100 {
+            let t = step as f32 / 100.0;
+            let p = waypoint_pill_layout(400.0, rect, 10.0, 79.0, 5.0, 71.0, false, t);
+            assert_eq!(p.short_x, first.short_x, "short_x jittered at t={t}");
+            assert_eq!(p.full_x, first.full_x, "full_x jittered at t={t}");
+            assert!(p.left <= prev_left, "left moved backwards at t={t}");
+            assert!(
+                p.left + p.cur_w >= prev_right,
+                "right moved backwards at t={t}"
+            );
+            prev_left = p.left;
+            prev_right = p.left + p.cur_w;
+        }
     }
 }
