@@ -1056,8 +1056,15 @@ pub fn draw_minimap(
         }
     }
 
-    // Draw compass/axis directions (square-edge projection when not round).
-    draw_directions(draw, rect, angle, settings.round, false, &settings);
+    // Draw the direction letters where their directions meet the map's edge.
+    draw_minimap_directions(
+        draw,
+        inner,
+        geometry.texels,
+        [sin, cos],
+        host.gui_scale().unwrap_or(1),
+        &settings,
+    );
 
     // Draw player marker at the center.
     let forward = if settings.rotate_with_player {
@@ -1795,6 +1802,114 @@ fn direction_label(style: DirectionStyle, index: usize) -> &'static str {
             7 => "X-Z-",
             _ => "",
         },
+    }
+}
+
+/// A 5 x 7 pixel letter for the minimap's direction labels, top row first,
+/// bit 4 the left column: the cardinal points in every supported language
+/// (N E S W, O for German Ost and French/Spanish Ouest/Oeste, Russian С В Ю З)
+/// and the axes style's X, Z, + and -.
+fn direction_glyph(c: char) -> Option<[u8; 7]> {
+    Some(match c {
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'E' => [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f],
+        'S' => [0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1b, 0x11],
+        'O' => [0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e],
+        'С' => [0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e],
+        'В' => [0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e],
+        'Ю' => [0x12, 0x15, 0x15, 0x1d, 0x15, 0x15, 0x12],
+        'З' => [0x0e, 0x11, 0x01, 0x06, 0x01, 0x11, 0x0e],
+        'X' => [0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11],
+        'Z' => [0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f],
+        '+' => [0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00],
+        _ => return None,
+    })
+}
+
+/// The minimap's direction labels, as Xaero's minimap shows them: the four
+/// cardinal points where their direction meets the map's edge (square or
+/// circle), turning with the map, as small pixel letters (one letter pixel a
+/// minimap pixel, so they scale like the marker) on a faint plate so they read
+/// on any terrain. North is red, like a needle. `inner` is the map square,
+/// `texels` its side in minimap pixels and `[sin, cos]` the map's rotation.
+fn draw_minimap_directions(
+    draw: &mut dyn DrawContext,
+    inner: [f32; 4],
+    texels: u32,
+    [sin, cos]: [f64; 2],
+    gui_scale: u32,
+    settings: &Settings,
+) {
+    if !settings.directions {
+        return;
+    }
+    let gui_scale = gui_scale.clamp(1, 8) as f32;
+    let center = [inner[0] + inner[2] * 0.5, inner[1] + inner[3] * 0.5];
+    // GUI pixels a minimap pixel.
+    let unit = inner[2] / texels.max(1) as f32;
+    let labels = if settings.direction_style == DirectionStyle::Axes {
+        ["Z-", "X+", "Z+", "X-"]
+    } else {
+        [
+            tr("N", "С", "N", "N", "N"),
+            tr("E", "В", "E", "E", "O"),
+            tr("S", "Ю", "S", "S", "S"),
+            tr("W", "З", "O", "O", "W"),
+        ]
+    };
+    // North, east, south and west as world (x, z).
+    const CARDINALS: [[f64; 2]; 4] = [[0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]];
+    let half = f64::from(inner[2]) * 0.5;
+    for (i, (label, [dx, dz])) in labels.iter().zip(CARDINALS).enumerate() {
+        // The same turn as the waypoints.
+        let sx = dx * cos + dz * sin;
+        let sy = -dx * sin + dz * cos;
+        // The plate: the letters (5 x 7, one column apart) and a one-pixel
+        // border, in minimap pixels.
+        let chars = label.chars().count().max(1) as f32;
+        let plate = [(6.0 * chars + 1.0) * unit, 9.0 * unit];
+        // It stays inside the map square: half its size and a pixel from the edge.
+        let inset = [
+            f64::from(plate[0] * 0.5 + unit),
+            f64::from(plate[1] * 0.5 + unit),
+        ];
+        let reach = if settings.round {
+            half - inset[0].max(inset[1])
+        } else {
+            // Where the ray from the centre meets the inset square.
+            let tx = (half - inset[0]) / sx.abs().max(1e-6);
+            let ty = (half - inset[1]) / sy.abs().max(1e-6);
+            tx.min(ty)
+        };
+        // On whole screen pixels, so every letter pixel stays crisp.
+        let snap = |v: f32| (v * gui_scale).round() / gui_scale;
+        let x0 = snap(center[0] + (sx * reach) as f32 - plate[0] * 0.5);
+        let y0 = snap(center[1] + (sy * reach) as f32 - plate[1] * 0.5);
+        draw.fill([x0, y0, plate[0], plate[1]], 0x66000000);
+        let color = if i == 0 { 0xf0ff6b6b } else { 0xe6ffffff };
+        for (n, c) in label.chars().enumerate() {
+            let Some(rows) = direction_glyph(c) else {
+                continue;
+            };
+            let gx = x0 + (1.0 + 6.0 * n as f32) * unit;
+            for (row, bits) in rows.iter().enumerate() {
+                for col in 0..5 {
+                    if bits & (0x10 >> col) != 0 {
+                        draw.fill(
+                            [
+                                gx + col as f32 * unit,
+                                y0 + (1.0 + row as f32) * unit,
+                                unit,
+                                unit,
+                            ],
+                            color,
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
