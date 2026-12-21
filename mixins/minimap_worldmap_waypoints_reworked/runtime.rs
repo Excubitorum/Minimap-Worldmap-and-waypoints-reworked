@@ -7258,7 +7258,7 @@ pub mod maps {
         fn overview_level(view: &View) -> u8 {
             let scale = (view.span[0] / view.width.max(1) as f64)
                 .max(view.span[1] / view.height.max(1) as f64);
-            let mut level = scale.max(1.).log2().floor().clamp(0., 22.) as u8;
+            let mut level = (scale / 1.8).max(1.).log2().floor().clamp(0., 22.) as u8;
             let visible = view.visible_region();
             while level < 22 {
                 let size = (16_i64 << level) as f64;

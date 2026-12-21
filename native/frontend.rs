@@ -31,9 +31,10 @@ use std::{
 const INFO_TEXT: u32 = 0xffffffff;
 const INFO_MUTED: u32 = 0xffa0a0a0;
 const CHUNK_ACCENT: u32 = 0xffffd45c;
-const MENU_HEADER: f32 = 16.0;
-const MENU_SUBLINE: f32 = 11.0;
-const MENU_ROW: f32 = 16.0;
+const MENU_PAD: f32 = 6.0;
+const MENU_HEADER_PLAIN: f32 = 20.0;
+const MENU_HEADER_WAYPOINT: f32 = 32.0;
+const MENU_ROW: f32 = 18.0;
 const NAME_FORM_HEIGHT: f32 = 126.0;
 const INFO_ROW: f32 = 14.0;
 const INFO_HEADER: f32 = 44.0;
@@ -136,6 +137,22 @@ enum PreviewUpdate {
     Error(String),
 }
 
+struct HoverTooltip {
+    waypoint: Option<(String, u32, WaypointIcon, [f32; 2])>,
+    alpha: f32,
+    last_frame: Instant,
+}
+
+impl Default for HoverTooltip {
+    fn default() -> Self {
+        Self {
+            waypoint: None,
+            alpha: 0.0,
+            last_frame: Instant::now(),
+        }
+    }
+}
+
 struct CachePreview {
     file: String,
     world: String,
@@ -157,6 +174,7 @@ struct CachePreview {
     atlas: Option<Arc<maps::TerrainAtlas>>,
     preview_worker: Option<Arc<Mutex<Preview>>>,
     last_prepare: Instant,
+    hover: HoverTooltip,
 }
 
 impl CachePreview {
@@ -257,6 +275,7 @@ struct State {
     perf_frame_ms: f32,
     perf_update_ms: f32,
     perf_fps: f32,
+    hover: HoverTooltip,
 }
 
 impl Default for State {
@@ -296,6 +315,7 @@ impl Default for State {
             perf_frame_ms: 16.6,
             perf_update_ms: 0.0,
             perf_fps: 60.0,
+            hover: HoverTooltip::default(),
         }
     }
 }
@@ -738,7 +758,7 @@ fn minimap_inner_px(settings: Settings, gui_size: [f32; 2]) -> u32 {
 }
 
 pub fn draw_minimap(
-    controller: &runtime::Controller,
+    _controller: &runtime::Controller,
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
     settings: Settings,
@@ -748,10 +768,6 @@ pub fn draw_minimap(
     }
     let [sw, sh] = draw.size();
     if !settings.enabled {
-        if settings.performance_panel {
-            let st = state();
-            draw_performance_panel(draw, controller, &st, &settings, [6.0, 6.0], [sw, sh]);
-        }
         return;
     }
     let size = minimap_outer_size(settings, [sw, sh]);
@@ -826,12 +842,16 @@ pub fn draw_minimap(
             );
             draw_skull_icon(draw, [px, py], 8.0);
         } else {
-            draw.fill([px - 4.0, py - 4.0, 8.0, 8.0], 0xff101010);
+            let tw = draw.text_width(label);
+            let half_w = waypoint_marker_half_w(false, tw, true);
             draw.fill(
-                [px - 3.0, py - 3.0, 6.0, 6.0],
+                [px - half_w - 1.0, py - 4.0, half_w * 2.0 + 2.0, 8.0],
+                0xff101010,
+            );
+            draw.fill(
+                [px - half_w, py - 3.0, half_w * 2.0, 6.0],
                 0xff00_0000 | (wp.color & 0x00ff_ffff),
             );
-            let tw = draw.text_width(label);
             draw.text(
                 label,
                 [(px - tw * 0.5).round(), py - 3.5],
@@ -868,15 +888,6 @@ pub fn draw_minimap(
         draw.text(&line, [lx, ly], 0xffffffff, true);
         ly += 10.0;
     }
-
-    if settings.performance_panel {
-        let origin = if settings.corner == Corner::TopLeft {
-            [6.0, (sh - 118.0).max(ly + 6.0)]
-        } else {
-            [6.0, 6.0]
-        };
-        draw_performance_panel(draw, controller, &st, &settings, origin, [sw, sh]);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -898,20 +909,23 @@ pub fn draw_screen(
     }
     let settings = controller.settings();
     match st.mode {
-        Mode::Map => draw_map_screen(host, draw, controller, &st, &settings, screen.mouse),
+        Mode::Map => draw_map_screen(host, draw, controller, &mut st, &settings, screen.mouse),
         Mode::Waypoints => draw_waypoints_screen(host, draw, controller, &st, screen.mouse),
         Mode::Name => {
             if let Some(form) = &st.name_form {
-                if form.background == Mode::Waypoints {
+                let is_waypoints = form.background == Mode::Waypoints;
+                if is_waypoints {
                     draw_waypoints_screen(host, draw, controller, &st, screen.mouse);
                 } else {
-                    draw_map_screen(host, draw, controller, &st, &settings, screen.mouse);
+                    draw_map_screen(host, draw, controller, &mut st, &settings, screen.mouse);
                 }
-                draw_name_panel(draw, form, screen.mouse);
+                if let Some(form) = &st.name_form {
+                    draw_name_panel(draw, form, screen.mouse);
+                }
             }
         }
         Mode::Caches => {
-            if let Some(preview) = &st.caches.preview {
+            if let Some(preview) = &mut st.caches.preview {
                 draw_preview_screen(host, draw, preview, screen.mouse);
             } else {
                 draw_cache_catalog(draw, &st, screen.mouse, host.local_player().is_some());
@@ -992,13 +1006,21 @@ pub fn press(
                     rect,
                 );
                 let block = view.block_at(f64::from(screen.mouse[0]), f64::from(screen.mouse[1]));
-                let wp = waypoint_near(&st.waypoints, dim, block);
+                let wp = waypoint_at_screen(
+                    &st.waypoints,
+                    &st.waypoint_labels,
+                    dim,
+                    &view,
+                    rect,
+                    screen.mouse,
+                    |s| host.text_width(&mod_api::Text::literal(s)).unwrap_or(0) as f32,
+                );
                 st.menu = Some(Menu {
                     at: screen.mouse,
-                    block,
+                    block: wp.map_or(block, |w| [w.x, w.z]),
                     dimension: dim,
-                    height: Some(st.player_pos[1].floor() as i32),
-                    height_approximate: false,
+                    height: Some(wp.map_or(st.player_pos[1].floor() as i32, |w| w.y)),
+                    height_approximate: wp.is_none(),
                     waypoint: wp.map(|w| [w.x, w.z]),
                     waypoint_dimension: wp.map(|w| w.dimension),
                 });
@@ -1023,7 +1045,14 @@ pub fn press(
         }
         Mode::Caches => {
             if st.caches.preview.is_some() {
-                preview_press(controller, &mut st, screen.mouse, [width, height], button);
+                preview_press(
+                    host,
+                    controller,
+                    &mut st,
+                    screen.mouse,
+                    [width, height],
+                    button,
+                );
             } else {
                 cache_press(
                     controller,
@@ -1636,7 +1665,7 @@ fn draw_map_screen(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
     controller: &runtime::Controller,
-    st: &State,
+    st: &mut State,
     settings: &Settings,
     mouse: [f32; 2],
 ) {
@@ -1705,15 +1734,24 @@ fn draw_map_screen(
         if !inside([px, py], rect) {
             continue;
         }
-        draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
-        draw.fill(
-            [px - 4.0, py - 4.0, 8.0, 8.0],
-            0xff00_0000 | (wp.color & 0x00ff_ffff),
-        );
         if wp.icon == WaypointIcon::Skull {
+            draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
+            draw.fill(
+                [px - 4.0, py - 4.0, 8.0, 8.0],
+                0xff00_0000 | (wp.color & 0x00ff_ffff),
+            );
             draw_skull_icon(draw, [px, py], 8.0);
         } else {
             let tw = draw.text_width(label);
+            let half_w = waypoint_marker_half_w(false, tw, false);
+            draw.fill(
+                [px - half_w - 1.0, py - 5.0, half_w * 2.0 + 2.0, 10.0],
+                0xff101010,
+            );
+            draw.fill(
+                [px - half_w, py - 4.0, half_w * 2.0, 8.0],
+                0xff00_0000 | (wp.color & 0x00ff_ffff),
+            );
             draw.text(
                 label,
                 [(px - tw * 0.5).round(), py - 4.0],
@@ -1722,6 +1760,19 @@ fn draw_map_screen(
             );
         }
     }
+
+    // Smoothly display hovered waypoint's full name.
+    update_and_draw_waypoint_hover(
+        draw,
+        &mut st.hover,
+        &st.waypoints,
+        &st.waypoint_labels,
+        dim,
+        &view,
+        rect,
+        mouse,
+        st.menu.is_none() && st.info.is_none() && st.share.is_none(),
+    );
 
     // Player marker (converted between Overworld/Nether) or edge arrow.
     let converted = runtime::portal_coordinates(st.actual_dimension, dim, st.player_pos)
@@ -1824,10 +1875,19 @@ fn draw_map_screen(
     } else {
         String::new()
     };
+    let coords_line = format!("{coords}{nether}");
     draw.text(
-        &format!("{coords}{nether}"),
+        &coords_line,
         [footer[0] + 6.0, footer[1] + 6.0],
         0xffffffff,
+        true,
+    );
+    let zoom_text = format_zoom(st.camera.zoom);
+    let zoom_x = footer[0] + 6.0 + draw.text_width(&coords_line) + 12.0;
+    draw.text(
+        &zoom_text,
+        [zoom_x.round(), footer[1] + 6.0],
+        0xffa8d4ff,
         true,
     );
     if inside(mouse, rect) {
@@ -1871,7 +1931,7 @@ fn draw_map_screen(
 
     // Context menu / chunk info / notice.
     if let Some(menu) = st.menu {
-        draw_context_menu(host, draw, menu, mouse, false);
+        draw_context_menu(host, draw, menu, &st.waypoints, mouse, false);
     }
     if let Some(info) = st.info {
         draw_info_modal(draw, info, &st.info_scroll, mouse);
@@ -2299,38 +2359,69 @@ fn draw_context_menu(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
     menu: Menu,
+    waypoints: &[Waypoint],
     mouse: [f32; 2],
     preview: bool,
 ) {
     let items = menu_items(menu, preview);
-    let (rect, rows) = menu_layout(host, draw.size(), menu, &items);
+    let (wp_header, coords_line) = menu_header(menu, waypoints);
+    let (rect, rows, header_h) = menu_layout(host, draw.size(), menu, &items, waypoints);
     vanilla_popup(draw, rect);
-    let title = format!("X {}  Z {}", menu.block[0], menu.block[1]);
-    draw.text(&title, [rect[0] + 8.0, rect[1] + 5.0], 0xffffffff, true);
+    let max_header_w = (rect[2] - 16.0).max(20.0);
+    if let Some((name, color, icon)) = wp_header {
+        if icon == WaypointIcon::Skull {
+            draw_skull_icon(draw, [rect[0] + 12.0, rect[1] + 10.0], 8.0);
+        } else {
+            draw.fill([rect[0] + 8.0, rect[1] + 6.0, 8.0, 8.0], 0xff101010);
+            draw.fill(
+                [rect[0] + 9.0, rect[1] + 7.0, 6.0, 6.0],
+                0xff00_0000 | (color & 0x00ff_ffff),
+            );
+        }
+        let fitted_name = fit_text(name, (max_header_w - 14.0).max(16.0), |s| {
+            draw.text_width(s)
+        });
+        draw.text(
+            &fitted_name,
+            [rect[0] + 20.0, rect[1] + 6.0],
+            0xffffffff,
+            true,
+        );
+        let fitted_coords = fit_text(&coords_line, max_header_w, |s| draw.text_width(s));
+        draw.text(
+            &fitted_coords,
+            [rect[0] + 8.0, rect[1] + 18.0],
+            INFO_MUTED,
+            true,
+        );
+    } else {
+        let fitted_coords = fit_text(&coords_line, max_header_w, |s| draw.text_width(s));
+        draw.text(
+            &fitted_coords,
+            [rect[0] + 8.0, rect[1] + 6.0],
+            0xffffffff,
+            true,
+        );
+    }
     draw.fill(
         [
-            rect[0] + 4.0,
-            rect[1] + MENU_HEADER - 1.0,
-            rect[2] - 8.0,
+            rect[0] + MENU_PAD,
+            rect[1] + header_h,
+            rect[2] - MENU_PAD * 2.0,
             1.0,
         ],
-        0x60ffffff,
+        0x55ffffff,
     );
     for ((label, action), row) in items.iter().zip(rows) {
-        button_background(
-            draw,
-            [row[0], row[1], row[2], row[3] - 1.0],
-            true,
-            inside(mouse, row),
-        );
+        button_background(draw, row, true, inside(mouse, row));
         paint_icon(
             draw,
             action_icon(*action),
-            [row[0] + 4.0, row[1] + 2.0],
+            [row[0] + 5.0, row[1] + 3.0],
             true,
         );
-        let text = fit_text(label, row[2] - 23.0, |s| draw.text_width(s));
-        draw.text(&text, [row[0] + 18.0, row[1] + 3.0], 0xffffffff, true);
+        let text = fit_text(label, (row[2] - 24.0).max(0.0), |s| draw.text_width(s));
+        draw.text(&text, [row[0] + 19.0, row[1] + 4.0], 0xffffffff, true);
     }
 }
 
@@ -2790,7 +2881,7 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, st: &State, mouse: [f32; 2], i
 fn draw_preview_screen(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
-    preview: &CachePreview,
+    preview: &mut CachePreview,
     mouse: [f32; 2],
 ) {
     let [sw, sh] = draw.size();
@@ -2834,15 +2925,24 @@ fn draw_preview_screen(
         if !inside([px, py], rect) {
             continue;
         }
-        draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
-        draw.fill(
-            [px - 4.0, py - 4.0, 8.0, 8.0],
-            0xff00_0000 | (wp.color & 0x00ff_ffff),
-        );
         if wp.icon == WaypointIcon::Skull {
+            draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
+            draw.fill(
+                [px - 4.0, py - 4.0, 8.0, 8.0],
+                0xff00_0000 | (wp.color & 0x00ff_ffff),
+            );
             draw_skull_icon(draw, [px, py], 8.0);
         } else {
             let tw = draw.text_width(label);
+            let half_w = waypoint_marker_half_w(false, tw, false);
+            draw.fill(
+                [px - half_w - 1.0, py - 5.0, half_w * 2.0 + 2.0, 10.0],
+                0xff101010,
+            );
+            draw.fill(
+                [px - half_w, py - 4.0, half_w * 2.0, 8.0],
+                0xff00_0000 | (wp.color & 0x00ff_ffff),
+            );
             draw.text(
                 label,
                 [(px - tw * 0.5).round(), py - 4.0],
@@ -2851,6 +2951,17 @@ fn draw_preview_screen(
             );
         }
     }
+    update_and_draw_waypoint_hover(
+        draw,
+        &mut preview.hover,
+        &preview.waypoints,
+        &preview.labels,
+        preview.dimension,
+        &view,
+        rect,
+        mouse,
+        preview.menu.is_none() && preview.info.is_none() && preview.form.is_none(),
+    );
     draw_button(
         draw,
         ButtonIcon::Back,
@@ -2881,15 +2992,23 @@ fn draw_preview_screen(
         32.0,
         u32::MAX,
     );
+    let zoom_text = format_zoom(preview.camera.zoom);
+    let zoom_w = draw.text_width(&zoom_text);
     let text = preview.error.as_deref().unwrap_or(&preview.name);
     draw.text(
-        &fit_text(text, sw - 12.0, |s| draw.text_width(s)),
+        &fit_text(text, (sw - zoom_w - 24.0).max(20.0), |s| draw.text_width(s)),
         [6.0, footer[1] + 7.0],
         0xffffffff,
         true,
     );
+    draw.text(
+        &zoom_text,
+        [(sw - zoom_w - 6.0).round(), footer[1] + 7.0],
+        0xffa8d4ff,
+        true,
+    );
     if let Some(menu) = preview.menu {
-        draw_context_menu(host, draw, menu, mouse, true);
+        draw_context_menu(host, draw, menu, &preview.waypoints, mouse, true);
     }
     if let Some(info) = preview.info {
         draw_info_modal(draw, info, &preview.info_scroll, mouse);
@@ -2944,7 +3063,7 @@ fn handle_menu_click(
     size: [f32; 2],
 ) {
     let items = menu_items(menu, false);
-    let (_, rows) = menu_layout(host, size, menu, &items);
+    let (_, rows, _) = menu_layout(host, size, menu, &items, &st.waypoints);
     for ((_, action), row) in items.iter().zip(rows) {
         if !inside(mouse, row) {
             continue;
@@ -3381,10 +3500,12 @@ fn open_preview(
         atlas: None,
         preview_worker: None,
         last_prepare: Instant::now(),
+        hover: HoverTooltip::default(),
     });
 }
 
 fn preview_press(
+    host: &dyn ClientHost,
     _controller: &runtime::Controller,
     st: &mut State,
     mouse: [f32; 2],
@@ -3410,14 +3531,23 @@ fn preview_press(
         let rect = map_rect(sw, sh);
         let view = large_view(0, preview.dimension, preview.layer(), &preview.camera, rect);
         let block = view.block_at(f64::from(mouse[0]), f64::from(mouse[1]));
+        let wp = waypoint_at_screen(
+            &preview.waypoints,
+            &preview.labels,
+            preview.dimension,
+            &view,
+            rect,
+            mouse,
+            |s| host.text_width(&mod_api::Text::literal(s)).unwrap_or(0) as f32,
+        );
         preview.menu = Some(Menu {
             at: mouse,
-            block,
+            block: wp.map_or(block, |w| [w.x, w.z]),
             dimension: preview.dimension,
-            height: None,
-            height_approximate: true,
-            waypoint: None,
-            waypoint_dimension: None,
+            height: wp.map(|w| w.y),
+            height_approximate: wp.is_none(),
+            waypoint: wp.map(|w| [w.x, w.z]),
+            waypoint_dimension: wp.map(|w| w.dimension),
         });
     }
 }
@@ -3805,40 +3935,209 @@ fn action_icon(action: MenuAction) -> ButtonIcon {
     }
 }
 
+fn waypoint_marker_half_w(is_skull: bool, label_w: f32, compact: bool) -> f32 {
+    if is_skull {
+        4.0
+    } else if compact {
+        ((label_w.ceil() + 2.0).max(6.0) * 0.5).ceil()
+    } else {
+        ((label_w.ceil() + 4.0).max(8.0) * 0.5).ceil()
+    }
+}
+
+fn format_zoom(bpp: f64) -> String {
+    let mag = 1.0 / bpp.max(1e-6);
+    if mag >= 10.0 {
+        format!("{mag:.0}x")
+    } else if mag >= 1.0 {
+        format!("{mag:.1}x")
+    } else if mag >= 0.1 {
+        format!("{mag:.2}x")
+    } else {
+        format!("{mag:.3}x")
+    }
+}
+
+fn waypoint_at_screen<'a>(
+    waypoints: &'a [Waypoint],
+    labels: &[String],
+    dim: Dimension,
+    view: &View,
+    rect: [f32; 4],
+    mouse: [f32; 2],
+    measure: impl Fn(&str) -> f32,
+) -> Option<&'a Waypoint> {
+    if !inside(mouse, rect) {
+        return None;
+    }
+    let mut best: Option<(f32, &'a Waypoint)> = None;
+    for (wp, label) in waypoints.iter().zip(labels) {
+        if wp.dimension != dim {
+            continue;
+        }
+        let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
+        let [px, py] = [(sp[0] as f32).round(), (sp[1] as f32).round()];
+        if !inside([px, py], rect) {
+            continue;
+        }
+        let half_w =
+            waypoint_marker_half_w(wp.icon == WaypointIcon::Skull, measure(label), false) + 3.0;
+        let half_h = 7.0;
+        let dx = (mouse[0] - px).abs();
+        let dy = (mouse[1] - py).abs();
+        if dx <= half_w && dy <= half_h {
+            let dist = dx * dx + dy * dy;
+            if best.is_none_or(|(best_d, _)| dist < best_d) {
+                best = Some((dist, wp));
+            }
+        }
+    }
+    best.map(|(_, wp)| wp)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_and_draw_waypoint_hover(
+    draw: &mut dyn DrawContext,
+    hover: &mut HoverTooltip,
+    waypoints: &[Waypoint],
+    labels: &[String],
+    dim: Dimension,
+    view: &View,
+    rect: [f32; 4],
+    mouse: [f32; 2],
+    active: bool,
+) {
+    let now = Instant::now();
+    let dt = (now - hover.last_frame).as_secs_f32().clamp(0.0, 0.1);
+    hover.last_frame = now;
+    let hit = if active {
+        waypoint_at_screen(waypoints, labels, dim, view, rect, mouse, |s| {
+            draw.text_width(s)
+        })
+    } else {
+        None
+    };
+    if let Some(wp) = hit {
+        let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
+        let anchor = [(sp[0] as f32).round(), (sp[1] as f32).round()];
+        hover.waypoint = Some((wp.name.clone(), wp.color, wp.icon, anchor));
+        hover.alpha = (hover.alpha + dt * 8.0).min(1.0);
+    } else {
+        hover.alpha = (hover.alpha - dt * 8.0).max(0.0);
+        if hover.alpha <= 0.005 {
+            hover.waypoint = None;
+        }
+    }
+    let Some((name, color, icon, anchor)) = &hover.waypoint else {
+        return;
+    };
+    if hover.alpha <= 0.02 || name.is_empty() {
+        return;
+    }
+    let ease = hover.alpha * hover.alpha * (3.0 - 2.0 * hover.alpha);
+    let tw = draw.text_width(name);
+    let badge_w = 10.0;
+    let pad_x = 6.0;
+    let box_w = (tw + badge_w + pad_x * 2.0 + 2.0)
+        .min((rect[2] - 8.0).max(32.0))
+        .ceil();
+    let box_h = 16.0;
+    let lift = (1.0 - ease) * 3.0;
+    let bx = (anchor[0] - box_w * 0.5)
+        .clamp(
+            rect[0] + 4.0,
+            (rect[0] + rect[2] - box_w - 4.0).max(rect[0] + 4.0),
+        )
+        .round();
+    let mut by = (anchor[1] - 8.0 - box_h - lift).round();
+    if by < rect[1] + 4.0 {
+        by = (anchor[1] + 9.0 + lift).round();
+    }
+    let bg_a = ((ease * 224.0).round() as u32).clamp(0, 255);
+    let border_a = ((ease * 200.0).round() as u32).clamp(0, 255);
+    let text_a = ((ease * 255.0).round() as u32).clamp(0, 255);
+    let bg = (bg_a << 24) | 0x0010_151d;
+    let accent = (border_a << 24) | (*color & 0x00ff_ffff);
+    draw.fill([bx, by, box_w, box_h], bg);
+    draw.fill([bx, by, box_w, 1.0], accent);
+    draw.fill([bx, by + box_h - 1.0, box_w, 1.0], accent);
+    draw.fill([bx, by, 1.0, box_h], accent);
+    draw.fill([bx + box_w - 1.0, by, 1.0, box_h], accent);
+    if *icon == WaypointIcon::Skull {
+        if ease >= 0.35 {
+            draw_skull_icon(draw, [bx + pad_x + 4.0, by + box_h * 0.5], 8.0);
+        }
+    } else {
+        draw.fill(
+            [bx + pad_x + 1.0, by + 5.0, 6.0, 6.0],
+            (text_a << 24) | (*color & 0x00ff_ffff),
+        );
+    }
+    if text_a >= 24 {
+        let fitted = fit_text(name, (box_w - badge_w - pad_x * 2.0).max(8.0), |s| {
+            draw.text_width(s)
+        });
+        draw.text(
+            &fitted,
+            [bx + pad_x + badge_w, by + 4.0],
+            (text_a << 24) | 0x00ff_ffff,
+            true,
+        );
+    }
+}
+
+fn menu_header(menu: Menu, waypoints: &[Waypoint]) -> (Option<(&str, u32, WaypointIcon)>, String) {
+    if let Some([wx, wz]) = menu.waypoint
+        && let Some(dim) = menu.waypoint_dimension
+        && let Some(wp) = waypoints
+            .iter()
+            .find(|w| w.dimension == dim && w.x == wx && w.z == wz)
+    {
+        return (
+            Some((wp.name.as_str(), wp.color, wp.icon)),
+            format!("X {}  Y {}  Z {}", wp.x, wp.y, wp.z),
+        );
+    }
+    (None, format!("X {}  Z {}", menu.block[0], menu.block[1]))
+}
+
 fn menu_layout(
     host: &dyn ClientHost,
     [sw, sh]: [f32; 2],
     menu: Menu,
     items: &[(&'static str, MenuAction)],
-) -> ([f32; 4], Vec<[f32; 4]>) {
-    let mut width = 148.0_f32;
-    for (label, _) in items {
-        width = width.max(
-            host.text_width(&mod_api::Text::literal(*label))
-                .unwrap_or(0) as f32
-                + 32.0,
-        );
+    waypoints: &[Waypoint],
+) -> ([f32; 4], Vec<[f32; 4]>, f32) {
+    let measure = |s: &str| host.text_width(&mod_api::Text::literal(s)).unwrap_or(0) as f32;
+    let (wp_header, coords_line) = menu_header(menu, waypoints);
+    let mut width = 164.0_f32.max(measure(&coords_line) + 20.0);
+    if let Some((name, _, _)) = wp_header {
+        width = width.max(measure(name) + 32.0);
     }
-    let height = MENU_HEADER + items.len() as f32 * MENU_ROW + 6.0;
-    let x = menu.at[0].min(sw - width - 4.0).max(4.0);
-    let y = menu.at[1].min(sh - height - 4.0).max(4.0);
+    for (label, _) in items {
+        width = width.max(measure(label) + 40.0);
+    }
+    width = width.min((sw - 12.0).max(164.0)).ceil();
+    let header_h = if wp_header.is_some() {
+        MENU_HEADER_WAYPOINT
+    } else {
+        MENU_HEADER_PLAIN
+    };
+    let rows_top = header_h + 4.0;
+    let height = (rows_top + items.len() as f32 * MENU_ROW + MENU_PAD).ceil();
+    let x = menu.at[0].min(sw - width - 6.0).max(6.0).round();
+    let y = menu.at[1].min(sh - height - 6.0).max(6.0).round();
     let rows = (0..items.len())
         .map(|i| {
             [
-                x + 4.0,
-                y + MENU_HEADER + i as f32 * MENU_ROW,
-                width - 8.0,
-                MENU_ROW,
+                x + MENU_PAD,
+                y + rows_top + i as f32 * MENU_ROW,
+                width - MENU_PAD * 2.0,
+                16.0,
             ]
         })
         .collect();
-    ([x, y, width, height], rows)
-}
-
-fn waypoint_near(waypoints: &[Waypoint], dim: Dimension, block: [i32; 2]) -> Option<&Waypoint> {
-    waypoints.iter().find(|wp| {
-        wp.dimension == dim && (wp.x - block[0]).abs() <= 4 && (wp.z - block[1]).abs() <= 4
-    })
+    ([x, y, width, height], rows, header_h)
 }
 
 fn localized_biome(host: &dyn ClientHost, id: &str) -> String {
@@ -3871,4 +4170,69 @@ fn fit_text(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String
         out.push('…');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_zoom_scales_cleanly_across_zoom_range() {
+        assert_eq!(format_zoom(1.0), "1.0x");
+        assert_eq!(format_zoom(0.5), "2.0x");
+        assert_eq!(format_zoom(0.1), "10x");
+        assert_eq!(format_zoom(2.0), "0.50x");
+        assert_eq!(format_zoom(4.0), "0.25x");
+    }
+
+    #[test]
+    fn two_letter_waypoint_label_expands_marker_frame_width() {
+        let one_letter = waypoint_marker_half_w(false, 5.0, false);
+        let two_letters = waypoint_marker_half_w(false, 12.0, false);
+        assert_eq!(one_letter, 5.0);
+        assert!(two_letters * 2.0 >= 14.0);
+        let compact_two = waypoint_marker_half_w(false, 11.0, true);
+        assert!(compact_two * 2.0 >= 13.0);
+    }
+
+    #[test]
+    fn waypoint_at_screen_selects_markers_when_zoomed_out() {
+        let wp = Waypoint {
+            world: "save:test".into(),
+            name: "Base Camp".into(),
+            dimension: Dimension::Overworld,
+            x: 100,
+            y: 64,
+            z: -40,
+            color: 0xffaa00,
+            icon: WaypointIcon::Letter,
+            biome: None,
+            show_3d: true,
+        };
+        let rect = [0.0, 0.0, 800.0, 400.0];
+        let view = View {
+            session: 1,
+            dimension: Dimension::Overworld,
+            layer: Layer::Surface,
+            center: [100.0, -40.0],
+            span: [3200.0, 1600.0], // 4 blocks per pixel
+            width: 800,
+            height: 400,
+            angle: 0.0,
+            round: false,
+            large: true,
+        };
+        // Marker sits at screen center (400, 200). Clicking 4px away = 16 blocks away!
+        let hit = waypoint_at_screen(
+            std::slice::from_ref(&wp),
+            &["BC".to_owned()],
+            Dimension::Overworld,
+            &view,
+            rect,
+            [404.0, 202.0],
+            |s| s.len() as f32 * 6.0,
+        );
+        assert!(hit.is_some());
+        assert_eq!(hit.unwrap().name, "Base Camp");
+    }
 }

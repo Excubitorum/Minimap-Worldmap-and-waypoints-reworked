@@ -4235,6 +4235,10 @@
       "hash": "9e2e62e8c2e1a71eb26ebe98b83582f7"
     },
     {
+      "id": "type:text::TextStyle.hover",
+      "hash": "f0ce3ffa15bd222dd79df0d4d6dffae6"
+    },
+    {
       "id": "type:text::TextStyle.metadata",
       "hash": "f7d206f7353a9a20b19f1b32a4bc7c4e"
     },
