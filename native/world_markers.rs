@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use crate::runtime::{self, Dimension, Waypoint, minimap::Settings, tr};
+use crate::{
+    appearance,
+    runtime::{self, Dimension, Waypoint, minimap::Settings, tr},
+};
 use mod_api::{ClientHost, DrawContext};
 use std::sync::{Arc, Mutex};
 
@@ -113,12 +116,13 @@ pub(crate) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings: 
             f64::from(waypoint.y) + 1.5,
             f64::from(waypoint.z) + 0.5,
         ];
-        let Some([x, y]) = project(&camera, world, [width, height]) else {
+        let Some([raw_x, raw_y]) = project(&camera, world, [width, height]) else {
             continue;
         };
-        if x < -8.0 || y < -8.0 || x > width + 8.0 || y > height + 8.0 {
+        if raw_x < -8.0 || raw_y < -8.0 || raw_x > width + 8.0 || raw_y > height + 8.0 {
             continue;
         }
+        let (x, y) = (raw_x.round(), raw_y.round());
         let marker_width = if waypoint.icon == runtime::WaypointIcon::Letter {
             (draw.text_width(letter) + 4.).max(10.)
         } else {
@@ -133,7 +137,9 @@ pub(crate) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings: 
             0xff00_0000 | (waypoint.color & 0x00ff_ffff),
         );
         if waypoint.icon == runtime::WaypointIcon::Skull {
-            runtime::draw_waypoint_skull([x, y], 9.5, |rect, color| draw.fill(rect, color));
+            if !appearance::skull_icon(draw, [x, y], 8.0) {
+                runtime::draw_waypoint_skull([x, y], 8.0, |rect, color| draw.fill(rect, color));
+            }
         } else {
             draw.text(
                 letter,

@@ -14,3 +14,6 @@ target/
 # Generated Python bytecode
 __pycache__/
 *.pyc
+
+# Local Horizon SDK cache
+.horizon/

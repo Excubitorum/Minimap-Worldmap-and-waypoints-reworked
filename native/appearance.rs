@@ -3,17 +3,24 @@
 use crate::{
     palette::{decode_texture, pixel_rgba, texture_resource},
     runtime::{
-        Dimension, MOD_ID,
+        self, Dimension, MOD_ID,
         maps::Portal,
         minimap::{ArrowStyle, PlayerMarkerKind, Settings, SpearStyle},
     },
 };
 use mod_api::{ClientHost, DrawContext, Identifier, ItemKey, PackType, TextureAtlasRegistration};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard, OnceLock},
+};
 
 const BUTTON: &str = "gui/sprites/widget/button";
 const ICON_SIZE: usize = 16;
 const PORTAL_SPRITES: [&str; 4] = ["nether_portal", "end_frame", "end_portal", "end_gateway"];
+const BUTTON_ICON_SPRITES: [&str; 16] = [
+    "add", "back", "edit", "delete", "view", "save", "cancel", "cache", "refresh", "previous",
+    "next", "move", "copy", "teleport", "toggle", "info",
+];
 
 pub(crate) fn atlas() -> TextureAtlasRegistration {
     let id = Identifier::from_parts(MOD_ID, "map_icons").expect("valid map atlas id");
@@ -24,7 +31,10 @@ pub(crate) fn atlas() -> TextureAtlasRegistration {
 }
 
 struct Image {
-    info: png::OutputInfo,
+    width: u32,
+    height: u32,
+    line_size: usize,
+    samples: usize,
     pixels: Vec<u8>,
 }
 
@@ -32,13 +42,18 @@ impl Image {
     fn load(host: &dyn ClientHost, path: &str) -> Option<Self> {
         let bytes = host.resource(PackType::ClientResources, &texture_resource(path)?)?;
         let (info, pixels) = decode_texture(&bytes)?;
-        Some(Self { info, pixels })
+        Some(Self {
+            width: info.width,
+            height: info.height,
+            line_size: info.line_size,
+            samples: info.color_type.samples(),
+            pixels,
+        })
     }
 
     fn rgba(&self, x: u32, y: u32) -> [u8; 4] {
-        let samples = self.info.color_type.samples();
-        let index = y as usize * self.info.line_size + x as usize * samples;
-        pixel_rgba(&self.pixels[index..index + samples])
+        let index = y as usize * self.line_size + x as usize * self.samples;
+        pixel_rgba(&self.pixels[index..index + self.samples])
     }
 }
 
@@ -49,7 +64,12 @@ struct AtlasIcon {
 
 impl AtlasIcon {
     fn draw(&self, draw: &mut dyn DrawContext, dst: [f32; 4]) -> bool {
-        self.draw_crop(draw, dst, [0., 0., 1., 1.])
+        self.draw_tinted(draw, dst, None)
+    }
+
+    fn draw_tinted(&self, draw: &mut dyn DrawContext, dst: [f32; 4], tint: Option<u32>) -> bool {
+        let [w, h] = self.size.map(|v| v as f32);
+        draw.sprite(&self.name, [0., 0., w, h], dst, tint)
     }
 
     fn draw_crop(&self, draw: &mut dyn DrawContext, dst: [f32; 4], crop: [f32; 4]) -> bool {
@@ -108,7 +128,7 @@ fn item_pixels(
         let y = index / ICON_SIZE;
         // Pixel art stays crisp at high pack resolutions. Read only the first
         // square if a pack uses an animated strip for the inventory sprite.
-        let side = image.info.width.min(image.info.height);
+        let side = image.width.min(image.height);
         let sample = |p: usize| ((p * 2 + 1) as u32 * side / (2 * ICON_SIZE as u32)).min(side - 1);
         let [r, g, b, a] = image.rgba(sample(x), sample(y));
         let shade = |value, tint| (u16::from(value) * u16::from(tint) / 255) as u8;
@@ -168,7 +188,7 @@ impl Default for FrameColors {
 }
 
 fn frame_colors(image: &Image) -> FrameColors {
-    let [w, h] = [image.info.width, image.info.height];
+    let [w, h] = [image.width, image.height];
     let read = |x, y| {
         let [r, g, b, a] = image.rgba(x, y);
         (a != 0).then_some(u32::from_be_bytes([a, r, g, b]))
@@ -186,10 +206,29 @@ fn frame_colors(image: &Image) -> FrameColors {
 struct Appearance {
     grass: Option<ItemKey>,
     icons: [Option<AtlasIcon>; PORTAL_SPRITES.len()],
+    biomes: BTreeMap<&'static str, AtlasIcon>,
+    unknown_biome: Option<AtlasIcon>,
+    skull: Option<AtlasIcon>,
+    buttons: BTreeMap<&'static str, AtlasIcon>,
     arrows: [Option<MarkerIcon>; ArrowStyle::ALL.len()],
     spears: [Option<MarkerIcon>; SpearStyle::ALL.len()],
     frame: FrameColors,
     button: bool,
+}
+
+fn load_atlas_icon(
+    host: &dyn ClientHost,
+    atlas: &TextureAtlasRegistration,
+    path: &str,
+    clamp_animated: bool,
+) -> Option<AtlasIcon> {
+    let sprite = atlas.sprite_name(&Identifier::from_parts(MOD_ID, path).ok()?);
+    let [w, h] = host.gui_sprite(&sprite)?.size;
+    let height = if clamp_animated { h.min(w) } else { h };
+    Some(AtlasIcon {
+        name: sprite.to_string(),
+        size: [w, height],
+    })
 }
 
 fn resources() -> MutexGuard<'static, Appearance> {
@@ -203,16 +242,24 @@ fn resources() -> MutexGuard<'static, Appearance> {
 pub(crate) fn refresh(host: &dyn ClientHost) {
     let atlas = atlas();
     let icons = PORTAL_SPRITES.map(|path| {
-        let sprite = atlas.sprite_name(&Identifier::from_parts(MOD_ID, path).ok()?);
-        let [w, h] = host.gui_sprite(&sprite)?.size;
         // The portal has square animation frames. If an atlas passes
         // through the strip, use its first frame instead of squeezing it.
-        let height = if path == "nether_portal" { h.min(w) } else { h };
-        Some(AtlasIcon {
-            name: sprite.to_string(),
-            size: [w, height],
-        })
+        load_atlas_icon(host, &atlas, path, path == "nether_portal")
     });
+    let mut biomes = BTreeMap::new();
+    for &name in runtime::BIOME_ICON_IDS {
+        if let Some(icon) = load_atlas_icon(host, &atlas, &format!("mwwr_biome/{name}"), false) {
+            biomes.insert(name, icon);
+        }
+    }
+    let unknown_biome = load_atlas_icon(host, &atlas, "mwwr_biome/unknown", false);
+    let skull = load_atlas_icon(host, &atlas, "mwwr_icon/skull", false);
+    let mut buttons = BTreeMap::new();
+    for &name in &BUTTON_ICON_SPRITES {
+        if let Some(icon) = load_atlas_icon(host, &atlas, &format!("mwwr_icon/btn_{name}"), false) {
+            buttons.insert(name, icon);
+        }
+    }
     let grass = Identifier::parse("minecraft:grass_block")
         .ok()
         .and_then(|id| host.item_key(&id));
@@ -227,6 +274,10 @@ pub(crate) fn refresh(host: &dyn ClientHost) {
     *resources() = Appearance {
         grass,
         icons,
+        biomes,
+        unknown_biome,
+        skull,
+        buttons,
         arrows,
         spears,
         frame,
@@ -234,26 +285,76 @@ pub(crate) fn refresh(host: &dyn ClientHost) {
     };
 }
 
+pub fn biome_icon(
+    draw: &mut dyn DrawContext,
+    biome: Option<&str>,
+    at: [f32; 2],
+    size: f32,
+) -> bool {
+    let appearance = resources();
+    let key = runtime::biome_icon_id(biome);
+    let icon = appearance
+        .biomes
+        .get(key)
+        .or(appearance.unknown_biome.as_ref());
+    let side = size.round();
+    icon.is_some_and(|icon| icon.draw(draw, [at[0].round(), at[1].round(), side, side]))
+}
+
+pub fn skull_icon(draw: &mut dyn DrawContext, center: [f32; 2], size: f32) -> bool {
+    let appearance = resources();
+    let side = size.round();
+    appearance.skull.as_ref().is_some_and(|icon| {
+        icon.draw(
+            draw,
+            [
+                (center[0] - side * 0.5).round(),
+                (center[1] - side * 0.5).round(),
+                side,
+                side,
+            ],
+        )
+    })
+}
+
+pub fn button_icon(
+    draw: &mut dyn DrawContext,
+    name: &str,
+    at: [f32; 2],
+    size: f32,
+    enabled: bool,
+) -> bool {
+    let appearance = resources();
+    let tint = (!enabled).then_some(0xff888888);
+    let side = size.round();
+    appearance.buttons.get(name).is_some_and(|icon| {
+        icon.draw_tinted(draw, [at[0].round(), at[1].round(), side, side], tint)
+    })
+}
+
 pub fn dimension_icon(draw: &mut dyn DrawContext, dimension: Dimension, at: [f32; 2]) -> bool {
     let appearance = resources();
-    let [x, y] = at;
+    let [x, y] = [at[0].round(), at[1].round()];
     match dimension {
         Dimension::Player => false,
         Dimension::Overworld => appearance
             .grass
-            .is_some_and(|item| draw.item(item, at, 16.)),
+            .is_some_and(|item| draw.item(item, [x, y], 16.)),
         Dimension::Nether => appearance.icons[0].as_ref().is_some_and(|icon| {
             draw.fill([x + 1., y, 14., 16.], 0xff20172a);
-            icon.draw(draw, [x + 3., y + 2., 10., 12.])
+            icon.draw_crop(
+                draw,
+                [x + 3., y + 2., 10., 12.],
+                [3. / 16., 2. / 16., 10. / 16., 12. / 16.],
+            )
         }),
-        Dimension::End => appearance.icons[1].as_ref().is_some_and(|icon| {
-            draw.fill([x, y, 16., 16.], 0xff191724);
-            icon.draw(draw, [x + 1., y + 1., 14., 14.])
-        }),
+        Dimension::End => appearance.icons[1]
+            .as_ref()
+            .is_some_and(|icon| icon.draw(draw, [x, y, 16., 16.])),
     }
 }
 
-pub fn portal_marker(draw: &mut dyn DrawContext, kind: Portal, [x, y]: [f32; 2]) -> bool {
+pub fn portal_marker(draw: &mut dyn DrawContext, kind: Portal, [raw_x, raw_y]: [f32; 2]) -> bool {
     let appearance = resources();
     let index = match kind {
         Portal::Nether => 0,
@@ -263,25 +364,34 @@ pub fn portal_marker(draw: &mut dyn DrawContext, kind: Portal, [x, y]: [f32; 2])
     let Some(icon) = appearance.icons[index].as_ref() else {
         return false;
     };
+    let [x, y] = [raw_x.round(), raw_y.round()];
     let border = 0xff15121c;
     match kind {
         Portal::Nether => {
             draw.fill([x - 4., y - 6., 8., 12.], border);
-            icon.draw(draw, [x - 3., y - 5., 6., 10.])
+            icon.draw_crop(
+                draw,
+                [x - 3., y - 5., 6., 10.],
+                [5. / 16., 3. / 16., 6. / 16., 10. / 16.],
+            )
         }
         Portal::End => {
             draw.fill([x - 5., y - 5., 10., 10.], border);
             draw.fill([x - 4., y - 4., 8., 8.], 0xffc7ce96);
-            icon.draw(draw, [x - 3., y - 3., 6., 6.])
+            icon.draw_crop(
+                draw,
+                [x - 3., y - 3., 6., 6.],
+                [5. / 16., 5. / 16., 6. / 16., 6. / 16.],
+            )
         }
         Portal::Gateway => {
             draw.quad([[x, y - 6.], [x + 6., y], [x, y + 6.], [x - 6., y]], border);
             for (row, width) in [2., 4., 6., 8., 6., 4., 2.].into_iter().enumerate() {
-                let src_x = (8. - width) / 16.;
+                let src_x = (16. - width) / 32.;
                 let _ = icon.draw_crop(
                     draw,
-                    [x - width / 2., y - 3.5 + row as f32, width, 1.],
-                    [src_x, row as f32 / 7., width / 8., 1. / 7.],
+                    [x - width / 2., y - 3. + row as f32, width, 1.],
+                    [src_x, (4. + row as f32) / 16., width / 16., 1. / 16.],
                 );
             }
             true
@@ -388,13 +498,10 @@ mod tests {
         let mut pixels = [0x10, 0x20, 0x30, 255].repeat(9);
         pixels[16..20].copy_from_slice(&[0x73, 0x95, 0xb7, 255]);
         let image = Image {
-            info: png::OutputInfo {
-                width: 3,
-                height: 3,
-                color_type: png::ColorType::Rgba,
-                bit_depth: png::BitDepth::Eight,
-                line_size: 12,
-            },
+            width: 3,
+            height: 3,
+            line_size: 12,
+            samples: 4,
             pixels,
         };
         let theme = frame_colors(&image);

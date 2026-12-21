@@ -9,9 +9,9 @@ use crate::{
     appearance::{self, MarkerShade},
     runtime::{
         self, Dimension, ListScroll, ListScrollbar, ScreenRequest, Waypoint, WaypointIcon,
-        container::{self, Compatibility},
+        container::Compatibility,
         maps::{
-            self, Camera, Layer, LodKey, Portal, Preview, PreviewDimension, View, chunk_region,
+            self, Camera as MapCamera, Layer, Preview, PreviewDimension, View, chunk_region,
             edge_indicator, map_coordinates,
         },
         minimap::{Corner, DirectionStyle, Settings},
@@ -31,9 +31,10 @@ use std::{
 const INFO_TEXT: u32 = 0xffffffff;
 const INFO_MUTED: u32 = 0xffa0a0a0;
 const CHUNK_ACCENT: u32 = 0xffffd45c;
-const MENU_HEADER: f32 = 16.0;
-const MENU_SUBLINE: f32 = 11.0;
-const MENU_ROW: f32 = 16.0;
+const MENU_PAD: f32 = 6.0;
+const MENU_HEADER_PLAIN: f32 = 20.0;
+const MENU_HEADER_WAYPOINT: f32 = 32.0;
+const MENU_ROW: f32 = 18.0;
 const NAME_FORM_HEIGHT: f32 = 126.0;
 const INFO_ROW: f32 = 14.0;
 const INFO_HEADER: f32 = 44.0;
@@ -65,6 +66,29 @@ enum ButtonIcon {
     Teleport,
     Toggle,
     Info,
+}
+
+impl ButtonIcon {
+    fn sprite_name(self) -> &'static str {
+        match self {
+            ButtonIcon::Add => "add",
+            ButtonIcon::Back => "back",
+            ButtonIcon::Edit => "edit",
+            ButtonIcon::Delete => "delete",
+            ButtonIcon::View => "view",
+            ButtonIcon::Save => "save",
+            ButtonIcon::Cancel => "cancel",
+            ButtonIcon::Cache => "cache",
+            ButtonIcon::Refresh => "refresh",
+            ButtonIcon::Previous => "previous",
+            ButtonIcon::Next => "next",
+            ButtonIcon::Move => "move",
+            ButtonIcon::Copy => "copy",
+            ButtonIcon::Teleport => "teleport",
+            ButtonIcon::Toggle => "toggle",
+            ButtonIcon::Info => "info",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -113,6 +137,46 @@ enum PreviewUpdate {
     Error(String),
 }
 
+struct HoverTooltip {
+    progress: std::collections::BTreeMap<(Dimension, i32, i32), f32>,
+    last_frame: Instant,
+}
+
+impl Default for HoverTooltip {
+    fn default() -> Self {
+        Self {
+            progress: std::collections::BTreeMap::new(),
+            last_frame: Instant::now(),
+        }
+    }
+}
+
+impl HoverTooltip {
+    /// Frame-rate-independent exponential damping (identical visual speed at 60/120/144/240/360 Hz).
+    fn advance(&mut self, hovered: Option<(Dimension, i32, i32)>, dt: f32) {
+        let dt = dt.clamp(0.0, 0.1);
+        let factor = 1.0 - (-16.0_f32 * dt).exp();
+        if let Some(key) = hovered {
+            self.progress.entry(key).or_insert(0.0);
+        }
+        self.progress.retain(|key, value| {
+            let target = if hovered == Some(*key) { 1.0 } else { 0.0 };
+            *value += (target - *value) * factor;
+            if (target - *value).abs() < 0.002 {
+                *value = target;
+            }
+            *value > 0.0
+        });
+    }
+
+    fn value(&self, wp: &Waypoint) -> f32 {
+        self.progress
+            .get(&(wp.dimension, wp.x, wp.z))
+            .copied()
+            .unwrap_or(0.0)
+    }
+}
+
 struct CachePreview {
     file: String,
     world: String,
@@ -122,7 +186,7 @@ struct CachePreview {
     dimension: Dimension,
     layer_index: usize,
     position: Option<maps::LastPosition>,
-    camera: Camera,
+    camera: MapCamera,
     last_frame: Instant,
     waypoints: Vec<Waypoint>,
     labels: Vec<String>,
@@ -134,6 +198,7 @@ struct CachePreview {
     atlas: Option<Arc<maps::TerrainAtlas>>,
     preview_worker: Option<Arc<Mutex<Preview>>>,
     last_prepare: Instant,
+    hover: HoverTooltip,
 }
 
 impl CachePreview {
@@ -206,7 +271,7 @@ struct State {
     player_pos: [f64; 3],
     player_yaw: f32,
     actual_dimension: Dimension,
-    camera: Camera,
+    camera: MapCamera,
     last_frame: Instant,
     waypoints: Vec<Waypoint>,
     waypoint_labels: Vec<String>,
@@ -222,7 +287,7 @@ struct State {
     share: Option<ShareDialog>,
     sampler: Sampler,
     last_minimap_render: Instant,
-    last_minimap_key: (u32, i32, i32, i32, bool, bool),
+    last_minimap_key: (u32, i32, i32, i32, i32, bool, bool),
     last_atlas_ptr: usize,
     last_cursor: [f32; 2],
     last_gui_size: [f32; 2],
@@ -230,6 +295,14 @@ struct State {
     world_map_open: bool,
     pending_teleport: Option<String>,
     pending_clipboard: Option<String>,
+    perf_last_tick: Instant,
+    perf_frame_ms: f32,
+    perf_update_ms: f32,
+    perf_fps: f32,
+    render_distance: i32,
+    lod_distance: Option<i32>,
+    last_lod_cfg_check: Instant,
+    hover: HoverTooltip,
 }
 
 impl Default for State {
@@ -241,7 +314,7 @@ impl Default for State {
             player_pos: [0.0; 3],
             player_yaw: 0.0,
             actual_dimension: Dimension::Overworld,
-            camera: Camera::new([0.0, 0.0], 1.0),
+            camera: MapCamera::new([0.0, 0.0], 1.0),
             last_frame: Instant::now(),
             waypoints: Vec::new(),
             waypoint_labels: Vec::new(),
@@ -257,7 +330,7 @@ impl Default for State {
             share: None,
             sampler: Sampler::new(),
             last_minimap_render: Instant::now() - Duration::from_secs(1),
-            last_minimap_key: (0, 0, 0, 0, false, false),
+            last_minimap_key: (0, 0, 0, 0, 0, false, false),
             last_atlas_ptr: 0,
             last_cursor: [0.0; 2],
             last_gui_size: [854.0, 480.0],
@@ -265,6 +338,14 @@ impl Default for State {
             world_map_open: false,
             pending_teleport: None,
             pending_clipboard: None,
+            perf_last_tick: Instant::now(),
+            perf_frame_ms: 16.6,
+            perf_update_ms: 0.0,
+            perf_fps: 60.0,
+            render_distance: 12,
+            lod_distance: None,
+            last_lod_cfg_check: Instant::now() - Duration::from_secs(5),
+            hover: HoverTooltip::default(),
         }
     }
 }
@@ -280,14 +361,6 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 // ---------------------------------------------------------------------------
 // Public lifecycle hooks called from native/lib.rs
 // ---------------------------------------------------------------------------
-
-pub fn is_gui_only(host: &dyn ClientHost) -> bool {
-    if host.mod_screen() != Some(runtime::MOD_ID) {
-        return false;
-    }
-    let st = state();
-    st.mode == Mode::Map || st.caches.preview.is_some()
-}
 
 pub fn note_chunk_load(chunk: [i32; 2]) {
     state().sampler.mark_chunk_dirty(chunk);
@@ -332,7 +405,21 @@ pub fn open_cache_manager_from_settings(
     }
 }
 
-pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
+pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controller) {
+    let update_started = Instant::now();
+    {
+        let mut st = state();
+        let frame_dt_ms = (update_started
+            .saturating_duration_since(st.perf_last_tick)
+            .as_secs_f32()
+            * 1000.0)
+            .clamp(0.1, 250.0);
+        st.perf_last_tick = update_started;
+        st.perf_frame_ms = st.perf_frame_ms * 0.9 + frame_dt_ms * 0.1;
+        if st.perf_frame_ms > 0.01 {
+            st.perf_fps = 1000.0 / st.perf_frame_ms;
+        }
+    }
     let pending_events = runtime::CLIENT_EVENTS.take();
     if pending_events.disconnected {
         on_disconnect();
@@ -379,19 +466,23 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
         runtime::set_text_input(false);
     }
 
-    let playing = host.playing();
+    let in_world = host.local_player().is_some();
     let settings = controller.settings();
     let mut st = state();
-    st.world_map_open = playing && host.mod_screen() == Some(runtime::MOD_ID);
+    st.world_map_open = in_world && host.mod_screen() == Some(runtime::MOD_ID);
 
-    if playing {
+    if in_world {
         // Track world identity via public ClientSession API.
         if let Some(world) = crate::world_identity(host)
             && world != st.world
         {
             st.world = world.clone();
             st.session = st.session.wrapping_add(1).max(1);
+            st.last_atlas_ptr = 0;
+            st.last_minimap_key = (0, 0, 0, 0, 0, false, false);
             st.sampler.reset();
+            controller.maps.reset(st.session);
+            textures::queue_clear();
             sharing::update_world(&world);
             reload_waypoints(controller, &mut st);
         }
@@ -410,8 +501,15 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
         if dim != Dimension::Player {
             st.actual_dimension = dim;
         }
+        st.render_distance = host.graphics_options().render_distance.clamp(2, 64);
+        if st.last_lod_cfg_check.elapsed() >= Duration::from_millis(1500) {
+            st.last_lod_cfg_check = Instant::now();
+            st.lod_distance = read_lod_distance();
+        }
 
         if !st.world.is_empty() {
+            // Persist `.mwwr` cache (with pre-shaded zoom overviews) for every world
+            // so RAM stays tight (16–32 MiB) and zoom-out -> zoom-in stays instant.
             controller.maps.configure(
                 st.session,
                 &st.world,
@@ -448,19 +546,24 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
 
         let view_dim = effective_dimension(settings.world_dimension, st.actual_dimension);
         let layer = active_layer(view_dim, st.player_pos[1]);
-        let current_view = if st.world_map_open && st.mode == Mode::Map {
+        let (current_view, target_view) = if st.world_map_open && st.mode == Mode::Map {
             let rect = map_rect(st.last_gui_size[0], st.last_gui_size[1]);
-            Some(large_view(st.session, view_dim, layer, &st.camera, rect))
+            (
+                Some(large_view(st.session, view_dim, layer, &st.camera, rect)),
+                Some(large_target_view(
+                    st.session, view_dim, layer, &st.camera, rect,
+                )),
+            )
         } else {
-            None
+            (None, None)
         };
-        if let Some(ref view) = current_view {
-            controller.maps.request(view.clone());
+        if let (Some(view), Some(target)) = (&current_view, &target_view) {
+            controller.maps.request_ahead(view.clone(), target.clone());
         } else if settings.enabled {
             let mini_dim = effective_dimension(settings.mini_dimension, st.actual_dimension);
             let mini_layer = active_layer(mini_dim, st.player_pos[1]);
             let mini_bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
-            let mini_size = f64::from(settings.size_px.clamp(64, 256));
+            let mini_size = f64::from(minimap_inner_px(settings, st.last_gui_size));
             let mini_view = View {
                 session: st.session,
                 dimension: mini_dim,
@@ -495,26 +598,32 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
             st.sampler = sampler;
         }
 
-        // Sync latest terrain atlas pages & compose minimap texture.
-        if let Some(frame) = controller.maps.frame()
+        // Sync latest terrain atlas pages & compose minimap texture (unless previewing a cache).
+        if !(st.mode == Mode::Caches && st.caches.preview.is_some())
+            && let Some(frame) = controller.maps.frame()
             && let Some(atlas) = &frame.atlas
         {
             let ptr = Arc::as_ptr(atlas) as usize;
-            if ptr != st.last_atlas_ptr {
+            let atlas_changed = ptr != st.last_atlas_ptr
+                || textures::uploaded_atlas().is_none_or(|u| !Arc::ptr_eq(&u, atlas));
+            if atlas_changed {
                 st.last_atlas_ptr = ptr;
                 textures::queue_atlas(atlas.clone());
             }
             if settings.enabled && !st.world_map_open {
-                let px_size = settings.size_px.clamp(64, 256) as u32;
+                let tex_size = minimap_inner_px(settings, st.last_gui_size);
+                let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
                 let key = (
-                    px_size,
-                    (st.player_pos[0] * 2.0) as i32,
-                    (st.player_pos[2] * 2.0) as i32,
-                    (st.player_yaw / 2.0) as i32,
+                    tex_size,
+                    (bpp * 100.0).round() as i32,
+                    (st.player_pos[0] * 4.0).floor() as i32,
+                    (st.player_pos[2] * 4.0).floor() as i32,
+                    (st.player_yaw / 2.0).floor() as i32,
                     settings.rotate_with_player,
                     settings.round,
                 );
-                if key != st.last_minimap_key
+                if atlas_changed
+                    || key != st.last_minimap_key
                     || st.last_minimap_render.elapsed() >= Duration::from_millis(250)
                 {
                     st.last_minimap_key = key;
@@ -522,13 +631,13 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
                     let rgba = textures::compose_minimap(
                         atlas,
                         [st.player_pos[0], st.player_pos[2]],
-                        f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0),
+                        bpp,
                         st.player_yaw,
                         settings.rotate_with_player,
                         settings.round,
-                        px_size as usize,
+                        tex_size as usize,
                     );
-                    textures::queue_minimap(px_size, px_size, rgba);
+                    textures::queue_minimap(tex_size, tex_size, rgba);
                 }
             }
         }
@@ -538,7 +647,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
     }
 
     // Update cache catalog worker & queue thumbnails when in-world.
-    update_cache_state(controller, &mut st, playing);
+    update_cache_state(controller, &mut st, in_world);
 
     // Take sharing status notice if available.
     if let Some(msg) = sharing::take_result() {
@@ -548,6 +657,9 @@ pub fn update(host: &mut dyn ClientHost, controller: &runtime::Controller) {
 
     // Upload queued dynamic textures through the mutable ClientHost.
     textures::flush(host);
+    let elapsed_ms = update_started.elapsed().as_secs_f32() * 1000.0;
+    let mut st = state();
+    st.perf_update_ms = st.perf_update_ms * 0.85 + elapsed_ms * 0.15;
 }
 
 fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing: bool) {
@@ -667,13 +779,33 @@ fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing:
 // Minimap HUD (called from render_gui_post)
 // ---------------------------------------------------------------------------
 
-pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings: Settings) {
-    if !settings.enabled || !host.playing() || host.mod_screen() == Some(runtime::MOD_ID) {
+fn minimap_outer_size(settings: Settings, gui_size: [f32; 2]) -> f32 {
+    let max_size = (gui_size[0].min(gui_size[1]) - 16.0).max(64.0).floor();
+    f32::from(settings.size_px.clamp(64, 256))
+        .min(max_size)
+        .round()
+}
+
+fn minimap_inner_px(settings: Settings, gui_size: [f32; 2]) -> u32 {
+    (minimap_outer_size(settings, gui_size) as u32)
+        .saturating_sub(4)
+        .clamp(16, 256)
+}
+
+pub fn draw_minimap(
+    _controller: &runtime::Controller,
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    settings: Settings,
+) {
+    if !host.playing() || host.mod_screen() == Some(runtime::MOD_ID) {
         return;
     }
     let [sw, sh] = draw.size();
-    let max_size = (sw.min(sh) - 16.0).max(64.0);
-    let size = f32::from(settings.size_px.clamp(64, 256)).min(max_size);
+    if !settings.enabled {
+        return;
+    }
+    let size = minimap_outer_size(settings, [sw, sh]);
     let margin = 6.0;
     let effects_bottom = if settings.corner == Corner::TopRight {
         host.hud_layer_bounds("minecraft:effects")
@@ -681,12 +813,13 @@ pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings:
     } else {
         0.0
     };
-    let (x, y) = match settings.corner {
+    let (raw_x, raw_y) = match settings.corner {
         Corner::TopLeft => (margin, margin),
         Corner::TopRight => (sw - size - margin, margin.max(effects_bottom)),
         Corner::BottomLeft => (margin, sh - size - margin),
         Corner::BottomRight => (sw - size - margin, sh - size - margin),
     };
+    let (x, y) = (raw_x.round(), raw_y.round());
     let rect = [x, y, size, size];
     {
         let mut st = state();
@@ -695,6 +828,9 @@ pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings:
     }
     appearance::minimap_frame(draw, rect, settings.round);
     let inner = [x + 2.0, y + 2.0, size - 4.0, size - 4.0];
+    if !settings.round {
+        draw.fill(inner, 0xff181b20);
+    }
     if let Some(handle) = textures::minimap_handle() {
         handle.draw(
             draw,
@@ -715,6 +851,21 @@ pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings:
     let mini_dim = effective_dimension(settings.mini_dimension, st.actual_dimension);
     let radius = size * 0.5 - 6.0;
 
+    // Optional chunk render & LOD distance borders on minimap.
+    if settings.render_borders && mini_dim == st.actual_dimension {
+        draw_minimap_render_borders(
+            draw,
+            &st,
+            inner,
+            center,
+            bpp,
+            sin,
+            cos,
+            settings.round,
+            size * 0.5 - 2.0,
+        );
+    }
+
     // Draw waypoints inside the minimap.
     for (wp, label) in st.waypoints.iter().zip(&st.waypoint_labels) {
         if wp.dimension != mini_dim {
@@ -731,46 +882,37 @@ pub fn draw_minimap(host: &dyn ClientHost, draw: &mut dyn DrawContext, settings:
         } else if sx.abs() > f64::from(radius) || sy.abs() > f64::from(radius) {
             continue;
         }
-        let px = center[0] + sx as f32;
-        let py = center[1] + sy as f32;
-        draw.fill([px - 4.0, py - 4.0, 8.0, 8.0], 0xff101010);
-        draw.fill(
-            [px - 3.0, py - 3.0, 6.0, 6.0],
-            0xff00_0000 | (wp.color & 0x00ff_ffff),
-        );
+        let px = (center[0] + sx as f32).round();
+        let py = (center[1] + sy as f32).round();
         if wp.icon == WaypointIcon::Skull {
-            runtime::draw_waypoint_skull([px, py], 6.0, |r, c| draw.fill(r, c));
+            draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
+            draw.fill(
+                [px - 4.0, py - 4.0, 8.0, 8.0],
+                0xff00_0000 | (wp.color & 0x00ff_ffff),
+            );
+            draw_skull_icon(draw, [px, py], 8.0);
         } else {
             let tw = draw.text_width(label);
-            draw.text(label, [px - tw * 0.5, py - 3.5], 0xff201800, false);
+            let half_w = waypoint_marker_half_w(false, tw, true);
+            draw.fill(
+                [px - half_w - 1.0, py - 4.0, half_w * 2.0 + 2.0, 8.0],
+                0xff101010,
+            );
+            draw.fill(
+                [px - half_w, py - 3.0, half_w * 2.0, 6.0],
+                0xff00_0000 | (wp.color & 0x00ff_ffff),
+            );
+            draw.text(
+                label,
+                [(px - tw * 0.5).round(), py - 3.5],
+                0xff201800,
+                false,
+            );
         }
     }
 
-    // Draw compass/axis directions.
-    if settings.directions {
-        let labels = if settings.direction_style == DirectionStyle::Axes {
-            ["Z-", "X+Z-", "X+", "X+Z+", "Z+", "X-Z+", "X-", "X-Z-"]
-        } else {
-            [
-                tr("N", "С", "N", "N", "N"),
-                tr("NE", "СВ", "NE", "NE", "NO"),
-                tr("E", "В", "E", "E", "O"),
-                tr("SE", "ЮВ", "SE", "SE", "SO"),
-                tr("S", "Ю", "S", "S", "S"),
-                tr("SW", "ЮЗ", "SO", "SO", "SW"),
-                tr("W", "З", "O", "O", "W"),
-                tr("NW", "СЗ", "NO", "NO", "NW"),
-            ]
-        };
-        for (i, label) in labels.iter().enumerate() {
-            let base = -std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::FRAC_PI_4;
-            let a = base - angle;
-            let lx = center[0] + a.cos() as f32 * (radius - 2.0);
-            let ly = center[1] + a.sin() as f32 * (radius - 2.0);
-            let tw = draw.text_width(label);
-            draw.text(label, [lx - tw * 0.5, ly - 4.0], 0xffffffff, true);
-        }
-    }
+    // Draw compass/axis directions (square-edge projection when not round).
+    draw_directions(draw, rect, angle, settings.round, false, &settings);
 
     // Draw player marker at the center.
     let forward = if settings.rotate_with_player {
@@ -817,23 +959,26 @@ pub fn draw_screen(
     }
     let settings = controller.settings();
     match st.mode {
-        Mode::Map => draw_map_screen(host, draw, controller, &st, &settings, screen.mouse),
+        Mode::Map => draw_map_screen(host, draw, controller, &mut st, &settings, screen.mouse),
         Mode::Waypoints => draw_waypoints_screen(host, draw, controller, &st, screen.mouse),
         Mode::Name => {
             if let Some(form) = &st.name_form {
-                if form.background == Mode::Waypoints {
+                let is_waypoints = form.background == Mode::Waypoints;
+                if is_waypoints {
                     draw_waypoints_screen(host, draw, controller, &st, screen.mouse);
                 } else {
-                    draw_map_screen(host, draw, controller, &st, &settings, screen.mouse);
+                    draw_map_screen(host, draw, controller, &mut st, &settings, screen.mouse);
                 }
-                draw_name_panel(draw, form, screen.mouse);
+                if let Some(form) = &st.name_form {
+                    draw_name_panel(draw, form, screen.mouse);
+                }
             }
         }
         Mode::Caches => {
-            if let Some(preview) = &st.caches.preview {
+            if let Some(preview) = &mut st.caches.preview {
                 draw_preview_screen(host, draw, preview, screen.mouse);
             } else {
-                draw_cache_catalog(draw, &st, screen.mouse, host.playing());
+                draw_cache_catalog(draw, &st, screen.mouse, host.local_player().is_some());
             }
         }
     }
@@ -911,13 +1056,21 @@ pub fn press(
                     rect,
                 );
                 let block = view.block_at(f64::from(screen.mouse[0]), f64::from(screen.mouse[1]));
-                let wp = waypoint_near(&st.waypoints, dim, block);
+                let wp = waypoint_at_screen(
+                    &st.waypoints,
+                    &st.waypoint_labels,
+                    dim,
+                    &view,
+                    rect,
+                    screen.mouse,
+                    |s| host.text_width(&mod_api::Text::literal(s)).unwrap_or(0) as f32,
+                );
                 st.menu = Some(Menu {
                     at: screen.mouse,
-                    block,
+                    block: wp.map_or(block, |w| [w.x, w.z]),
                     dimension: dim,
-                    height: Some(st.player_pos[1].floor() as i32),
-                    height_approximate: false,
+                    height: Some(wp.map_or(st.player_pos[1].floor() as i32, |w| w.y)),
+                    height_approximate: wp.is_none(),
                     waypoint: wp.map(|w| [w.x, w.z]),
                     waypoint_dimension: wp.map(|w| w.dimension),
                 });
@@ -942,7 +1095,14 @@ pub fn press(
         }
         Mode::Caches => {
             if st.caches.preview.is_some() {
-                preview_press(controller, &mut st, screen.mouse, [width, height], button);
+                preview_press(
+                    host,
+                    controller,
+                    &mut st,
+                    screen.mouse,
+                    [width, height],
+                    button,
+                );
             } else {
                 cache_press(
                     controller,
@@ -968,7 +1128,7 @@ pub fn drag(screen: &ScreenView<'_>, title: bool, button: i32, delta: [f32; 2]) 
     }
     match st.mode {
         Mode::Map if st.menu.is_none() && st.info.is_none() && st.share.is_none() => {
-            st.camera.pan([-f64::from(delta[0]), -f64::from(delta[1])]);
+            st.camera.pan([f64::from(delta[0]), f64::from(delta[1])]);
             true
         }
         Mode::Caches => {
@@ -976,7 +1136,7 @@ pub fn drag(screen: &ScreenView<'_>, title: bool, button: i32, delta: [f32; 2]) 
                 if preview.form.is_none() && preview.menu.is_none() && preview.info.is_none() {
                     preview
                         .camera
-                        .pan([-f64::from(delta[0]), -f64::from(delta[1])]);
+                        .pan([f64::from(delta[0]), f64::from(delta[1])]);
                     return true;
                 }
             } else if st.caches.scrollbar_grab.is_some() {
@@ -1257,26 +1417,30 @@ fn draw_button(
 ) {
     button_background(draw, rect, enabled, inside(mouse, rect));
     let text_color = if enabled { 0xffffffff } else { 0xffa0a0a0 };
-    let icon_w = if label.is_empty() { 8.0 } else { 12.0 };
+    let icon_w = if label.is_empty() { 10.0 } else { 14.0 };
     let label = fit_text(label, (rect[2] - icon_w - 6.0).max(0.0), |s| {
         draw.text_width(s)
     });
-    let x = rect[0] + (rect[2] - draw.text_width(&label) - icon_w) * 0.5;
+    let x = (rect[0] + (rect[2] - draw.text_width(&label) - icon_w) * 0.5).round();
     paint_icon(
         draw,
         icon,
-        [x.round(), (rect[1] + (rect[3] - 8.0) * 0.5).round()],
+        [x, (rect[1] + (rect[3] - 10.0) * 0.5).round()],
         enabled,
     );
     draw.text(
         &label,
-        [x + icon_w, rect[1] + (rect[3] - 10.0) * 0.5],
+        [x + icon_w, (rect[1] + (rect[3] - 9.0) * 0.5).round()],
         text_color,
         true,
     );
 }
 
 fn paint_icon(draw: &mut dyn DrawContext, icon: ButtonIcon, at: [f32; 2], enabled: bool) {
+    let at = [at[0].round(), at[1].round()];
+    if appearance::button_icon(draw, icon.sprite_name(), at, 10.0, enabled) {
+        return;
+    }
     let color = match icon {
         ButtonIcon::Add => 0xff55ff55,
         ButtonIcon::Delete => 0xffff5555,
@@ -1325,6 +1489,12 @@ fn paint_icon(draw: &mut dyn DrawContext, icon: ButtonIcon, at: [f32; 2], enable
     }
 }
 
+fn draw_skull_icon(draw: &mut dyn DrawContext, center: [f32; 2], size: f32) {
+    if !appearance::skull_icon(draw, center, size) {
+        runtime::draw_waypoint_skull(center, size, |r, c| draw.fill(r, c));
+    }
+}
+
 fn draw_classic_arrow(draw: &mut dyn DrawContext, center: [f32; 2], forward: [f32; 2], color: u32) {
     let right = [-forward[1], forward[0]];
     let tip = [center[0] + forward[0] * 5.0, center[1] + forward[1] * 5.0];
@@ -1341,20 +1511,151 @@ fn draw_classic_arrow(draw: &mut dyn DrawContext, center: [f32; 2], forward: [f3
 }
 
 fn draw_biome_icon(draw: &mut dyn DrawContext, biome: Option<&str>, at: [f32; 2]) {
-    let pic = runtime::biome_pictogram(biome);
-    let [x, y] = at;
-    for (row, bits) in pic.rows.iter().enumerate() {
-        for col in 0..16 {
-            let idx = (bits >> ((15 - col) * 2)) & 3;
-            let color = match idx {
-                1 => pic.colors[0],
-                2 => pic.colors[1],
-                3 => pic.colors[2],
-                _ => continue,
-            };
-            draw.fill([x + col as f32, y + row as f32, 1.0, 1.0], color);
-        }
+    if !appearance::biome_icon(draw, biome, at, runtime::BIOME_ICON_SIZE as f32) {
+        draw.fill([at[0] + 2.0, at[1] + 2.0, 12.0, 12.0], 0xff5a6672);
     }
+}
+
+const DIRECTION_STEPS: [(f64, f64); 8] = [
+    (0.0, -1.0),  // N
+    (1.0, -1.0),  // NE
+    (1.0, 0.0),   // E
+    (1.0, 1.0),   // SE
+    (0.0, 1.0),   // S
+    (-1.0, 1.0),  // SW
+    (-1.0, 0.0),  // W
+    (-1.0, -1.0), // NW
+];
+
+fn direction_label(style: DirectionStyle, index: usize) -> &'static str {
+    match style {
+        DirectionStyle::Compass => match index {
+            0 => tr("N", "С", "N", "N", "N"),
+            1 => tr("NE", "СВ", "NE", "NE", "NO"),
+            2 => tr("E", "В", "E", "E", "O"),
+            3 => tr("SE", "ЮВ", "SE", "SE", "SO"),
+            4 => tr("S", "Ю", "S", "S", "S"),
+            5 => tr("SW", "ЮЗ", "SO", "SO", "SW"),
+            6 => tr("W", "З", "O", "O", "W"),
+            7 => tr("NW", "СЗ", "NO", "NO", "NW"),
+            _ => "",
+        },
+        DirectionStyle::Axes => match index {
+            0 => "Z-",
+            1 => "X+Z-",
+            2 => "X+",
+            3 => "X+Z+",
+            4 => "Z+",
+            5 => "X-Z+",
+            6 => "X-",
+            7 => "X-Z-",
+            _ => "",
+        },
+    }
+}
+
+fn draw_directions(
+    draw: &mut dyn DrawContext,
+    rect: [f32; 4],
+    angle: f64,
+    round: bool,
+    large: bool,
+    settings: &Settings,
+) {
+    if !settings.directions {
+        return;
+    }
+    let (s, c) = angle.sin_cos();
+    let cx = f64::from(rect[0]) + f64::from(rect[2]) / 2.0;
+    let cy = f64::from(rect[1]) + f64::from(rect[3]) / 2.0;
+    let (inset, top, bottom) = if large {
+        (12.0, 36.0, 52.0)
+    } else {
+        (8.0, 8.0, 8.0)
+    };
+    let radius = f64::from(rect[2].min(rect[3])) / 2.0 - inset;
+    let half_width = f64::from(rect[2]) / 2.0 - inset;
+    let half_top = f64::from(rect[3]) / 2.0 - top;
+    let half_bottom = f64::from(rect[3]) / 2.0 - bottom;
+    for (index, (dx, dz)) in DIRECTION_STEPS.iter().copied().enumerate() {
+        let sx = dx * c + dz * s;
+        let sy = -dx * s + dz * c;
+        let (x, y) = if round {
+            let length = sx.hypot(sy);
+            if length <= f64::EPSILON {
+                continue;
+            }
+            (cx + sx / length * radius, cy + sy / length * radius)
+        } else {
+            let mut t = f64::INFINITY;
+            if sx.abs() > 1e-6 {
+                t = t.min(half_width / sx.abs());
+            }
+            if sy < 0.0 {
+                t = t.min(half_top / sy.abs());
+            } else if sy > 0.0 {
+                t = t.min(half_bottom / sy.abs());
+            }
+            if !t.is_finite() {
+                continue;
+            }
+            (cx + sx * t, cy + sy * t)
+        };
+        let label = direction_label(settings.direction_style, index);
+        let width = draw.text_width(label);
+        draw.text(
+            label,
+            [x as f32 - width / 2.0, y as f32 - 4.0],
+            0xffffffff,
+            true,
+        );
+    }
+}
+
+fn draw_loading_banner(draw: &mut dyn DrawContext, [sw, sh]: [f32; 2], title: &str) {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let elapsed_ms = START.get_or_init(Instant::now).elapsed().as_millis();
+    let dots = match (elapsed_ms / 350) % 4 {
+        0 => "",
+        1 => ".",
+        2 => "..",
+        _ => "...",
+    };
+    let text = format!("{title}{dots}");
+    let tw = draw.text_width(&text);
+    let w = (tw + 32.0).max(160.0).min(sw - 16.0);
+    let h = 28.0;
+    let rect = [(sw - w) * 0.5, (sh - h) * 0.5, w, h];
+    vanilla_popup(draw, rect);
+    draw.text(
+        &text,
+        [rect[0] + (w - tw) * 0.5, rect[1] + 10.0],
+        INFO_TEXT,
+        true,
+    );
+}
+
+fn draw_tile_quad(
+    draw: &mut dyn DrawContext,
+    rect: [f32; 4],
+    page_index: usize,
+    src: [f32; 4],
+    p0: [f64; 2],
+    p1: [f64; 2],
+) {
+    let x0 = (f64::from(rect[0]) + p0[0]).round() as f32;
+    let y0 = (f64::from(rect[1]) + p0[1]).round() as f32;
+    let x1 = (f64::from(rect[0]) + p1[0]).round() as f32;
+    let y1 = (f64::from(rect[1]) + p1[1]).round() as f32;
+    let w = x1 - x0;
+    let h = y1 - y0;
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    if x1 < rect[0] || x0 > rect[0] + rect[2] || y1 < rect[1] || y0 > rect[1] + rect[3] {
+        return;
+    }
+    textures::draw_page_quad(draw, page_index, src, [x0, y0, w, h]);
 }
 
 fn draw_map_scene(
@@ -1372,29 +1673,36 @@ fn draw_map_scene(
             let raw_y = entry.uv_origin[1] as f32
                 + ((part[1] - bounds[1]) as f64 * 16.0 / bounds[3].max(1) as f64) as f32;
             let page_index = (raw_y / 64.0).floor() as usize;
-            let Some(_page) = atlas.pages.get(page_index) else {
+            if atlas.pages.get(page_index).is_none() {
                 continue;
-            };
+            }
             let uv_y = raw_y - (page_index * 64) as f32;
             let uv_w = (part[2] as f64 * 16.0 / bounds[2].max(1) as f64) as f32;
             let uv_h = (part[3] as f64 * 16.0 / bounds[3].max(1) as f64) as f32;
             let p0 = view.screen_at([part[0] as f64, part[1] as f64]);
             let p1 = view.screen_at([(part[0] + part[2]) as f64, (part[1] + part[3]) as f64]);
-            let dst = [
-                p0[0] as f32,
-                p0[1] as f32,
-                (p1[0] - p0[0]).max(1.0) as f32,
-                (p1[1] - p0[1]).max(1.0) as f32,
-            ];
-            if dst[0] + dst[2] < rect[0]
-                || dst[0] > rect[0] + rect[2]
-                || dst[1] + dst[3] < rect[1]
-                || dst[1] > rect[1] + rect[3]
-            {
-                continue;
-            }
-            textures::draw_page_quad(draw, page_index, [uv_x, uv_y, uv_w, uv_h], dst);
+            draw_tile_quad(draw, rect, page_index, [uv_x, uv_y, uv_w, uv_h], p0, p1);
         }
+    }
+    for &i in &atlas.draw_order {
+        let Some(&chunk) = atlas.chunks.get(i) else {
+            continue;
+        };
+        let Some(&slot) = atlas.slots.get(i) else {
+            continue;
+        };
+        let page_index = slot / 256;
+        if atlas.pages.get(page_index).is_none() {
+            continue;
+        }
+        let uv_x = ((slot % 64) * 16) as f32;
+        let uv_y = (((slot / 64) % 4) * 16) as f32;
+        let p0 = view.screen_at([f64::from(chunk[0]) * 16.0, f64::from(chunk[1]) * 16.0]);
+        let p1 = view.screen_at([
+            f64::from(chunk[0] + 1) * 16.0,
+            f64::from(chunk[1] + 1) * 16.0,
+        ]);
+        draw_tile_quad(draw, rect, page_index, [uv_x, uv_y, 16.0, 16.0], p0, p1);
     }
     let _ = draw.pop_clip();
 }
@@ -1407,7 +1715,7 @@ fn draw_map_screen(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
     controller: &runtime::Controller,
-    st: &State,
+    st: &mut State,
     settings: &Settings,
     mouse: [f32; 2],
 ) {
@@ -1418,10 +1726,25 @@ fn draw_map_screen(
     let layer = active_layer(dim, st.player_pos[1]);
     let view = large_view(st.session, dim, layer, &st.camera, rect);
 
-    if let Some(frame) = controller.maps.frame()
-        && let Some(atlas) = &frame.atlas
+    let mut has_terrain = false;
+    if let Some(atlas) =
+        textures::uploaded_atlas().filter(|a| a.matches_scope(st.session, dim, layer))
     {
-        draw_map_scene(draw, atlas, &view, rect);
+        has_terrain = !atlas.chunks.is_empty() || !atlas.coarse.is_empty();
+        draw_map_scene(draw, &atlas, &view, rect);
+    }
+    if !has_terrain {
+        draw_loading_banner(
+            draw,
+            [sw, sh],
+            tr(
+                "Loading map",
+                "Загрузка карты",
+                "Chargement de la carte",
+                "Cargando el mapa",
+                "Karte wird geladen",
+            ),
+        );
     }
 
     // World border overlay.
@@ -1439,6 +1762,18 @@ fn draw_map_screen(
         draw.fill([bx + bw, by, 1.0, bh], 0xffff5555);
     }
 
+    // Optional chunk render & LOD distance borders on world map.
+    if settings.render_borders && dim == st.actual_dimension {
+        draw_map_render_borders(
+            draw,
+            st,
+            &view,
+            rect,
+            mouse,
+            st.menu.is_none() && st.info.is_none() && st.share.is_none(),
+        );
+    }
+
     // Portals on map.
     for (pdim, at, kind) in controller.maps.portals() {
         if pdim != dim {
@@ -1451,28 +1786,18 @@ fn draw_map_screen(
         }
     }
 
-    // Waypoints on map.
-    for (wp, label) in st.waypoints.iter().zip(&st.waypoint_labels) {
-        if wp.dimension != dim {
-            continue;
-        }
-        let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
-        let [px, py] = [sp[0] as f32, sp[1] as f32];
-        if !inside([px, py], rect) {
-            continue;
-        }
-        draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
-        draw.fill(
-            [px - 4.0, py - 4.0, 8.0, 8.0],
-            0xff00_0000 | (wp.color & 0x00ff_ffff),
-        );
-        if wp.icon == WaypointIcon::Skull {
-            runtime::draw_waypoint_skull([px, py], 7.0, |r, c| draw.fill(r, c));
-        } else {
-            let tw = draw.text_width(label);
-            draw.text(label, [px - tw * 0.5, py - 4.0], 0xff201800, false);
-        }
-    }
+    // Waypoints on map (with smooth frame-rate-independent pill expansion on hover).
+    draw_map_waypoints(
+        draw,
+        &mut st.hover,
+        &st.waypoints,
+        &st.waypoint_labels,
+        dim,
+        &view,
+        rect,
+        mouse,
+        st.menu.is_none() && st.info.is_none() && st.share.is_none(),
+    );
 
     // Player marker (converted between Overworld/Nether) or edge arrow.
     let converted = runtime::portal_coordinates(st.actual_dimension, dim, st.player_pos)
@@ -1516,6 +1841,9 @@ fn draw_map_screen(
         draw.fill([cr[0] + cr[2], cr[1], 1.0, cr[3]], 0x4affffff);
     }
 
+    // Compass/axis directions along the world map edge.
+    draw_directions(draw, rect, 0.0, false, true, settings);
+
     // Dimension tabs.
     for (i, d) in Dimension::ALL.into_iter().enumerate() {
         let tr_rect = tab_rect(sw, i);
@@ -1542,7 +1870,13 @@ fn draw_map_screen(
             "Aktualisieren…",
         )
     } else {
-        tr("Map caches…", "Кеши карт…", "Caches…", "Cachés…", "Caches…")
+        tr(
+            "Saved maps…",
+            "Сохранённые карты…",
+            "Cartes enregistrées…",
+            "Mapas guardados…",
+            "Gespeicherte Karten…",
+        )
     };
     draw_button(draw, ButtonIcon::Cache, cache_btn, cache_label, mouse, true);
 
@@ -1566,16 +1900,39 @@ fn draw_map_screen(
     } else {
         String::new()
     };
+    let coords_line = format!("{coords}{nether}");
     draw.text(
-        &format!("{coords}{nether}"),
+        &coords_line,
         [footer[0] + 6.0, footer[1] + 6.0],
         0xffffffff,
         true,
     );
-    let biome_id = host
-        .local_player()
-        .and_then(|p| p.level(host))
-        .and_then(|l| l.client_biome(host, [block[0], st.player_pos[1].floor() as i32, block[1]]));
+    let zoom_text = format_zoom(st.camera.zoom);
+    let zoom_x = footer[0] + 6.0 + draw.text_width(&coords_line) + 12.0;
+    draw.text(
+        &zoom_text,
+        [zoom_x.round(), footer[1] + 6.0],
+        0xffa8d4ff,
+        true,
+    );
+    if inside(mouse, rect) {
+        controller.maps.inspect(st.session, dim, layer, block);
+    }
+    let cov = controller.maps.coverage();
+    let biome_id = cov
+        .detailed_biome(dim, layer, block)
+        .map(|b| b.to_string())
+        .or_else(|| {
+            cov.lod_sample(dim, layer, block)
+                .and_then(|s| s.biome.map(|b| b.to_string()))
+        })
+        .or_else(|| {
+            host.local_player()
+                .and_then(|p| p.level(host))
+                .and_then(|l| {
+                    l.client_biome(host, [block[0], st.player_pos[1].floor() as i32, block[1]])
+                })
+        });
     draw_biome_icon(
         draw,
         biome_id.as_deref(),
@@ -1592,14 +1949,179 @@ fn draw_map_screen(
         true,
     );
 
+    // Performance overlay (optional toggle in Mod Settings).
+    if settings.performance_panel {
+        draw_performance_panel(draw, controller, st, settings, [8.0, 30.0], [sw, sh]);
+    }
+
     // Context menu / chunk info / notice.
     if let Some(menu) = st.menu {
-        draw_context_menu(host, draw, menu, mouse, false);
+        draw_context_menu(host, draw, menu, &st.waypoints, mouse, false);
     }
     if let Some(info) = st.info {
         draw_info_modal(draw, info, &st.info_scroll, mouse);
     }
     draw_notice(draw, controller, st);
+}
+
+fn budget_bar_color(ratio: f32) -> u32 {
+    if ratio >= 0.90 {
+        0xffe05252
+    } else if ratio >= 0.70 {
+        0xffe8b24a
+    } else {
+        0xff5cc976
+    }
+}
+
+fn draw_performance_panel(
+    draw: &mut dyn DrawContext,
+    controller: &runtime::Controller,
+    st: &State,
+    settings: &Settings,
+    origin: [f32; 2],
+    screen: [f32; 2],
+) {
+    let map_stats = controller.maps.stats();
+    let tex_stats = textures::stats();
+    let smp_stats = st.sampler.stats();
+
+    let mib = 1024.0 * 1024.0;
+    let ram_limit_bytes = if map_stats.ram_limit_bytes > 0 {
+        map_stats.ram_limit_bytes
+    } else {
+        usize::from(settings.cache_ram_mib.clamp(16, 512)) * 1024 * 1024
+    };
+    let ram_used_mib = map_stats.ram_bytes as f64 / mib;
+    let ram_limit_mib = ram_limit_bytes as f64 / mib;
+    let overview_mib = map_stats.overview_bytes as f64 / mib;
+    let ram_ratio = (map_stats.ram_bytes as f32 / ram_limit_bytes.max(1) as f32).clamp(0.0, 1.0);
+
+    let vram_used_mib = tex_stats.vram_used_bytes as f64 / mib;
+    let vram_limit_mib = tex_stats.vram_limit_bytes.max(1) as f64 / mib;
+    let vram_ratio = (tex_stats.vram_used_bytes as f32 / tex_stats.vram_limit_bytes.max(1) as f32)
+        .clamp(0.0, 1.0);
+
+    let title = tr(
+        "Map Performance",
+        "Производительность карты",
+        "Performances de la carte",
+        "Rendimiento del mapa",
+        "Kartenleistung",
+    );
+    let ram_line = format!(
+        "{}: {:.1}/{:.0} MiB (+{:.1} mip)",
+        tr("RAM", "ОЗУ", "RAM", "RAM", "RAM"),
+        ram_used_mib,
+        ram_limit_mib,
+        overview_mib,
+    );
+    let vram_line = format!(
+        "{}: {:.2}/{:.2} MiB ({}/{} pg, {}/{} px)",
+        tr("VRAM", "Видеопамять", "VRAM", "VRAM", "VRAM"),
+        vram_used_mib,
+        vram_limit_mib,
+        tex_stats.atlas_pages,
+        tex_stats.atlas_max_pages,
+        tex_stats.half_page_rows_used,
+        tex_stats.half_page_rows_max,
+    );
+    let perf_line = format!(
+        "FPS: {:.0} ({:.1} ms)  {}: {:.2} ms",
+        st.perf_fps.clamp(0.0, 9999.0),
+        st.perf_frame_ms,
+        tr("Mod", "Мод", "Mod", "Mod", "Mod"),
+        st.perf_update_ms,
+    );
+    let worker_line = format!(
+        "{}: {:.2} ms  {}: {:.2} ms  R:{} U:{}",
+        tr("Step", "Шаг", "Étape", "Paso", "Schritt"),
+        map_stats.last_step_us as f64 / 1000.0,
+        tr("Atlas", "Атлас", "Atlas", "Atlas", "Atlas"),
+        map_stats.last_atlas_us as f64 / 1000.0,
+        map_stats.atlas_rebuilds,
+        tex_stats.page_uploads,
+    );
+    let terrain_line = format!(
+        "{}: {} (draw {})  LOD: {}  Q: {}",
+        tr("Chunks", "Чанки", "Chunks", "Chunks", "Chunks"),
+        map_stats.detailed_tiles,
+        tex_stats.atlas_chunks,
+        map_stats.lod_tiles,
+        smp_stats.pending_chunks + map_stats.dirty_overviews,
+    );
+
+    let all_lines = [
+        title,
+        ram_line.as_str(),
+        vram_line.as_str(),
+        perf_line.as_str(),
+        worker_line.as_str(),
+        terrain_line.as_str(),
+    ];
+    let max_text_w = all_lines
+        .iter()
+        .map(|line| draw.text_width(line))
+        .fold(168.0_f32, f32::max);
+    let pad = 6.0;
+    let pw = (max_text_w + pad * 2.0).min((screen[0] - 12.0).max(120.0));
+    let ph = 86.0;
+    let px = origin[0].clamp(4.0, (screen[0] - pw - 4.0).max(4.0));
+    let py = origin[1].clamp(4.0, (screen[1] - ph - 4.0).max(4.0));
+
+    // Dark translucent background + subtle 1px border.
+    draw.fill([px, py, pw, ph], 0xc810141a);
+    draw.fill([px, py, pw, 1.0], 0x90586c80);
+    draw.fill([px, py + ph - 1.0, pw, 1.0], 0x90586c80);
+    draw.fill([px, py, 1.0, ph], 0x90586c80);
+    draw.fill([px + pw - 1.0, py, 1.0, ph], 0x90586c80);
+
+    let bar_w = (pw - pad * 2.0).max(20.0);
+    let mut y = py + 5.0;
+    draw.text(title, [px + pad, y], 0xff9cd3ff, true);
+    y += 11.0;
+
+    draw.text(
+        &fit_text(&ram_line, bar_w, |s| draw.text_width(s)),
+        [px + pad, y],
+        0xffe8edf2,
+        true,
+    );
+    y += 9.5;
+    draw.fill([px + pad, y, bar_w, 3.0], 0xff252c36);
+    draw.fill(
+        [px + pad, y, (bar_w * ram_ratio).max(1.0), 3.0],
+        budget_bar_color(ram_ratio),
+    );
+    y += 6.0;
+
+    draw.text(
+        &fit_text(&vram_line, bar_w, |s| draw.text_width(s)),
+        [px + pad, y],
+        0xffe8edf2,
+        true,
+    );
+    y += 9.5;
+    draw.fill([px + pad, y, bar_w, 3.0], 0xff252c36);
+    draw.fill(
+        [px + pad, y, (bar_w * vram_ratio).max(1.0), 3.0],
+        budget_bar_color(vram_ratio),
+    );
+    y += 6.5;
+
+    for (line, color) in [
+        (&perf_line, 0xffd7e5f2),
+        (&worker_line, 0xffc0cedc),
+        (&terrain_line, 0xffc0cedc),
+    ] {
+        draw.text(
+            &fit_text(line, bar_w, |s| draw.text_width(s)),
+            [px + pad, y],
+            color,
+            true,
+        );
+        y += 10.5;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1694,9 +2216,7 @@ fn draw_waypoints_screen(
         let letter_x = row[0] + 6.0;
         let letter = st.waypoint_labels.get(i).map(String::as_str).unwrap_or("?");
         if wp.icon == WaypointIcon::Skull {
-            runtime::draw_waypoint_skull([letter_x + 4.0, row[1] + 8.0], 10.0, |r, c| {
-                draw.fill(r, c)
-            });
+            draw_skull_icon(draw, [letter_x + 4.0, row[1] + 7.0], 8.0);
         } else {
             draw.text(
                 letter,
@@ -1725,12 +2245,12 @@ fn draw_waypoints_screen(
         paint_icon(
             draw,
             ButtonIcon::Toggle,
-            [toggle[0] + 3.0, toggle[1] + 5.0],
+            [toggle[0] + 2.0, toggle[1] + 4.0],
             wp.show_3d,
         );
         draw.text(
             "3D",
-            [toggle[0] + 12.0, toggle[1] + 4.0],
+            [toggle[0] + 13.0, toggle[1] + 5.0],
             if wp.show_3d { 0xffffffff } else { 0xffa0a0a0 },
             true,
         );
@@ -1864,38 +2384,69 @@ fn draw_context_menu(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
     menu: Menu,
+    waypoints: &[Waypoint],
     mouse: [f32; 2],
     preview: bool,
 ) {
     let items = menu_items(menu, preview);
-    let (rect, rows) = menu_layout(host, draw.size(), menu, &items);
+    let (wp_header, coords_line) = menu_header(menu, waypoints);
+    let (rect, rows, header_h) = menu_layout(host, draw.size(), menu, &items, waypoints);
     vanilla_popup(draw, rect);
-    let title = format!("X {}  Z {}", menu.block[0], menu.block[1]);
-    draw.text(&title, [rect[0] + 8.0, rect[1] + 5.0], 0xffffffff, true);
+    let max_header_w = (rect[2] - 16.0).max(20.0);
+    if let Some((name, color, icon)) = wp_header {
+        if icon == WaypointIcon::Skull {
+            draw_skull_icon(draw, [rect[0] + 12.0, rect[1] + 10.0], 8.0);
+        } else {
+            draw.fill([rect[0] + 8.0, rect[1] + 6.0, 8.0, 8.0], 0xff101010);
+            draw.fill(
+                [rect[0] + 9.0, rect[1] + 7.0, 6.0, 6.0],
+                0xff00_0000 | (color & 0x00ff_ffff),
+            );
+        }
+        let fitted_name = fit_text(name, (max_header_w - 14.0).max(16.0), |s| {
+            draw.text_width(s)
+        });
+        draw.text(
+            &fitted_name,
+            [rect[0] + 20.0, rect[1] + 6.0],
+            0xffffffff,
+            true,
+        );
+        let fitted_coords = fit_text(&coords_line, max_header_w, |s| draw.text_width(s));
+        draw.text(
+            &fitted_coords,
+            [rect[0] + 8.0, rect[1] + 18.0],
+            INFO_MUTED,
+            true,
+        );
+    } else {
+        let fitted_coords = fit_text(&coords_line, max_header_w, |s| draw.text_width(s));
+        draw.text(
+            &fitted_coords,
+            [rect[0] + 8.0, rect[1] + 6.0],
+            0xffffffff,
+            true,
+        );
+    }
     draw.fill(
         [
-            rect[0] + 4.0,
-            rect[1] + MENU_HEADER - 1.0,
-            rect[2] - 8.0,
+            rect[0] + MENU_PAD,
+            rect[1] + header_h,
+            rect[2] - MENU_PAD * 2.0,
             1.0,
         ],
-        0x60ffffff,
+        0x55ffffff,
     );
     for ((label, action), row) in items.iter().zip(rows) {
-        button_background(
-            draw,
-            [row[0], row[1], row[2], row[3] - 1.0],
-            true,
-            inside(mouse, row),
-        );
+        button_background(draw, row, true, inside(mouse, row));
         paint_icon(
             draw,
             action_icon(*action),
             [row[0] + 5.0, row[1] + 3.0],
             true,
         );
-        let text = fit_text(label, row[2] - 23.0, |s| draw.text_width(s));
-        draw.text(&text, [row[0] + 18.0, row[1] + 3.0], 0xffffffff, true);
+        let text = fit_text(label, (row[2] - 24.0).max(0.0), |s| draw.text_width(s));
+        draw.text(&text, [row[0] + 19.0, row[1] + 4.0], 0xffffffff, true);
     }
 }
 
@@ -1906,7 +2457,7 @@ fn draw_info_modal(draw: &mut dyn DrawContext, info: Menu, _scroll: &ListScroll,
     let [x, y, w, h] = rect;
     vanilla_popup(draw, rect);
     draw.fill([x + 6.0, y + INFO_HEADER - 7.0, w - 12.0, 1.0], 0x50ffffff);
-    paint_icon(draw, ButtonIcon::Info, [x + 10.0, y + 10.0], true);
+    paint_icon(draw, ButtonIcon::Info, [x + 9.0, y + 9.0], true);
     draw.text(
         tr(
             "Chunk and region information",
@@ -2107,11 +2658,11 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, st: &State, mouse: [f32; 2], i
     };
     draw.text(
         tr(
-            "Map caches",
-            "Кеши карт",
-            "Caches des cartes",
-            "Cachés de mapas",
-            "Karten-Caches",
+            "Saved maps",
+            "Сохранённые карты",
+            "Cartes enregistrées",
+            "Mapas guardados",
+            "Gespeicherte Karten",
         ),
         [12.0, 14.0],
         0xffffffff,
@@ -2334,7 +2885,13 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, st: &State, mouse: [f32; 2], i
     }
     let count = format!(
         "{}: {}–{} / {}",
-        tr("Caches", "Кеши", "Caches", "Cachés", "Caches"),
+        tr(
+            "Saved maps",
+            "Сохранённые карты",
+            "Cartes enregistrées",
+            "Mapas guardados",
+            "Gespeicherte Karten",
+        ),
         if snapshot.entries.is_empty() {
             0
         } else {
@@ -2349,15 +2906,18 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, st: &State, mouse: [f32; 2], i
 fn draw_preview_screen(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
-    preview: &CachePreview,
+    preview: &mut CachePreview,
     mouse: [f32; 2],
 ) {
     let [sw, sh] = draw.size();
     draw.fill([0.0, 0.0, sw, sh], 0xff181b20);
     let rect = map_rect(sw, sh);
     let view = large_view(0, preview.dimension, preview.layer(), &preview.camera, rect);
-    if let Some(atlas) = &preview.atlas {
-        draw_map_scene(draw, atlas, &view, rect);
+    if let Some(atlas) = textures::uploaded_atlas()
+        .filter(|a| a.matches_scope(0, preview.dimension, preview.layer()))
+        .or_else(|| preview.atlas.clone())
+    {
+        draw_map_scene(draw, &atlas, &view, rect);
     }
     if let Some(pos) = preview.position {
         let converted = runtime::portal_coordinates(
@@ -2381,23 +2941,17 @@ fn draw_preview_screen(
             0xffb0b0b0,
         );
     }
-    for (wp, label) in preview.waypoints.iter().zip(&preview.labels) {
-        if wp.dimension != preview.dimension {
-            continue;
-        }
-        let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
-        let [px, py] = [sp[0] as f32, sp[1] as f32];
-        if !inside([px, py], rect) {
-            continue;
-        }
-        draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
-        draw.fill(
-            [px - 4.0, py - 4.0, 8.0, 8.0],
-            0xff00_0000 | (wp.color & 0x00ff_ffff),
-        );
-        let tw = draw.text_width(label);
-        draw.text(label, [px - tw * 0.5, py - 4.0], 0xff201800, false);
-    }
+    draw_map_waypoints(
+        draw,
+        &mut preview.hover,
+        &preview.waypoints,
+        &preview.labels,
+        preview.dimension,
+        &view,
+        rect,
+        mouse,
+        preview.menu.is_none() && preview.info.is_none() && preview.form.is_none(),
+    );
     draw_button(
         draw,
         ButtonIcon::Back,
@@ -2428,15 +2982,23 @@ fn draw_preview_screen(
         32.0,
         u32::MAX,
     );
+    let zoom_text = format_zoom(preview.camera.zoom);
+    let zoom_w = draw.text_width(&zoom_text);
     let text = preview.error.as_deref().unwrap_or(&preview.name);
     draw.text(
-        &fit_text(text, sw - 12.0, |s| draw.text_width(s)),
+        &fit_text(text, (sw - zoom_w - 24.0).max(20.0), |s| draw.text_width(s)),
         [6.0, footer[1] + 7.0],
         0xffffffff,
         true,
     );
+    draw.text(
+        &zoom_text,
+        [(sw - zoom_w - 6.0).round(), footer[1] + 7.0],
+        0xffa8d4ff,
+        true,
+    );
     if let Some(menu) = preview.menu {
-        draw_context_menu(host, draw, menu, mouse, true);
+        draw_context_menu(host, draw, menu, &preview.waypoints, mouse, true);
     }
     if let Some(info) = preview.info {
         draw_info_modal(draw, info, &preview.info_scroll, mouse);
@@ -2491,7 +3053,7 @@ fn handle_menu_click(
     size: [f32; 2],
 ) {
     let items = menu_items(menu, false);
-    let (_, rows) = menu_layout(host, size, menu, &items);
+    let (_, rows, _) = menu_layout(host, size, menu, &items, &st.waypoints);
     for ((_, action), row) in items.iter().zip(rows) {
         if !inside(mouse, row) {
             continue;
@@ -2916,7 +3478,7 @@ fn open_preview(
         dimension: Dimension::Overworld,
         layer_index: 0,
         position: None,
-        camera: Camera::new([0.0, 0.0], 1.0),
+        camera: MapCamera::new([0.0, 0.0], 1.0),
         last_frame: Instant::now(),
         waypoints,
         labels,
@@ -2928,10 +3490,12 @@ fn open_preview(
         atlas: None,
         preview_worker: None,
         last_prepare: Instant::now(),
+        hover: HoverTooltip::default(),
     });
 }
 
 fn preview_press(
+    host: &dyn ClientHost,
     _controller: &runtime::Controller,
     st: &mut State,
     mouse: [f32; 2],
@@ -2957,14 +3521,23 @@ fn preview_press(
         let rect = map_rect(sw, sh);
         let view = large_view(0, preview.dimension, preview.layer(), &preview.camera, rect);
         let block = view.block_at(f64::from(mouse[0]), f64::from(mouse[1]));
+        let wp = waypoint_at_screen(
+            &preview.waypoints,
+            &preview.labels,
+            preview.dimension,
+            &view,
+            rect,
+            mouse,
+            |s| host.text_width(&mod_api::Text::literal(s)).unwrap_or(0) as f32,
+        );
         preview.menu = Some(Menu {
             at: mouse,
-            block,
+            block: wp.map_or(block, |w| [w.x, w.z]),
             dimension: preview.dimension,
-            height: None,
-            height_approximate: true,
-            waypoint: None,
-            waypoint_dimension: None,
+            height: wp.map(|w| w.y),
+            height_approximate: wp.is_none(),
+            waypoint: wp.map(|w| [w.x, w.z]),
+            waypoint_dimension: wp.map(|w| w.dimension),
         });
     }
 }
@@ -3050,7 +3623,7 @@ fn large_view(
     session: u64,
     dimension: Dimension,
     layer: Layer,
-    camera: &Camera,
+    camera: &MapCamera,
     rect: [f32; 4],
 ) -> View {
     View {
@@ -3070,13 +3643,37 @@ fn large_view(
     }
 }
 
+fn large_target_view(
+    session: u64,
+    dimension: Dimension,
+    layer: Layer,
+    camera: &MapCamera,
+    rect: [f32; 4],
+) -> View {
+    View {
+        session,
+        dimension,
+        layer,
+        center: camera.target,
+        span: [
+            f64::from(rect[2]) * camera.zoom_target,
+            f64::from(rect[3]) * camera.zoom_target,
+        ],
+        width: rect[2].max(1.0) as usize,
+        height: rect[3].max(1.0) as usize,
+        angle: 0.0,
+        round: false,
+        large: true,
+    }
+}
+
 fn tab_rect(width: f32, index: usize) -> [f32; 4] {
-    let tab_w = 88.0_f32.min((width - 140.0) / 4.0).max(48.0);
+    let tab_w = 88.0_f32.min(((width - 140.0) / 4.0).floor()).max(48.0);
     [8.0 + index as f32 * (tab_w + 4.0), 8.0, tab_w, 18.0]
 }
 
 fn cache_map_button(width: f32) -> [f32; 4] {
-    [(width - 116.0).max(8.0), 8.0, 108.0, 18.0]
+    [(width - 144.0).max(8.0), 8.0, 136.0, 18.0]
 }
 
 fn waypoint_visible_rows(height: f32) -> usize {
@@ -3328,40 +3925,592 @@ fn action_icon(action: MenuAction) -> ButtonIcon {
     }
 }
 
+fn waypoint_marker_half_w(is_skull: bool, label_w: f32, compact: bool) -> f32 {
+    if is_skull {
+        4.0
+    } else if compact {
+        ((label_w.ceil() + 2.0).max(6.0) * 0.5).ceil()
+    } else {
+        ((label_w.ceil() + 4.0).max(8.0) * 0.5).ceil()
+    }
+}
+
+fn format_zoom(bpp: f64) -> String {
+    let mag = 1.0 / bpp.max(1e-6);
+    if mag >= 10.0 {
+        format!("{mag:.0}x")
+    } else if mag >= 1.0 {
+        format!("{mag:.1}x")
+    } else if mag >= 0.1 {
+        format!("{mag:.2}x")
+    } else {
+        format!("{mag:.3}x")
+    }
+}
+
+fn waypoint_at_screen<'a>(
+    waypoints: &'a [Waypoint],
+    labels: &[String],
+    dim: Dimension,
+    view: &View,
+    rect: [f32; 4],
+    mouse: [f32; 2],
+    measure: impl Fn(&str) -> f32,
+) -> Option<&'a Waypoint> {
+    if !inside(mouse, rect) {
+        return None;
+    }
+    let mut best: Option<(f32, &'a Waypoint)> = None;
+    for (wp, label) in waypoints.iter().zip(labels) {
+        if wp.dimension != dim {
+            continue;
+        }
+        let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
+        let [px, py] = [(sp[0] as f32).round(), (sp[1] as f32).round()];
+        if !inside([px, py], rect) {
+            continue;
+        }
+        let half_w =
+            waypoint_marker_half_w(wp.icon == WaypointIcon::Skull, measure(label), false) + 3.0;
+        let half_h = 7.0;
+        let dx = (mouse[0] - px).abs();
+        let dy = (mouse[1] - py).abs();
+        if dx <= half_w && dy <= half_h {
+            let dist = dx * dx + dy * dy;
+            if best.is_none_or(|(best_d, _)| dist < best_d) {
+                best = Some((dist, wp));
+            }
+        }
+    }
+    best.map(|(_, wp)| wp)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WaypointPillLayout {
+    left: f32,
+    cur_w: f32,
+    short_x: f32,
+    full_x: f32,
+    skull_cx: f32,
+}
+
+fn waypoint_pill_layout(
+    px: f32,
+    rect: [f32; 4],
+    base_w: f32,
+    full_w: f32,
+    label_w: f32,
+    fitted_w: f32,
+    is_skull: bool,
+    t: f32,
+) -> WaypointPillLayout {
+    let min_x = rect[0] + 4.0;
+    let base_left = (px - base_w * 0.5)
+        .clamp(min_x, (rect[0] + rect[2] - base_w - 4.0).max(min_x))
+        .round();
+    let final_left = (px - full_w * 0.5)
+        .clamp(min_x, (rect[0] + rect[2] - full_w - 4.0).max(min_x))
+        .round();
+    let left = (base_left + (final_left - base_left) * t).round();
+    let base_right = base_left + base_w;
+    let final_right = final_left + full_w;
+    let right = (base_right + (final_right - base_right) * t).round();
+    let cur_w = (right - left).max(base_w);
+    // Keep text anchored at constant integer coordinates so glyphs never jitter while the pill expands.
+    let short_x = (base_left + (base_w - label_w) * 0.5).round();
+    let full_x = if is_skull {
+        (final_left + 11.0).round()
+    } else {
+        (final_left + (full_w - fitted_w) * 0.5).round()
+    };
+    let skull_cx = (px + (final_left + 5.0 - px) * t).round();
+    WaypointPillLayout {
+        left,
+        cur_w,
+        short_x,
+        full_x,
+        skull_cx,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_map_waypoints(
+    draw: &mut dyn DrawContext,
+    hover: &mut HoverTooltip,
+    waypoints: &[Waypoint],
+    labels: &[String],
+    dim: Dimension,
+    view: &View,
+    rect: [f32; 4],
+    mouse: [f32; 2],
+    active: bool,
+) {
+    let now = Instant::now();
+    let dt = (now - hover.last_frame).as_secs_f32();
+    hover.last_frame = now;
+
+    // Hit-test includes any currently expanded waypoint width so the pill stays stable under cursor.
+    let hovered = if active && inside(mouse, rect) {
+        let mut best: Option<(f32, (Dimension, i32, i32))> = None;
+        for (wp, label) in waypoints.iter().zip(labels) {
+            if wp.dimension != dim {
+                continue;
+            }
+            let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
+            let [px, py] = [(sp[0] as f32).round(), (sp[1] as f32).round()];
+            if !inside([px, py], rect) {
+                continue;
+            }
+            let is_skull = wp.icon == WaypointIcon::Skull;
+            let base_w = waypoint_marker_half_w(is_skull, draw.text_width(label), false) * 2.0;
+            let name_w = draw.text_width(&wp.name);
+            let full_w = if is_skull {
+                (name_w.ceil() + 16.0).max(base_w)
+            } else {
+                (name_w.ceil() + 8.0).max(base_w)
+            }
+            .min((rect[2] - 12.0).max(base_w));
+            let t = hover.value(wp);
+            let pill = waypoint_pill_layout(px, rect, base_w, full_w, 0.0, 0.0, is_skull, t);
+            if mouse[0] >= pill.left - 3.0
+                && mouse[0] <= pill.left + pill.cur_w + 3.0
+                && (mouse[1] - py).abs() <= 7.0
+            {
+                let dist = (mouse[0] - px).powi(2) + (mouse[1] - py).powi(2);
+                if best.is_none_or(|(best_d, _)| dist < best_d) {
+                    best = Some((dist, (wp.dimension, wp.x, wp.z)));
+                }
+            }
+        }
+        best.map(|(_, key)| key)
+    } else {
+        None
+    };
+    hover.advance(hovered, dt);
+
+    // Draw collapsed waypoints first, then expanding/hovered waypoints on top so they never clip under neighbors.
+    let mut visible: Vec<(f32, &Waypoint, &str, [f32; 2])> = Vec::new();
+    for (wp, label) in waypoints.iter().zip(labels) {
+        if wp.dimension != dim {
+            continue;
+        }
+        let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
+        let [px, py] = [(sp[0] as f32).round(), (sp[1] as f32).round()];
+        if !inside([px, py], rect) {
+            continue;
+        }
+        visible.push((hover.value(wp), wp, label.as_str(), [px, py]));
+    }
+    visible.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    for (t, wp, label, [px, py]) in visible {
+        let is_skull = wp.icon == WaypointIcon::Skull;
+        let label_w = draw.text_width(label);
+        let base_w = waypoint_marker_half_w(is_skull, label_w, false) * 2.0;
+        let full_name_w = draw.text_width(&wp.name);
+        let max_w = (rect[2] - 12.0).max(base_w);
+        let full_w = if is_skull {
+            (full_name_w.ceil() + 16.0).max(base_w)
+        } else {
+            (full_name_w.ceil() + 8.0).max(base_w)
+        }
+        .min(max_w);
+        let fitted = if wp.name.is_empty() {
+            String::new()
+        } else {
+            let max_text_w = if is_skull {
+                (full_w - 14.0).max(8.0)
+            } else {
+                (full_w - 6.0).max(8.0)
+            };
+            fit_text(&wp.name, max_text_w, |s| draw.text_width(s))
+        };
+        let fitted_w = draw.text_width(&fitted);
+        let pill = waypoint_pill_layout(px, rect, base_w, full_w, label_w, fitted_w, is_skull, t);
+        let fill_color = 0xff00_0000 | (wp.color & 0x00ff_ffff);
+        let border_color = if t > 0.05 { 0xffe8edf5 } else { 0xff101010 };
+        draw.fill(
+            [pill.left - 1.0, py - 5.0, pill.cur_w + 2.0, 10.0],
+            border_color,
+        );
+        draw.fill([pill.left, py - 4.0, pill.cur_w, 8.0], fill_color);
+
+        let clipped = draw
+            .push_clip([pill.left, py - 4.0, pill.cur_w, 8.0])
+            .is_ok();
+        if is_skull {
+            draw_skull_icon(draw, [pill.skull_cx, py], 8.0);
+            let text_alpha = ((t - 0.15) / 0.5).clamp(0.0, 1.0);
+            let a = (text_alpha * 255.0).round() as u32;
+            if a >= 24 && !fitted.is_empty() {
+                draw.text(
+                    &fitted,
+                    [pill.full_x, py - 4.0],
+                    (a << 24) | 0x0020_1800,
+                    false,
+                );
+            }
+        } else {
+            let short_alpha = (1.0 - t / 0.32).clamp(0.0, 1.0);
+            let full_alpha = ((t - 0.12) / 0.42).clamp(0.0, 1.0);
+            let sa = (short_alpha * 255.0).round() as u32;
+            if sa >= 24 {
+                draw.text(
+                    label,
+                    [pill.short_x, py - 4.0],
+                    (sa << 24) | 0x0020_1800,
+                    false,
+                );
+            }
+            let fa = (full_alpha * 255.0).round() as u32;
+            if fa >= 24 && !fitted.is_empty() {
+                draw.text(
+                    &fitted,
+                    [pill.full_x, py - 4.0],
+                    (fa << 24) | 0x0020_1800,
+                    false,
+                );
+            }
+        }
+        if clipped {
+            let _ = draw.pop_clip();
+        }
+    }
+}
+
+fn menu_header(menu: Menu, waypoints: &[Waypoint]) -> (Option<(&str, u32, WaypointIcon)>, String) {
+    if let Some([wx, wz]) = menu.waypoint
+        && let Some(dim) = menu.waypoint_dimension
+        && let Some(wp) = waypoints
+            .iter()
+            .find(|w| w.dimension == dim && w.x == wx && w.z == wz)
+    {
+        return (
+            Some((wp.name.as_str(), wp.color, wp.icon)),
+            format!("X {}  Y {}  Z {}", wp.x, wp.y, wp.z),
+        );
+    }
+    (None, format!("X {}  Z {}", menu.block[0], menu.block[1]))
+}
+
 fn menu_layout(
     host: &dyn ClientHost,
     [sw, sh]: [f32; 2],
     menu: Menu,
     items: &[(&'static str, MenuAction)],
-) -> ([f32; 4], Vec<[f32; 4]>) {
-    let mut width = 148.0_f32;
-    for (label, _) in items {
-        width = width.max(
-            host.text_width(&mod_api::Text::literal(*label))
-                .unwrap_or(0) as f32
-                + 32.0,
-        );
+    waypoints: &[Waypoint],
+) -> ([f32; 4], Vec<[f32; 4]>, f32) {
+    let measure = |s: &str| host.text_width(&mod_api::Text::literal(s)).unwrap_or(0) as f32;
+    let (wp_header, coords_line) = menu_header(menu, waypoints);
+    let mut width = 164.0_f32.max(measure(&coords_line) + 20.0);
+    if let Some((name, _, _)) = wp_header {
+        width = width.max(measure(name) + 32.0);
     }
-    let height = MENU_HEADER + items.len() as f32 * MENU_ROW + 6.0;
-    let x = menu.at[0].min(sw - width - 4.0).max(4.0);
-    let y = menu.at[1].min(sh - height - 4.0).max(4.0);
+    for (label, _) in items {
+        width = width.max(measure(label) + 40.0);
+    }
+    width = width.min((sw - 12.0).max(164.0)).ceil();
+    let header_h = if wp_header.is_some() {
+        MENU_HEADER_WAYPOINT
+    } else {
+        MENU_HEADER_PLAIN
+    };
+    let rows_top = header_h + 4.0;
+    let height = (rows_top + items.len() as f32 * MENU_ROW + MENU_PAD).ceil();
+    let x = menu.at[0].min(sw - width - 6.0).max(6.0).round();
+    let y = menu.at[1].min(sh - height - 6.0).max(6.0).round();
     let rows = (0..items.len())
         .map(|i| {
             [
-                x + 4.0,
-                y + MENU_HEADER + i as f32 * MENU_ROW,
-                width - 8.0,
-                MENU_ROW,
+                x + MENU_PAD,
+                y + rows_top + i as f32 * MENU_ROW,
+                width - MENU_PAD * 2.0,
+                16.0,
             ]
         })
         .collect();
-    ([x, y, width, height], rows)
+    ([x, y, width, height], rows, header_h)
 }
 
-fn waypoint_near(waypoints: &[Waypoint], dim: Dimension, block: [i32; 2]) -> Option<&Waypoint> {
-    waypoints.iter().find(|wp| {
-        wp.dimension == dim && (wp.x - block[0]).abs() <= 4 && (wp.z - block[1]).abs() <= 4
-    })
+fn read_lod_distance() -> Option<i32> {
+    let path = crate::instance_dir()?.join("horizon-graphics.txt");
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lod_distance = None;
+    let mut lod_enabled = true;
+    for line in text.lines() {
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        if key == "lodDistance" {
+            if let Ok(parsed) = val.parse::<i32>() {
+                lod_distance = Some(parsed);
+            }
+        } else if key == "farDetail" && val.eq_ignore_ascii_case("off") {
+            lod_enabled = false;
+        }
+    }
+    lod_enabled
+        .then_some(lod_distance)
+        .flatten()
+        .filter(|&d| d > 0)
+}
+
+fn draw_line_quad(
+    draw: &mut dyn DrawContext,
+    a: [f32; 2],
+    b: [f32; 2],
+    thickness: f32,
+    color: u32,
+) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len < 0.25 {
+        return;
+    }
+    let half = thickness * 0.5;
+    let nx = -dy / len * half;
+    let ny = dx / len * half;
+    draw.quad(
+        [
+            [a[0] + nx, a[1] + ny],
+            [b[0] + nx, b[1] + ny],
+            [b[0] - nx, b[1] - ny],
+            [a[0] - nx, a[1] - ny],
+        ],
+        color,
+    );
+}
+
+fn point_segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let vx = b[0] - a[0];
+    let vy = b[1] - a[1];
+    let len_sq = vx * vx + vy * vy;
+    if len_sq <= f32::EPSILON {
+        return (p[0] - a[0]).hypot(p[1] - a[1]);
+    }
+    let t = (((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / len_sq).clamp(0.0, 1.0);
+    let proj_x = a[0] + vx * t;
+    let proj_y = a[1] + vy * t;
+    (p[0] - proj_x).hypot(p[1] - proj_y)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_minimap_render_borders(
+    draw: &mut dyn DrawContext,
+    st: &State,
+    inner: [f32; 4],
+    center: [f32; 2],
+    bpp: f64,
+    sin: f64,
+    cos: f64,
+    round: bool,
+    round_radius: f32,
+) {
+    let chunk_cx = st.player_pos[0].div_euclid(16.0);
+    let chunk_cz = st.player_pos[2].div_euclid(16.0);
+    let center_blocks = [chunk_cx * 16.0 + 8.0, chunk_cz * 16.0 + 8.0];
+    let chunk_radius = st.render_distance.max(2) + 1;
+    let half_blocks = f64::from(chunk_radius) * 16.0;
+
+    let project_pt = |wx: f64, wz: f64| -> [f32; 2] {
+        let dx = (wx - st.player_pos[0]) / bpp;
+        let dz = (wz - st.player_pos[2]) / bpp;
+        [
+            center[0] + (dx * cos + dz * sin) as f32,
+            center[1] + (-dx * sin + dz * cos) as f32,
+        ]
+    };
+
+    let draw_clipped_seg = |draw: &mut dyn DrawContext, a: [f32; 2], b: [f32; 2], color: u32| {
+        if round {
+            let da = (a[0] - center[0]).hypot(a[1] - center[1]);
+            let db = (b[0] - center[0]).hypot(b[1] - center[1]);
+            if da > round_radius && db > round_radius {
+                return;
+            }
+        }
+        draw_line_quad(draw, a, b, 1.25, color);
+    };
+
+    let clipped = draw.push_clip(inner).is_ok();
+    // Chunk render square (subdivided so round clipping stays accurate).
+    let corners = [
+        [
+            center_blocks[0] - half_blocks,
+            center_blocks[1] - half_blocks,
+        ],
+        [
+            center_blocks[0] + half_blocks,
+            center_blocks[1] - half_blocks,
+        ],
+        [
+            center_blocks[0] + half_blocks,
+            center_blocks[1] + half_blocks,
+        ],
+        [
+            center_blocks[0] - half_blocks,
+            center_blocks[1] + half_blocks,
+        ],
+    ];
+    const SUBDIVS: usize = 8;
+    for edge in 0..4 {
+        let p0 = corners[edge];
+        let p1 = corners[(edge + 1) % 4];
+        for s in 0..SUBDIVS {
+            let t0 = s as f64 / SUBDIVS as f64;
+            let t1 = (s + 1) as f64 / SUBDIVS as f64;
+            let a = project_pt(p0[0] + (p1[0] - p0[0]) * t0, p0[1] + (p1[1] - p0[1]) * t0);
+            let b = project_pt(p0[0] + (p1[0] - p0[0]) * t1, p0[1] + (p1[1] - p0[1]) * t1);
+            draw_clipped_seg(draw, a, b, 0xd06ce89c);
+        }
+    }
+
+    if let Some(lod_r) = st.lod_distance.filter(|&r| r > chunk_radius) {
+        let lod_blocks = f64::from(lod_r) * 16.0;
+        const STEPS: usize = 72;
+        for i in 0..STEPS {
+            let a0 = std::f64::consts::TAU * i as f64 / STEPS as f64;
+            let a1 = std::f64::consts::TAU * (i + 1) as f64 / STEPS as f64;
+            let p0 = project_pt(
+                center_blocks[0] + a0.cos() * lod_blocks,
+                center_blocks[1] + a0.sin() * lod_blocks,
+            );
+            let p1 = project_pt(
+                center_blocks[0] + a1.cos() * lod_blocks,
+                center_blocks[1] + a1.sin() * lod_blocks,
+            );
+            draw_clipped_seg(draw, p0, p1, 0xd070b8ff);
+        }
+    }
+    if clipped {
+        let _ = draw.pop_clip();
+    }
+}
+
+fn draw_map_render_borders(
+    draw: &mut dyn DrawContext,
+    st: &State,
+    view: &View,
+    rect: [f32; 4],
+    mouse: [f32; 2],
+    allow_hover: bool,
+) {
+    let chunk_cx = st.player_pos[0].div_euclid(16.0);
+    let chunk_cz = st.player_pos[2].div_euclid(16.0);
+    let center_blocks = [chunk_cx * 16.0 + 8.0, chunk_cz * 16.0 + 8.0];
+    let chunk_radius = st.render_distance.max(2) + 1;
+    let half_blocks = f64::from(chunk_radius) * 16.0;
+
+    let to_screen = |wx: f64, wz: f64| -> [f32; 2] {
+        let p = view.screen_at([wx, wz]);
+        [p[0] as f32, p[1] as f32]
+    };
+
+    let c0 = to_screen(
+        center_blocks[0] - half_blocks,
+        center_blocks[1] - half_blocks,
+    );
+    let c1 = to_screen(
+        center_blocks[0] + half_blocks,
+        center_blocks[1] - half_blocks,
+    );
+    let c2 = to_screen(
+        center_blocks[0] + half_blocks,
+        center_blocks[1] + half_blocks,
+    );
+    let c3 = to_screen(
+        center_blocks[0] - half_blocks,
+        center_blocks[1] + half_blocks,
+    );
+    let chunk_segs = [(c0, c1), (c1, c2), (c2, c3), (c3, c0)];
+
+    let mut lod_segs: Vec<([f32; 2], [f32; 2])> = Vec::new();
+    let lod_radius = st.lod_distance.filter(|&r| r > chunk_radius);
+    if let Some(lod_r) = lod_radius {
+        let lod_blocks = f64::from(lod_r) * 16.0;
+        const STEPS: usize = 96;
+        lod_segs.reserve(STEPS);
+        for i in 0..STEPS {
+            let a0 = std::f64::consts::TAU * i as f64 / STEPS as f64;
+            let a1 = std::f64::consts::TAU * (i + 1) as f64 / STEPS as f64;
+            lod_segs.push((
+                to_screen(
+                    center_blocks[0] + a0.cos() * lod_blocks,
+                    center_blocks[1] + a0.sin() * lod_blocks,
+                ),
+                to_screen(
+                    center_blocks[0] + a1.cos() * lod_blocks,
+                    center_blocks[1] + a1.sin() * lod_blocks,
+                ),
+            ));
+        }
+    }
+
+    let clipped = draw.push_clip(rect).is_ok();
+    for &(a, b) in &chunk_segs {
+        draw_line_quad(draw, a, b, 1.5, 0xd06ce89c);
+    }
+    for &(a, b) in &lod_segs {
+        draw_line_quad(draw, a, b, 1.5, 0xd070b8ff);
+    }
+    if clipped {
+        let _ = draw.pop_clip();
+    }
+
+    if !allow_hover || !inside(mouse, rect) {
+        return;
+    }
+    let mut best: Option<(f32, String, u32)> = None;
+    let chunk_dist = chunk_segs
+        .iter()
+        .map(|&(a, b)| point_segment_distance(mouse, a, b))
+        .fold(f32::INFINITY, f32::min);
+    if chunk_dist <= 8.0 {
+        let text = tr(
+            "Chunk render: {} chunks",
+            "Прорисовка чанков: {} чанков",
+            "Rendu des chunks : {} chunks",
+            "Render de chunks: {} chunks",
+            "Chunk-Sichtweite: {} Chunks",
+        )
+        .replace("{}", &chunk_radius.to_string());
+        best = Some((chunk_dist, text, 0xff6ce89c));
+    }
+    if let Some(lod_r) = lod_radius {
+        let lod_dist = lod_segs
+            .iter()
+            .map(|&(a, b)| point_segment_distance(mouse, a, b))
+            .fold(f32::INFINITY, f32::min);
+        if lod_dist <= 8.0 && best.as_ref().is_none_or(|(d, _, _)| lod_dist < *d) {
+            let text = tr(
+                "Actual render (LOD): {} chunks",
+                "Фактическая прорисовка (LOD): {} чанков",
+                "Rendu réel (LOD) : {} chunks",
+                "Render real (LOD): {} chunks",
+                "Tatsächliche Sichtweite (LOD): {} Chunks",
+            )
+            .replace("{}", &lod_r.to_string());
+            best = Some((lod_dist, text, 0xff70b8ff));
+        }
+    }
+    if let Some((_, text, accent)) = best {
+        let tw = draw.text_width(&text);
+        let box_w = (tw + 12.0).ceil();
+        let box_h = 16.0;
+        let bx = (mouse[0] + 10.0)
+            .min((rect[0] + rect[2] - box_w - 4.0).max(rect[0] + 4.0))
+            .round();
+        let by = (mouse[1] - box_h - 6.0).max(rect[1] + 4.0).round();
+        draw.fill([bx, by, box_w, box_h], 0xe010151d);
+        draw.fill([bx, by, box_w, 1.0], accent);
+        draw.fill([bx, by + box_h - 1.0, box_w, 1.0], accent);
+        draw.fill([bx, by, 1.0, box_h], accent);
+        draw.fill([bx + box_w - 1.0, by, 1.0, box_h], accent);
+        draw.text(&text, [bx + 6.0, by + 4.0], 0xffffffff, true);
+    }
 }
 
 fn localized_biome(host: &dyn ClientHost, id: &str) -> String {
@@ -3394,4 +4543,110 @@ fn fit_text(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String
         out.push('…');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_zoom_scales_cleanly_across_zoom_range() {
+        assert_eq!(format_zoom(1.0), "1.0x");
+        assert_eq!(format_zoom(0.5), "2.0x");
+        assert_eq!(format_zoom(0.1), "10x");
+        assert_eq!(format_zoom(2.0), "0.50x");
+        assert_eq!(format_zoom(4.0), "0.25x");
+    }
+
+    #[test]
+    fn two_letter_waypoint_label_expands_marker_frame_width() {
+        let one_letter = waypoint_marker_half_w(false, 5.0, false);
+        let two_letters = waypoint_marker_half_w(false, 12.0, false);
+        assert_eq!(one_letter, 5.0);
+        assert!(two_letters * 2.0 >= 14.0);
+        let compact_two = waypoint_marker_half_w(false, 11.0, true);
+        assert!(compact_two * 2.0 >= 13.0);
+    }
+
+    #[test]
+    fn waypoint_at_screen_selects_markers_when_zoomed_out() {
+        let wp = Waypoint {
+            world: "save:test".into(),
+            name: "Base Camp".into(),
+            dimension: Dimension::Overworld,
+            x: 100,
+            y: 64,
+            z: -40,
+            color: 0xffaa00,
+            icon: WaypointIcon::Letter,
+            biome: None,
+            show_3d: true,
+        };
+        let rect = [0.0, 0.0, 800.0, 400.0];
+        let view = View {
+            session: 1,
+            dimension: Dimension::Overworld,
+            layer: Layer::Surface,
+            center: [100.0, -40.0],
+            span: [3200.0, 1600.0], // 4 blocks per pixel
+            width: 800,
+            height: 400,
+            angle: 0.0,
+            round: false,
+            large: true,
+        };
+        // Marker sits at screen center (400, 200). Clicking 4px away = 16 blocks away!
+        let hit = waypoint_at_screen(
+            std::slice::from_ref(&wp),
+            &["BC".to_owned()],
+            Dimension::Overworld,
+            &view,
+            rect,
+            [404.0, 202.0],
+            |s| s.len() as f32 * 6.0,
+        );
+        assert!(hit.is_some());
+        assert_eq!(hit.unwrap().name, "Base Camp");
+    }
+
+    #[test]
+    fn waypoint_hover_expansion_is_refresh_rate_independent() {
+        let key = (Dimension::Overworld, 10, -20);
+        let mut hz60 = HoverTooltip::default();
+        for _ in 0..6 {
+            hz60.advance(Some(key), 1.0 / 60.0);
+        }
+        let mut hz240 = HoverTooltip::default();
+        for _ in 0..24 {
+            hz240.advance(Some(key), 1.0 / 240.0);
+        }
+        let a = hz60.progress[&key];
+        let b = hz240.progress[&key];
+        assert!(
+            (a - b).abs() < 0.001,
+            "60Hz ({a}) and 240Hz ({b}) diverged after 100ms"
+        );
+        assert!(a > 0.75 && a < 0.85, "unexpected 100ms progress {a}");
+    }
+
+    #[test]
+    fn waypoint_pill_text_anchors_never_jitter_during_expansion() {
+        let rect = [0.0, 0.0, 800.0, 400.0];
+        let mut prev_left = f32::INFINITY;
+        let mut prev_right = f32::NEG_INFINITY;
+        let first = waypoint_pill_layout(400.0, rect, 10.0, 79.0, 5.0, 71.0, false, 0.0);
+        for step in 0..=100 {
+            let t = step as f32 / 100.0;
+            let p = waypoint_pill_layout(400.0, rect, 10.0, 79.0, 5.0, 71.0, false, t);
+            assert_eq!(p.short_x, first.short_x, "short_x jittered at t={t}");
+            assert_eq!(p.full_x, first.full_x, "full_x jittered at t={t}");
+            assert!(p.left <= prev_left, "left moved backwards at t={t}");
+            assert!(
+                p.left + p.cur_w >= prev_right,
+                "right moved backwards at t={t}"
+            );
+            prev_left = p.left;
+            prev_right = p.left + p.cur_w;
+        }
+    }
 }

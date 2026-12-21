@@ -67,6 +67,18 @@
       "hash": "8d027d482497b091963c426081d5b15c"
     },
     {
+      "id": "handle:BlockStates::definition",
+      "hash": "3b7d590d27a349a2d784b579d3b9d67f"
+    },
+    {
+      "id": "handle:BlockStates::map_color",
+      "hash": "cb409be72d46b9f0a5069277a6c85654"
+    },
+    {
+      "id": "handle:BlockStates::matches",
+      "hash": "c4e212bd95183df00598a0afafebb6b3"
+    },
+    {
       "id": "handle:ChunkRef::level",
       "hash": "2d655cd82ab7258d2a2e8018cc0f1724"
     },
@@ -77,6 +89,10 @@
     {
       "id": "handle:ChunkRef::pos",
       "hash": "fd627f9e54672893b3f04e2efb39c40c"
+    },
+    {
+      "id": "handle:ChunkRef::sections",
+      "hash": "9a473d0d1462a94f5dbb876bc81b550f"
     },
     {
       "id": "handle:ChunkRef::status",
@@ -205,6 +221,10 @@
     {
       "id": "handle:EntityRef::name",
       "hash": "b88495a60a96e624c771500dfe4f75ff"
+    },
+    {
+      "id": "handle:EntityRef::nbt",
+      "hash": "01776ba493bf897cbe614c42f651fb10"
     },
     {
       "id": "handle:EntityRef::parts",
@@ -343,6 +363,10 @@
       "hash": "eb8dd00ea8ec628bd31ed7074aa1f58c"
     },
     {
+      "id": "handle:LevelRef::biome_at",
+      "hash": "6b6ad4aca526149fc9cd8cbe78365470"
+    },
+    {
       "id": "handle:LevelRef::block",
       "hash": "8c3219a59cbcf42175a135dcabdca388"
     },
@@ -367,12 +391,20 @@
       "hash": "c410f99e8447cb5f20d3e7bd6173c752"
     },
     {
+      "id": "handle:LevelRef::loaded_chunks",
+      "hash": "eb552980130d53596c576931400d540f"
+    },
+    {
       "id": "handle:LevelRef::world_border",
       "hash": "998981cac4c9a972c11091a9481e4a4f"
     },
     {
       "id": "handle:MenuRef::click",
       "hash": "159b69d6e1245c10b1347078b6d26326"
+    },
+    {
+      "id": "handle:MenuRef::close",
+      "hash": "61e90547f13250570565a0e5e21ca13a"
     },
     {
       "id": "handle:MenuRef::cursor",
@@ -427,12 +459,20 @@
       "hash": "d4ca78e408139bebcc466ca6b80375c0"
     },
     {
+      "id": "handle:RegistrationContext::dist",
+      "hash": "bd5485453999cae4c350e12e13664923"
+    },
+    {
       "id": "handle:RegistrationContext::instance_dir",
       "hash": "e9414bab9d2bb0ee4eea812217e0e331"
     },
     {
       "id": "handle:RegistrationContext::message",
       "hash": "5b614b5825f5d5b4937cb4f3f11c6468"
+    },
+    {
+      "id": "handle:RegistrationContext::progress",
+      "hash": "a0d63499a1b0c13e27e363641ed2bff8"
     },
     {
       "id": "handle:RegistrationContext::setting",
@@ -465,6 +505,30 @@
     {
       "id": "handle:SettingSpec::toggle",
       "hash": "4c8c8a4e01aa1427da9214f6a8a508ae"
+    },
+    {
+      "id": "handle:StartupProgress::label",
+      "hash": "f5c64aee6131a655ebaa6fdd07856158"
+    },
+    {
+      "id": "handle:StartupProgress::message",
+      "hash": "22ea9457fc2874d3d1ea96b5c3a4942a"
+    },
+    {
+      "id": "handle:StartupProgress::set",
+      "hash": "41fbf105fea2df1dd8c976fae5a24c50"
+    },
+    {
+      "id": "handle:StartupProgress::step",
+      "hash": "f3a28fdacb116fef6dcf0eaa87c3933e"
+    },
+    {
+      "id": "handle:StateConstraint::new",
+      "hash": "4f3c780a559078b6f886ffe8b4cf5d75"
+    },
+    {
+      "id": "handle:StateProperty::new",
+      "hash": "26e69bd4676382048e3aa38e7c0ed1c1"
     },
     {
       "id": "handle:Tag::get",
@@ -687,10 +751,6 @@
       "hash": "2f65a768239dc569548e5c55989f8f56"
     },
     {
-      "id": "hook:render_frame",
-      "hash": "95efacac9fe52b6cab164a179261e6b7"
-    },
-    {
       "id": "hook:render_frame_pre",
       "hash": "91386c85ed06508573fb62156767fa75"
     },
@@ -701,6 +761,10 @@
     {
       "id": "hook:render_gui_post",
       "hash": "91386c85ed06508573fb62156767fa75"
+    },
+    {
+      "id": "hook:render_gui_post.corners",
+      "hash": "4c6210788b8165088f1570faee6a78e2"
     },
     {
       "id": "hook:render_gui_post.draw",
@@ -999,10 +1063,6 @@
       "hash": "4b97944e6b52dc2139ded537b7e3c7bf"
     },
     {
-      "id": "method:Hooks::render_frame",
-      "hash": "d631232324cf09fb8fb7312310ca33f4"
-    },
-    {
       "id": "method:Hooks::render_frame_pre",
       "hash": "cc535daf779501c45380f6dc10dcf70e"
     },
@@ -1043,6 +1103,10 @@
       "hash": "00aeceb7828316ff18a2f96dfd721478"
     },
     {
+      "id": "method:HostBlockStates::block_states",
+      "hash": "a84f77a46e7c761b659fb504b7cf8ef2"
+    },
+    {
       "id": "method:ItemsRegistrar::item_key",
       "hash": "35feb508e70e7fe17a07489ab28ddc60",
       "reached_from": [
@@ -1074,6 +1138,15 @@
     {
       "id": "method:item::item_stack::Component::id",
       "hash": "132586f5592abd99fc10ba106b753ce4"
+    },
+    {
+      "id": "method:prelude::BlockStatesHost::block_state_id",
+      "hash": "9f864a3c646f63ceca8d7dbfbd91677e",
+      "reached_from": [
+        "trait:ClientHost",
+        "trait:Host",
+        "trait:ServerHost"
+      ]
     },
     {
       "id": "method:prelude::BlockStatesHost::block_state_string",
@@ -1127,6 +1200,13 @@
       ]
     },
     {
+      "id": "method:prelude::ClientOptionsClientHost::graphics_options",
+      "hash": "c54782f7ee3226ef85377c63d3982337",
+      "reached_from": [
+        "trait:ClientHost"
+      ]
+    },
+    {
       "id": "method:prelude::ClientRenderClientHost::block_sprites",
       "hash": "f9b8370bcad0329ffcf2362a9897b835",
       "reached_from": [
@@ -1164,6 +1244,13 @@
     {
       "id": "method:prelude::ClientRenderClientHost::gui_sprite",
       "hash": "b74af2b89b586843750f6e7bcd785197",
+      "reached_from": [
+        "trait:ClientHost"
+      ]
+    },
+    {
+      "id": "method:prelude::ClientRenderClientHost::sprite_pixels",
+      "hash": "4f845e44a3d458e26cb1a641d075bb93",
       "reached_from": [
         "trait:ClientHost"
       ]
@@ -1262,6 +1349,15 @@
     {
       "id": "method:prelude::ConfigHost::dimension",
       "hash": "d2c63683418fa9dfedd6fa94f02ba74f",
+      "reached_from": [
+        "trait:ClientHost",
+        "trait:Host",
+        "trait:ServerHost"
+      ]
+    },
+    {
+      "id": "method:prelude::ConfigHost::dist",
+      "hash": "b290a7e91e4155822d1615f8fa571b79",
       "reached_from": [
         "trait:ClientHost",
         "trait:Host",
@@ -1518,6 +1614,10 @@
       "hash": "e2cde1a0bfba965c2c15677b5bc613cc"
     },
     {
+      "id": "trait:HostBlockStates",
+      "hash": "827e48022d21fc53887f1b38062a45d3"
+    },
+    {
       "id": "trait:ItemsRegistrar",
       "hash": "e2cde1a0bfba965c2c15677b5bc613cc"
     },
@@ -1555,6 +1655,10 @@
     },
     {
       "id": "trait:prelude::ClientInputClientHost",
+      "hash": "61a7d7c2aae004ff03e2ad1c845b864d"
+    },
+    {
+      "id": "trait:prelude::ClientOptionsClientHost",
       "hash": "61a7d7c2aae004ff03e2ad1c845b864d"
     },
     {
@@ -1651,10 +1755,6 @@
       ]
     },
     {
-      "id": "type:ArmPose.Block",
-      "hash": "c73179f38decdb26e53b38cf7fac45be"
-    },
-    {
       "id": "type:ArmPose.Empty",
       "hash": "c73179f38decdb26e53b38cf7fac45be"
     },
@@ -1695,37 +1795,7 @@
         "Default",
         "PartialEq"
       ],
-      "built": "full",
-      "fields_hash": "d62d57c95d4833909d85a26fb33e4095",
-      "fields": [
-        "id",
-        "template",
-        "properties",
-        "state_light",
-        "shapes",
-        "collision_shapes",
-        "outline_context_shapes",
-        "collision_context_shapes",
-        "interaction_shapes",
-        "state_properties",
-        "default_state",
-        "item",
-        "open_sound",
-        "close_sound",
-        "block_item",
-        "pick_item",
-        "components",
-        "connects_to",
-        "thickness",
-        "wood_type",
-        "wall_block",
-        "attachment_direction",
-        "sign_text_color",
-        "sign_text_glow",
-        "base_block",
-        "scaffolding_collision"
-      ],
-      "built_at": "src/minimap_maps_tests.rs:2166"
+      "built": "none"
     },
     {
       "id": "type:Block.id",
@@ -1734,6 +1804,10 @@
     {
       "id": "type:Block.item",
       "hash": "e382aa46ed0cf0dbaf51dd44289fa471"
+    },
+    {
+      "id": "type:Block.thickness",
+      "hash": "0e38678397e48fda346aab12ce7023f6"
     },
     {
       "id": "type:BlockFace",
@@ -1771,6 +1845,10 @@
       "built": "none"
     },
     {
+      "id": "type:BlockProperties.map_color",
+      "hash": "db1c2efb8d6650004fe37b34ff21fd0a"
+    },
+    {
       "id": "type:BlockShapes",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "impls": [
@@ -1803,7 +1881,7 @@
         "particle",
         "cube"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:BlockSprites.sides",
@@ -1852,6 +1930,14 @@
       ]
     },
     {
+      "id": "type:BlockStates",
+      "hash": "b85c928b116ba7e2e6348f4381fa8060",
+      "impls": [
+        "BlockMetadata"
+      ],
+      "built": "none"
+    },
+    {
       "id": "type:BlocksEvent",
       "hash": "b85c928b116ba7e2e6348f4381fa8060",
       "built": "none"
@@ -1882,7 +1968,7 @@
         "projection",
         "dimension"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:Camera.dimension",
@@ -2020,7 +2106,7 @@
         "message",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ClientChatReceivedEvent.message",
@@ -2047,7 +2133,7 @@
         "dimension",
         "chunk"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ClientChunkLoadEvent.chunk",
@@ -2062,7 +2148,22 @@
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
+    },
+    {
+      "id": "type:ClientGraphicsOptions",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Clone",
+        "Copy",
+        "Debug",
+        "PartialEq"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:ClientGraphicsOptions.render_distance",
+      "hash": "b0edf7a191e2917c5e7286f8915b87dc"
     },
     {
       "id": "type:ClientModifiers",
@@ -2103,7 +2204,7 @@
       "fields": [
         "packet"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ClientPacketEvent.packet",
@@ -2132,7 +2233,7 @@
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ClientServer",
@@ -2162,14 +2263,14 @@
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ClientStoppingEvent",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ClientTabList",
@@ -2265,6 +2366,10 @@
       "hash": "8edde7a0a9b56a858905d877f8c8a43d"
     },
     {
+      "id": "type:ClipHit.location",
+      "hash": "a899defcf24c99ca6c32d5f6e3d80a98"
+    },
+    {
       "id": "type:ClipHit.world_border",
       "hash": "8edde7a0a9b56a858905d877f8c8a43d"
     },
@@ -2304,7 +2409,7 @@
         "command",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:CommandEvent.command",
@@ -2416,10 +2521,6 @@
         "Hash",
         "PartialEq"
       ]
-    },
-    {
-      "id": "type:DisplayKind.Block",
-      "hash": "5beb450f3008cbaa287734ed7d614f94"
     },
     {
       "id": "type:DisplayKind.Item",
@@ -2537,7 +2638,7 @@
         "tint_index",
         "translucent"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:FaceSprite.inset",
@@ -2669,7 +2770,7 @@
         "layer",
         "draw"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:GuiLayerPostEvent.draw",
@@ -2733,7 +2834,7 @@
         "action",
         "modifiers"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:InputKeyEvent.action",
@@ -2961,7 +3062,7 @@
       "fields": [
         "radius"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:MenuBackgroundEvent.radius",
@@ -3148,7 +3249,7 @@
       "fields": [
         "commands"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:RegisterClientCommandsEvent.commands",
@@ -3162,7 +3263,7 @@
       "fields": [
         "atlases"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:RegisterTextureAtlasesEvent.atlases",
@@ -3200,16 +3301,6 @@
       ]
     },
     {
-      "id": "type:RenderFrameEvent",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "built": "full",
-      "fields_hash": "52a5ae00b5a5e139cf7d1cfa63169ab3",
-      "fields": [
-        "cancelled"
-      ],
-      "built_at": "src/appearance.rs:391"
-    },
-    {
       "id": "type:RenderFramePreEvent",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "built": "full",
@@ -3219,7 +3310,7 @@
         "world_partial_tick",
         "partial_tick"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:RenderFramePreEvent.elapsed",
@@ -3234,7 +3325,11 @@
         "draw",
         "corners"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
+    },
+    {
+      "id": "type:RenderGuiPostEvent.corners",
+      "hash": "7b74945ca26df9e4f2f4ecaad04d0fe8"
     },
     {
       "id": "type:RenderGuiPostEvent.draw",
@@ -3282,7 +3377,7 @@
         "field",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ScreenCharTypedPreEvent.c",
@@ -3321,7 +3416,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ScreenKeyPressedPreEvent.key",
@@ -3350,7 +3445,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ScreenMouseButtonPressedPreEvent.button",
@@ -3376,7 +3471,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ScreenMouseDraggedPreEvent.button",
@@ -3405,7 +3500,7 @@
         "modifiers",
         "cancelled"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ScreenMouseScrolledPreEvent.modifiers",
@@ -3428,7 +3523,7 @@
         "draw",
         "screen"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:ScreenRenderPostEvent.draw",
@@ -3474,6 +3569,38 @@
       "hash": "95d0b55081560c9c808f55109de6c41c"
     },
     {
+      "id": "type:SectionData",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Clone",
+        "Debug",
+        "Default",
+        "Eq",
+        "PartialEq"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:SectionData.biome_palette",
+      "hash": "2fe2a9516c06ec253946c0fb9ea222d3"
+    },
+    {
+      "id": "type:SectionData.biomes",
+      "hash": "b637baff00b80047952d4c11eea51d1a"
+    },
+    {
+      "id": "type:SectionData.block_palette",
+      "hash": "2fe2a9516c06ec253946c0fb9ea222d3"
+    },
+    {
+      "id": "type:SectionData.blocks",
+      "hash": "4b58df4a9dea711d334825deaf9068b9"
+    },
+    {
+      "id": "type:SectionData.y",
+      "hash": "b593eae7719888f844e12277d9ba67db"
+    },
+    {
       "id": "type:SettingChangedEvent",
       "hash": "b85c928b116ba7e2e6348f4381fa8060",
       "built": "full",
@@ -3482,7 +3609,7 @@
         "mod_id",
         "key"
       ],
-      "built_at": "src/appearance.rs:391"
+      "built_at": "src/minimap_container_tests.rs:399"
     },
     {
       "id": "type:SettingChangedEvent.key",
@@ -3595,8 +3722,52 @@
       "hash": "4b8b107dfc9e09dd25e7bd82c465b43d"
     },
     {
+      "id": "type:SpriteRef.cutout",
+      "hash": "52bc10ce1420f58f07a6daa08e846481"
+    },
+    {
       "id": "type:SpriteRef.layer",
       "hash": "4b8b107dfc9e09dd25e7bd82c465b43d"
+    },
+    {
+      "id": "type:StartupProgress",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Drop"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:StartupProgressError",
+      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
+      "impls": [
+        "Clone",
+        "Debug",
+        "Display",
+        "Eq",
+        "Error",
+        "From<(Identifier, String)>",
+        "PartialEq"
+      ]
+    },
+    {
+      "id": "type:StateConstraint",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Clone",
+        "Debug",
+        "Eq",
+        "PartialEq"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:StateConstraint.name",
+      "hash": "9cc65ce4375d1ac5ae5dfc41a986e85c"
+    },
+    {
+      "id": "type:StateConstraint.value",
+      "hash": "9cc65ce4375d1ac5ae5dfc41a986e85c"
     },
     {
       "id": "type:StateLight",
@@ -3616,6 +3787,36 @@
     {
       "id": "type:StateLight.values",
       "hash": "c177521c8f12eacc847bdb78d4f0e61b"
+    },
+    {
+      "id": "type:StateMatchError",
+      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
+      "impls": [
+        "Clone",
+        "Copy",
+        "Debug",
+        "Eq",
+        "PartialEq"
+      ]
+    },
+    {
+      "id": "type:StateProperty",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Clone",
+        "Debug",
+        "Eq",
+        "PartialEq"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:StateProperty.name",
+      "hash": "3ecda92b7bccf7aab5ac9024a0c19d2d"
+    },
+    {
+      "id": "type:StateProperty.values",
+      "hash": "31408ac3530d19bfb3b2840bc0503a99"
     },
     {
       "id": "type:StructureRotation",
@@ -3749,7 +3950,7 @@
         "atlas",
         "definition"
       ],
-      "built_at": "src/appearance.rs:20"
+      "built_at": "src/appearance.rs:27"
     },
     {
       "id": "type:TextureAtlasRegistration.atlas",
@@ -3771,6 +3972,10 @@
       ]
     },
     {
+      "id": "type:TintSource.DryFoliage",
+      "hash": "66568112c62678ced10909647d0a2e32"
+    },
+    {
       "id": "type:TintSource.Fixed",
       "hash": "5b4952adb01b642451e2e1a3b5e6ddd1"
     },
@@ -3780,6 +3985,10 @@
     },
     {
       "id": "type:TintSource.Grass",
+      "hash": "66568112c62678ced10909647d0a2e32"
+    },
+    {
+      "id": "type:TintSource.Water",
       "hash": "66568112c62678ced10909647d0a2e32"
     },
     {
@@ -3914,6 +4123,18 @@
       "hash": "f488e2c444326318e38e0b73e3ee5ebb"
     },
     {
+      "id": "type:runtime_environment::Dist",
+      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
+      "impls": [
+        "Clone",
+        "Copy",
+        "Debug",
+        "Default",
+        "Eq",
+        "PartialEq"
+      ]
+    },
+    {
       "id": "type:text::Text",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "impls": [
@@ -4009,10 +4230,6 @@
       ]
     },
     {
-      "id": "type:text::TextNbtSource.Block",
-      "hash": "698f1dc9014bf01efa04efe09897d721"
-    },
-    {
       "id": "type:text::TextObject",
       "hash": "6361f0b71c5a0ad990c9c1623094040d",
       "impls": [
@@ -4095,6 +4312,10 @@
     {
       "id": "type:text::TextStyle.color",
       "hash": "9e2e62e8c2e1a71eb26ebe98b83582f7"
+    },
+    {
+      "id": "type:text::TextStyle.hover",
+      "hash": "f0ce3ffa15bd222dd79df0d4d6dffae6"
     },
     {
       "id": "type:text::TextStyle.metadata",

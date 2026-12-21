@@ -1,12 +1,21 @@
 # Minimap, Worldmap and waypoints reworked
 
 A native Horizon mod by daniliammo, continued as [Gurov08ruS](https://github.com/Gurov08ruS).
-Version **0.7.19** runs **100% on Horizon's official `api = "0.2"` native SDK** (zero engine modules, zero mixin injections) in the modern flat **`.hmod`** format with `uses.json` for cross-version compatibility across Nightly updates. It includes the cache manager, LOD colour fixes, vanilla Minecraft UI styling (keeping all icons and thumbnails), and configurable two-letter waypoint markers. Earlier **0.6.1** packages use the legacy `.hnmod` format for the older game.
+Version **0.8.0** runs **100% on Horizon's official `api = "0.2"` native SDK** (zero engine modules, zero mixin injections) in the modern flat **`.hmod`** format with `uses.json` for cross-version compatibility across Nightly updates. It delivers fast batched chunk/region loading, complete multi-level LOD coverage, seam-free rendering with accurate resource-pack colours, the cache manager, vanilla Minecraft UI styling, and configurable two-letter waypoint markers. Earlier **0.6.1** packages use the legacy `.hnmod` format for the older game.
 Use the current `.hmod` source package with the current launcher. See [CHANGELOG.md](CHANGELOG.md).
 
 <p align="center">
   <img src="assets/icon.png" width="128" alt="Minimap, Worldmap and waypoints reworked mod icon">
 </p>
+
+## New in 0.8.0
+
+Built against Horizon Nightly **2026-12-13 · `7ec3f5b`** and Launcher **0.2.110** (`Nightly compatibility: portable`, zero mixins, `uses.json` with 722 entries).
+
+- **Fast Xaero-style streaming & complete loaded-chunk coverage:** Resource-pack block textures are batch-warmed once via `sprite_pixels` before local `.mca` region workers start; loaded chunks are sampled nearest-first across the entire queue in batched `client_surface_columns` calls; and `MapService::submit` backpressure re-queues instead of silently dropping chunks.
+- **Reliable multi-level LOD discovery:** `poll_lod` probes Horizon LOD levels `0..=10` around the viewport zoom with per-level quotas and a 2-second miss cooldown so missing fine tiles cannot starve distant LODs, batches `client_far_surface`, and uses biome-aware fallbacks.
+- **No holes or chunk seams:** `visual_atlas` stays within the 14-page (`3,584`-tile) SDK dynamic-texture budget (evicting thumbnails on `NoSlot`), `draw_tile_quad` removes the 0.5-texel UV crop and snaps shared edges consistently, and cached detailed/LOD biomes appear in the world-map footer beyond loaded chunks.
+- **Accurate colours & faster minimap:** Eliminates double-tinted muddy grass/leaves and gamma washout, expands the fallback palette for Minecraft 26.3 blocks, and speeds up `compose_minimap` with a 4096-entry sRGB LUT, chunk-lookup caching, and display-matched texture sizing.
 
 ## New in 0.7.19
 

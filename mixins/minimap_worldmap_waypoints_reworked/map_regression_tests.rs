@@ -38,16 +38,13 @@ macro_rules! define_tests {
             }
             #[test]
             fn biome_pictograms_cover_distinct_vanilla_biomes_and_explicit_unknowns() {
-                assert_eq!(BIOME_PICTOGRAMS.len(), 67);
-                for (i, (name, icon)) in BIOME_PICTOGRAMS.iter().enumerate() {
+                assert_eq!(BIOME_ICON_IDS.len(), 67);
+                for (i, &name) in BIOME_ICON_IDS.iter().enumerate() {
                     let id = format!("minecraft:{name}");
-                    assert!(std::ptr::eq(biome_pictogram(Some(&id)), icon));
-                    assert_ne!(icon, &UNKNOWN_BIOME_PICTOGRAM);
-                    assert!(icon.rows.iter().any(|row| *row != 0));
-                    assert!(icon.colors.iter().all(|c| c >> 24 == 255));
-                    for (other_name, other) in &BIOME_PICTOGRAMS[..i] {
+                    assert_eq!(biome_icon_id(Some(&id)), name);
+                    assert_ne!(name, "unknown");
+                    for &other_name in &BIOME_ICON_IDS[..i] {
                         assert_ne!(name, other_name);
-                        assert_ne!(icon, other, "{name} duplicates {other_name}");
                     }
                 }
                 for id in [
@@ -56,7 +53,7 @@ macro_rules! define_tests {
                     Some("minecraft:unknown_forest"),
                     Some("forest"),
                 ] {
-                    assert_eq!(biome_pictogram(id), &UNKNOWN_BIOME_PICTOGRAM);
+                    assert_eq!(biome_icon_id(id), "unknown");
                 }
             }
 
@@ -282,10 +279,121 @@ macro_rules! define_tests {
                 let frame = cache.render(request, 1);
                 // Block (8, 0) is three blocks below (8, -1), in the neighbouring tile.
                 let shaded = (16 * 16 + 8) * 4;
-                assert_eq!(&frame.pixels[shaded..shaded + 3], &[149, 149, 149]);
+                assert_eq!(&frame.pixels[shaded..shaded + 3], &[168, 168, 168]);
                 // Inside the north chunk, equal heights keep the base brightness.
                 let plain = (15 * 16 + 8) * 4;
                 assert_eq!(&frame.pixels[plain..plain + 3], &[200, 200, 200]);
+            }
+            #[test]
+            fn zoom_out_and_in_restores_detail_quickly_under_16_mib_ram_budget() {
+                let dir = std::env::temp_dir().join(format!(
+                    "mwwr-zoom-test-{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ));
+                std::fs::create_dir_all(&dir).unwrap();
+                let service = Service::with_directory(Some(dir.clone()));
+                service.reset(1);
+                service.configure(1, "save:zoom_budget_world", Dimension::Overworld, 16);
+                let biome: Arc<str> = Arc::from("minecraft:plains");
+                for cx in -2..=2 {
+                    for cz in -2..=2 {
+                        assert!(service.submit(
+                            1,
+                            Dimension::Overworld,
+                            Layer::Surface,
+                            [cx, cz],
+                            {
+                                let b = Arc::clone(&biome);
+                                move || Tile {
+                                    pixels: [92, 164, 58, 255].repeat(256),
+                                    heights: [64; 256],
+                                    biomes: vec![Some(b); 256],
+                                    ..Tile::default()
+                                }
+                            }
+                        ));
+                    }
+                }
+                let close = View {
+                    session: 1,
+                    dimension: Dimension::Overworld,
+                    layer: Layer::Surface,
+                    center: [8.0, 8.0],
+                    span: [80.0, 80.0],
+                    width: 80,
+                    height: 80,
+                    angle: 0.0,
+                    round: false,
+                    large: true,
+                };
+                service.request(close.clone());
+                let _ = wait(&service, |f| {
+                    f.atlas.as_ref().is_some_and(|a| a.chunks.len() >= 25)
+                });
+                // Zoom far out (overview level), then zoom straight back in via request_ahead.
+                let far = View {
+                    span: [4096.0, 4096.0],
+                    ..close.clone()
+                };
+                service.request(far.clone());
+                let _ = wait(&service, |f| f.view == far);
+                service.request_ahead(far, close.clone());
+                let frame = wait(&service, |f| {
+                    f.atlas.as_ref().is_some_and(|a| a.chunks.contains(&[0, 0]))
+                });
+                assert!(frame.atlas.as_ref().unwrap().chunks.contains(&[0, 0]));
+                let stats = service.stats();
+                assert!(
+                    stats.ram_bytes <= 16 * 1024 * 1024,
+                    "RAM exceeded 16 MiB budget: {}",
+                    stats.ram_bytes
+                );
+                // submit_ready_if_missing must never overwrite an existing detailed chunk
+                // (in RAM or `.mwwr`), while still inserting genuinely missing chunks.
+                assert!(service.submit_ready_if_missing(
+                    1,
+                    Dimension::Overworld,
+                    Layer::Surface,
+                    [0, 0],
+                    Tile {
+                        pixels: [255, 0, 0, 255].repeat(256),
+                        heights: [64; 256],
+                        ..Tile::default()
+                    }
+                ));
+                assert!(service.submit_ready_if_missing(
+                    1,
+                    Dimension::Overworld,
+                    Layer::Surface,
+                    [4, 4],
+                    Tile {
+                        pixels: [40, 120, 220, 255].repeat(256),
+                        heights: [64; 256],
+                        ..Tile::default()
+                    }
+                ));
+                let updated = wait(&service, |f| {
+                    f.atlas
+                        .as_ref()
+                        .is_some_and(|a| a.chunks.contains(&[4, 4]) && a.chunks.contains(&[0, 0]))
+                });
+                let atlas = updated.atlas.as_ref().unwrap();
+                let idx = atlas.chunks.iter().position(|c| *c == [0, 0]).unwrap();
+                let slot = atlas.slots[idx];
+                let page = &atlas.pages[slot / 256];
+                let sx = (slot % 64) * 16;
+                let sy = ((slot / 64) % 4) * 16;
+                let off = (sy * 1024 + sx) * 4;
+                assert_eq!(
+                    &page.pixels[off..off + 3],
+                    &[92, 164, 58],
+                    "existing chunk must not be overwritten by submit_ready_if_missing"
+                );
+                service.shutdown();
+                let _ = std::fs::remove_dir_all(&dir);
             }
             #[test]
             fn unknown_terrain_is_transparent_instead_of_a_screen_checkerboard() {

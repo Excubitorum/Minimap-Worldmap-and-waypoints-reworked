@@ -1,24 +1,28 @@
 # Public SDK migration: feature-preserving route
 
-Status: mod **0.7.19** — **100% pure official Horizon SDK (`api = "0.2"`)**, signed SDK for
+Status: mod **0.8.0** — **100% pure official Horizon SDK (`api = "0.2"`)**, signed SDK for
 `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (`nightly-2026-12-13-7ec3f5b`, Launcher `0.2.110`).
 Zero `[[native.module]]` entries, zero `[[native.mixin]]` injections. The package
-ships `uses.json` (708 API-surface entries, schema 1), verified as **portable**
+ships `uses.json` (742 API-surface entries, schema 1), verified as **portable**
 by `cargo-horizon-mod build` so future Nightly builds can recompile it automatically
 whenever those API items stay unchanged.
 
 The remaining source files inside `native/` are:
 - `native/lib.rs` — public SDK hooks and lifecycle.
-- `native/textures.rs` — bounded dynamic GUI texture manager (`create_dynamic_texture` / `update_dynamic_texture` / `free_dynamic_texture`, within the 4 MiB / 1024-image / 1024×1024 budget).
-- `native/sampler.rs` — public-SDK chunk/surface/LOD/tint sampler (`level_chunk_deltas`, `client_surface_columns`, `block_state`, `block_tint_color`, `client_lod_columns`, `client_far_surface`, `world_border`).
-- `native/frontend.rs` — pure `ClientHost` + `DrawContext` minimap, world map, waypoints, dialogs, and cache manager with vanilla Minecraft sprites (preserving all icons).
+- `native/appearance.rs` — stitched GUI atlas icons (`map_icons.json` directory sources for 68 biome PNGs, skull PNG, 16 button icon PNGs, plus portal sprites, rotated player markers, and button-themed minimap frames).
+- `native/textures.rs` — bounded dynamic GUI texture manager (`create_dynamic_texture` / `update_dynamic_texture` / `free_dynamic_texture`, capped at 12 `1024×64` atlas pages + `256×256` minimap + 16 thumbnails within Horizon's 4 MiB / 1056×1056 half-page budget).
+- `native/sampler.rs` — pure direct-SDK chunk/surface/LOD/tint sampler (`level_chunk_deltas`, `client_surface_columns`, `block_state`, `block_sprites`, `resource(ClientResources, …)`, `block_states().map_color()`, `block_tint_color`, `client_lod_columns`, `client_far_surface`, `world_border`).
+- `native/local_chunks.rs` — lightweight, viewport-only, targeted `.mca` sector reader for already-generated local chunks outside client render distance and not yet cached in `.mwwr`, using the live resource-pack palette and `submit_ready_if_missing`.
+- `native/frontend.rs` — pure `ClientHost` + `DrawContext` minimap, world map, waypoints, dialogs, performance overlay, and cache manager with vanilla Minecraft sprites.
 
-Accepted pure-SDK trade-offs:
+Accepted pure-SDK trade-offs & verified upstream Horizon `7ec3f5b` API gaps:
 - `create_dynamic_texture` is `WorldOnly`, so cache thumbnails and offline preview render in-world while the title-screen cache manager uses fallback `W`/`S` badges.
 - Title-screen gamepad mixins (`cache-pad-*`) are removed.
 - Top-right minimap offsets below `hud_layer_bounds("minecraft:effects")` instead of patching `potions.rs`.
-- Direct local `.mca` region deduplication is removed in favour of the `.mwwr` cache.
+- Loaded chunks come directly from the Horizon SDK and persist into `.mwwr` (with pre-shaded visual overviews) for both local saves and remote servers; already-generated unloaded local chunks load on demand via targeted `.mca` sector seeks only when zoomed into detail (`bpp <= 4.0`) and persist into `.mwwr` once read.
 - Teleportation sends `/tp` via `host.send_chat` (enforced by server permissions).
+- `LodColumnFootprint.state` (`mod_api::BlockStateId`) has no public converter to `mod_api::BlockState` or block name in `7ec3f5b`, so distant LOD block lookup relies on `client_far_surface` (with biome-aware surface fallbacks when `surface` is cleared on chunk-baked LOD cells, which detailed `.mwwr` tiles already supersede).
+- In-game Mods list icons for native mods are omitted upstream in Horizon `7ec3f5b` (`crates/horizon-client/src/game/native_hooks/shared.rs:3485` passes `None` to `ModInfo::of` instead of `package.icon`); the Launcher displays `icon.png` normally.
 
 ## Implemented boundary (historical notes from 0.7.18 below)
 
@@ -215,6 +219,40 @@ screen adapter to draw its main-menu cache browser.
 
 Acceptance: a mod can browse local data before connecting, close with Escape
 or Back, and coexist with other mods' menu actions without overlapping controls.
+
+### 8. Native mod icons in the in-game Mods list
+
+This package includes a valid `384×384` RGBA `icon.png` (183 KiB, within the
+`256 KiB` / `512×512` limit of `horizon-mod-package/src/icon.rs`). However, in
+Horizon `7ec3f5b46c2c`, `crates/horizon-client/src/game/native_hooks/shared.rs`
+(`list_native_mods`) inserts every built native mod into `settings.mods.info`
+with `ModInfo::of(m, None)` instead of passing `package.icon.as_ref()`. Until
+Horizon forwards packaged icons for native mods, no pure-SDK native mod can
+display an icon in the in-game Mods list.
+
+### Client-only native mods recorded in `level.dat` (`fml.LoadingModList`)
+
+Although [horizon-mod.toml](horizon-mod.toml) declares `side = "client"` and the
+mod registers zero blocks, items, entities, or mob effects (`horizon.BlockNamespaces`
+stays empty), Horizon `7ec3f5b` still prompts with the Missing Mods screen when a
+world saved with this mod is later opened on another Nightly without the native mod
+built in:
+
+1. `crates/horizon-mod-package/src/manifest.rs:644` rejects any `api = "0.2"`
+   manifest whose `capabilities` differs from `["registries"]` (`Capability` has
+   no other variant and `Manifest` has no world-optional field).
+2. `crates/horizon-mod-host/src/loading.rs:134-145` passes every loaded code mod
+   into `horizon_client::save::level_mods::set_loaded` without filtering out
+   `manifests[i].side == Side::Client`, so every saved `level.dat` records this
+   mod in `fml.LoadingModList`.
+3. `crates/horizon-client/src/save/level_mods.rs:384-419` flags every unloaded
+   `fml.LoadingModList` entry as `MissingMod { code: true, content: false, blocks: false }`,
+   and `Hooks::mod_mismatch` cannot resolve it when the mod is absent.
+
+Because no mod code runs when opening a world without the mod, fixing this requires
+an upstream Horizon change (excluding `Side::Client` code mods from
+`level_mods::set_loaded` in `crates/horizon-mod-host/src/loading.rs`). Opening a
+world saved with this mod without the mod installed is safe and loses no world data.
 
 ## Completion criteria and compatibility
 

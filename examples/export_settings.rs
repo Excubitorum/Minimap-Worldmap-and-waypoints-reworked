@@ -43,6 +43,22 @@ fn main() {
                     "Speermaterial",
                 )
                 .to_owned(),
+                24 => rt::tr(
+                    "Performance panel",
+                    "Панель производительности",
+                    "Panneau de performance",
+                    "Panel de rendimiento",
+                    "Leistungsanzeige",
+                )
+                .to_owned(),
+                25 => rt::tr(
+                    "Render & LOD borders",
+                    "Границы прорисовки и LOD",
+                    "Limites de rendu et LOD",
+                    "Límites de render y LOD",
+                    "Sicht- & LOD-Grenzen",
+                )
+                .to_owned(),
                 _ => base.labels()[button].split_once(':').map_or_else(
                     || base.labels()[button].clone(),
                     |(name, _)| name.to_owned(),
@@ -71,11 +87,11 @@ fn main() {
             (
                 "mwwr.setting.cache_manager",
                 rt::tr(
-                    "Map caches",
-                    "Кеши карт",
-                    "Caches des cartes",
-                    "Cachés de mapas",
-                    "Karten-Caches",
+                    "Saved maps",
+                    "Сохранённые карты",
+                    "Cartes enregistrées",
+                    "Mapas guardados",
+                    "Gespeicherte Karten",
                 ),
             ),
             (

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Per-mod dynamic GUI texture management built on Horizon's public SDK.
 //!
-//! Stays strictly within the 4 MiB / 1024-image / 1024×1024 per-mod budget:
-//! - Up to 12 terrain atlas pages (`1024×64` RGBA, 256 KiB each = 3.0 MiB)
-//! - 1 composite minimap texture (up to `256×256` RGBA = 256 KiB)
-//! - Up to 32 cache world/server thumbnails (`64×64` RGBA, 16 KiB each = 512 KiB)
+//! Stays strictly within the 4 MiB / 1024-image / 1056×1056 per-mod half-page budget:
+//! - Up to 12 terrain atlas pages (`1024×64` RGBA, 256 KiB each = 3.0 MiB; 12 × 65 = 780 px)
+//! - 1 composite minimap texture (up to `256×256` RGBA = 256 KiB; + 257 px = 1037 <= 1056 px)
+//! - Up to 16 cache world/server thumbnails (`64×64` RGBA, 16 KiB each = 256 KiB; beside minimap)
 use crate::runtime::{MOD_ID, maps::TerrainAtlas};
 use mod_api::{ClientHost, DrawContext, Identifier};
 use std::{
@@ -13,9 +13,49 @@ use std::{
 };
 
 const MAX_ATLAS_PAGES: usize = 12;
-const MAX_THUMBS: usize = 32;
+const PAGE_WIDTH: u32 = 1024;
+const PAGE_HEIGHT: u32 = 64;
+const PAGE_BYTES: usize = (PAGE_WIDTH * PAGE_HEIGHT * 4) as usize;
+const MAX_THUMBS: usize = 16;
 const THUMB_SIDE: u32 = 64;
+const HORIZON_MOD_VRAM_LIMIT: usize = 4 * 1024 * 1024;
+const HORIZON_HALF_PAGE_ROWS: u32 = 32 * 33;
 const MINIMAP_ID: &str = "minimap";
+const LINEAR_LUT_LEN: usize = 4096;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TextureStats {
+    pub atlas_pages: usize,
+    pub atlas_max_pages: usize,
+    pub atlas_bytes: usize,
+    pub minimap_bytes: usize,
+    pub minimap_side: u32,
+    pub thumb_count: usize,
+    pub thumb_bytes: usize,
+    pub vram_used_bytes: usize,
+    pub vram_limit_bytes: usize,
+    pub half_page_rows_used: u32,
+    pub half_page_rows_max: u32,
+    pub page_uploads: u64,
+    pub minimap_uploads: u64,
+    pub atlas_chunks: usize,
+    pub atlas_coarse: usize,
+}
+
+fn srgb_to_linear_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| (i as f32 / 255.0).powf(2.2)))
+}
+
+fn linear_to_srgb_lut() -> &'static [u8; LINEAR_LUT_LEN] {
+    static LUT: OnceLock<[u8; LINEAR_LUT_LEN]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let lin = i as f32 / (LINEAR_LUT_LEN - 1) as f32;
+            (lin.powf(1.0 / 2.2) * 255.0).round().clamp(0.0, 255.0) as u8
+        })
+    })
+}
 
 #[derive(Clone)]
 pub struct DynamicHandle {
@@ -44,12 +84,15 @@ struct ThumbSlot {
 #[derive(Default)]
 struct Store {
     pages: Vec<Option<PageSlot>>,
+    uploaded_atlas: Option<Arc<TerrainAtlas>>,
     minimap: Option<DynamicHandle>,
     minimap_bytes: Vec<u8>,
     thumbs: BTreeMap<String, ThumbSlot>,
     thumb_order: Vec<String>,
     thumb_counter: u64,
     atlas_generation: u64,
+    page_uploads: u64,
+    minimap_uploads: u64,
     /// Pending updates queued by read-only draw callbacks, applied on next mutable host call.
     pending_atlas: Option<Arc<TerrainAtlas>>,
     pending_thumbs: Vec<(String, Vec<u8>)>,
@@ -120,6 +163,55 @@ pub fn page_handle(index: usize) -> Option<DynamicHandle> {
     s.pages.get(index)?.as_ref().map(|slot| slot.handle.clone())
 }
 
+/// Return the exact `TerrainAtlas` snapshot currently uploaded to dynamic GPU textures.
+/// Drawing geometry from this snapshot guarantees tile slots & UVs match GPU pixels.
+pub fn uploaded_atlas() -> Option<Arc<TerrainAtlas>> {
+    let s = store().lock().unwrap_or_else(|e| e.into_inner());
+    s.uploaded_atlas.clone()
+}
+
+/// Snapshot current dynamic GPU texture usage, half-page packing rows, and upload counts.
+pub fn stats() -> TextureStats {
+    let s = store().lock().unwrap_or_else(|e| e.into_inner());
+    let atlas_pages = s.pages.iter().filter(|slot| slot.is_some()).count();
+    let atlas_bytes = atlas_pages * PAGE_BYTES;
+    let (minimap_side, minimap_bytes) = s.minimap.as_ref().map_or((0, 0), |h| {
+        (
+            h.width.max(h.height),
+            (h.width as usize) * (h.height as usize) * 4,
+        )
+    });
+    let thumb_count = s.thumbs.len();
+    let thumb_bytes = thumb_count * (THUMB_SIDE as usize) * (THUMB_SIDE as usize) * 4;
+    let half_page_rows_used = (atlas_pages as u32) * (PAGE_HEIGHT + 1)
+        + if minimap_side > 0 {
+            minimap_side + 1
+        } else {
+            0
+        };
+    let (atlas_chunks, atlas_coarse) = s
+        .uploaded_atlas
+        .as_ref()
+        .map_or((0, 0), |a| (a.chunks.len(), a.coarse.len()));
+    TextureStats {
+        atlas_pages,
+        atlas_max_pages: MAX_ATLAS_PAGES,
+        atlas_bytes,
+        minimap_bytes,
+        minimap_side,
+        thumb_count,
+        thumb_bytes,
+        vram_used_bytes: atlas_bytes + minimap_bytes + thumb_bytes,
+        vram_limit_bytes: HORIZON_MOD_VRAM_LIMIT,
+        half_page_rows_used,
+        half_page_rows_max: HORIZON_HALF_PAGE_ROWS,
+        page_uploads: s.page_uploads,
+        minimap_uploads: s.minimap_uploads,
+        atlas_chunks,
+        atlas_coarse,
+    }
+}
+
 /// Look up the live handle for the composite minimap texture.
 pub fn minimap_handle() -> Option<DynamicHandle> {
     let s = store().lock().unwrap_or_else(|e| e.into_inner());
@@ -153,7 +245,7 @@ pub fn flush(host: &mut dyn ClientHost) {
     if clear {
         clear_now(host);
     }
-    if !host.playing() {
+    if host.local_player().is_none() {
         return;
     }
     if let Some(atlas) = atlas {
@@ -173,6 +265,7 @@ pub fn clear_now(host: &mut dyn ClientHost) {
         let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
         s.pending_clear = false;
         s.pending_atlas = None;
+        s.uploaded_atlas = None;
         s.pending_minimap = None;
         s.pending_thumbs.clear();
         s.thumb_order.clear();
@@ -194,50 +287,82 @@ pub fn clear_now(host: &mut dyn ClientHost) {
     }
 }
 
-fn sync_atlas(host: &mut dyn ClientHost, atlas: &TerrainAtlas) {
+fn free_all_thumbs(host: &mut dyn ClientHost, s: &mut Store) -> bool {
+    if s.thumbs.is_empty() {
+        return false;
+    }
+    s.thumb_order.clear();
+    let thumbs = std::mem::take(&mut s.thumbs);
+    for (_, slot) in thumbs {
+        let _ = host.free_dynamic_texture(&slot.handle.id);
+    }
+    true
+}
+
+fn sync_atlas(host: &mut dyn ClientHost, atlas: &Arc<TerrainAtlas>) {
     let count = atlas.pages.len().min(MAX_ATLAS_PAGES);
     let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
-    if s.pages.len() > count {
-        for slot in s.pages.drain(count..).flatten() {
-            let _ = host.free_dynamic_texture(&slot.handle.id);
-        }
-    }
     while s.pages.len() < count {
         s.pages.push(None);
     }
+    let mut padded = Vec::new();
     for index in 0..count {
         let page = &atlas.pages[index];
         let (w, h) = (page.width as u32, page.height as u32);
-        if w == 0 || h == 0 || w > 1024 || h > 1024 || page.pixels.len() != (w * h * 4) as usize {
+        if w != PAGE_WIDTH || h == 0 || h > PAGE_HEIGHT || page.pixels.len() != (w * h * 4) as usize
+        {
             continue;
         }
-        let unchanged = s.pages[index].as_ref().is_some_and(|slot| {
-            Arc::ptr_eq(&slot.source, page) && slot.handle.width == w && slot.handle.height == h
-        });
+        let unchanged = s.pages[index]
+            .as_ref()
+            .is_some_and(|slot| Arc::ptr_eq(&slot.source, page));
         if unchanged {
             continue;
         }
+        // Always upload fixed 1024x64 pages so Horizon's dynamic-texture atlas updates
+        // every page in place with zero fragmentation or NoSlot errors on size growth.
+        let bytes: &[u8] = if h == PAGE_HEIGHT {
+            &page.pixels
+        } else {
+            padded.clear();
+            padded.resize(PAGE_BYTES, 0);
+            padded[..page.pixels.len()].copy_from_slice(&page.pixels);
+            &padded
+        };
         if let Some(slot) = s.pages[index].as_mut() {
             if host
-                .update_dynamic_texture(&slot.handle.id, w, h, &page.pixels)
+                .update_dynamic_texture(&slot.handle.id, PAGE_WIDTH, PAGE_HEIGHT, bytes)
                 .is_ok()
             {
-                slot.handle.width = w;
-                slot.handle.height = h;
+                slot.handle.width = PAGE_WIDTH;
+                slot.handle.height = PAGE_HEIGHT;
                 slot.source = page.clone();
+                s.page_uploads = s.page_uploads.wrapping_add(1);
+                continue;
             }
-        } else if let Some(handle) = make_handle(&format!("page_{index}"), w, h)
-            && host
-                .create_dynamic_texture(&handle.id, w, h, &page.pixels)
+            let id = slot.handle.id.clone();
+            let _ = host.free_dynamic_texture(&id);
+            s.pages[index] = None;
+        }
+        if let Some(handle) = make_handle(&format!("page_{index}"), PAGE_WIDTH, PAGE_HEIGHT) {
+            let created = host
+                .create_dynamic_texture(&handle.id, PAGE_WIDTH, PAGE_HEIGHT, bytes)
                 .is_ok()
-        {
-            s.pages[index] = Some(PageSlot {
-                handle,
-                source: page.clone(),
-            });
-            s.atlas_generation = s.atlas_generation.wrapping_add(1);
+                || (free_all_thumbs(host, &mut s)
+                    && host
+                        .create_dynamic_texture(&handle.id, PAGE_WIDTH, PAGE_HEIGHT, bytes)
+                        .is_ok());
+            if created {
+                s.pages[index] = Some(PageSlot {
+                    handle,
+                    source: page.clone(),
+                });
+                s.atlas_generation = s.atlas_generation.wrapping_add(1);
+                s.page_uploads = s.page_uploads.wrapping_add(1);
+            }
         }
     }
+    s.uploaded_atlas = Some(atlas.clone());
 }
 
 fn upload_minimap(host: &mut dyn ClientHost, width: u32, height: u32, rgba: Vec<u8>) {
@@ -259,14 +384,21 @@ fn upload_minimap(host: &mut dyn ClientHost, width: u32, height: u32, rgba: Vec<
                 handle.height = height;
             }
             s.minimap_bytes = rgba;
+            s.minimap_uploads = s.minimap_uploads.wrapping_add(1);
         }
-    } else if let Some(handle) = make_handle(MINIMAP_ID, width, height)
-        && host
+    } else if let Some(handle) = make_handle(MINIMAP_ID, width, height) {
+        let created = host
             .create_dynamic_texture(&handle.id, width, height, &rgba)
             .is_ok()
-    {
-        s.minimap = Some(handle);
-        s.minimap_bytes = rgba;
+            || (free_all_thumbs(host, &mut s)
+                && host
+                    .create_dynamic_texture(&handle.id, width, height, &rgba)
+                    .is_ok());
+        if created {
+            s.minimap = Some(handle);
+            s.minimap_bytes = rgba;
+            s.minimap_uploads = s.minimap_uploads.wrapping_add(1);
+        }
     }
 }
 
@@ -312,7 +444,77 @@ pub fn draw_page_quad(
     handle.draw(draw, src, dst)
 }
 
-/// Compose the minimap RGBA image from an atlas with rotation and round/square clipping.
+type DetailedEntry<'a> = (&'a crate::runtime::maps::AtlasPage, usize, usize);
+type DetailedMap<'a> = std::collections::HashMap<[i32; 2], DetailedEntry<'a>>;
+type CoarseEntry<'a> = (
+    &'a crate::runtime::maps::LodDraw,
+    &'a crate::runtime::maps::AtlasPage,
+    usize,
+);
+
+fn sample_atlas_pixel<'a>(
+    wx: f64,
+    wz: f64,
+    detailed: &DetailedMap<'a>,
+    coarse: &[CoarseEntry<'a>],
+    last_chunk: &mut Option<([i32; 2], Option<DetailedEntry<'a>>)>,
+) -> [u8; 4] {
+    let bx = wx.floor() as i64;
+    let bz = wz.floor() as i64;
+    let chunk_key = [bx.div_euclid(16) as i32, bz.div_euclid(16) as i32];
+    let entry = match *last_chunk {
+        Some((cached_key, cached_entry)) if cached_key == chunk_key => cached_entry,
+        _ => {
+            let found = detailed.get(&chunk_key).copied();
+            *last_chunk = Some((chunk_key, found));
+            found
+        }
+    };
+    if let Some((page, u0, v0)) = entry {
+        let lx = (bx - i64::from(chunk_key[0]) * 16) as usize;
+        let lz = (bz - i64::from(chunk_key[1]) * 16) as usize;
+        let sx = u0 + lx;
+        let sy = v0 + lz;
+        if sx < page.width && sy < page.height {
+            let off = (sy * page.width + sx) * 4;
+            if off + 4 <= page.pixels.len() {
+                return [
+                    page.pixels[off],
+                    page.pixels[off + 1],
+                    page.pixels[off + 2],
+                    page.pixels[off + 3],
+                ];
+            }
+        }
+        return [0; 4];
+    }
+    for &(draw, page, oy) in coarse.iter().rev() {
+        let [x0, z0, w, h] = draw.key.bounds();
+        if bx < x0 || bx >= x0 + w || bz < z0 || bz >= z0 + h {
+            continue;
+        }
+        let u = ((wx - x0 as f64) / w.max(1) as f64).clamp(0.0, 0.9999);
+        let v = ((wz - z0 as f64) / h.max(1) as f64).clamp(0.0, 0.9999);
+        let sx = draw.uv_origin[0] + (u * 16.0) as usize;
+        let sy = oy + (v * 16.0) as usize;
+        if sx >= page.width || sy >= page.height {
+            continue;
+        }
+        let off = (sy * page.width + sx) * 4;
+        if off + 4 <= page.pixels.len() && page.pixels[off + 3] > 0 {
+            return [
+                page.pixels[off],
+                page.pixels[off + 1],
+                page.pixels[off + 2],
+                page.pixels[off + 3],
+            ];
+        }
+    }
+    [0; 4]
+}
+
+/// Compose the minimap RGBA image from an atlas with rotation, 2×2 linear supersampling,
+/// LUT-accelerated sRGB conversion, and smooth anti-aliased round/square clipping.
 pub fn compose_minimap(
     atlas: &TerrainAtlas,
     center: [f64; 2],
@@ -325,7 +527,7 @@ pub fn compose_minimap(
     let size = pixel_size.clamp(16, 256);
     let mut out = vec![0u8; size * size * 4];
     let half = size as f64 * 0.5;
-    let radius_sq = (half - 0.5) * (half - 0.5);
+    let radius = half - 0.5;
     let angle = if rotate {
         -(yaw_degrees as f64 + 180.0).to_radians()
     } else {
@@ -339,7 +541,7 @@ pub fn compose_minimap(
         (max_world * 2.0).ceil() as i64,
         (max_world * 2.0).ceil() as i64,
     ];
-    let candidates: Vec<_> = atlas
+    let candidates: Vec<CoarseEntry<'_>> = atlas
         .coarse
         .iter()
         .filter_map(|draw| {
@@ -348,39 +550,91 @@ pub fn compose_minimap(
                 return None;
             }
             let page = atlas.pages.get(page_index)?;
-            Some((draw, page, draw.uv_origin[1] % 64))
+            Some((draw, page.as_ref(), draw.uv_origin[1] % 64))
         })
         .collect();
+    let mut detailed: DetailedMap<'_> = std::collections::HashMap::new();
+    for &i in &atlas.draw_order {
+        let Some(&chunk) = atlas.chunks.get(i) else {
+            continue;
+        };
+        let chunk_bounds = [i64::from(chunk[0]) * 16, i64::from(chunk[1]) * 16, 16, 16];
+        if !crate::runtime::maps::intersects(chunk_bounds, bounds) {
+            continue;
+        }
+        let Some(&slot) = atlas.slots.get(i) else {
+            continue;
+        };
+        let page_index = slot / 256;
+        let Some(page) = atlas.pages.get(page_index) else {
+            continue;
+        };
+        let u0 = (slot % 64) * 16;
+        let v0 = ((slot / 64) % 4) * 16;
+        detailed.insert(chunk, (page.as_ref(), u0, v0));
+    }
+    let supersample = blocks_per_pixel > 1.25;
+    let to_lin = srgb_to_linear_lut();
+    let to_srgb = linear_to_srgb_lut();
+    let lut_scale = (LINEAR_LUT_LEN - 1) as f32;
+    let mut last_chunk: Option<([i32; 2], Option<DetailedEntry<'_>>)> = None;
+    const OFFSETS: [(f64, f64); 4] = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)];
     for py in 0..size {
         let dy = py as f64 + 0.5 - half;
         for px in 0..size {
             let dx = px as f64 + 0.5 - half;
-            if round && dx * dx + dy * dy > radius_sq {
-                continue;
-            }
-            let wx = center[0] + (dx * cos - dy * sin) * blocks_per_pixel;
-            let wz = center[1] + (dx * sin + dy * cos) * blocks_per_pixel;
-            let bx = wx.floor() as i64;
-            let bz = wz.floor() as i64;
-            let mut color = [0u8; 4];
-            for (draw, page, oy) in candidates.iter().rev() {
-                let [x0, z0, w, h] = draw.key.bounds();
-                if bx < x0 || bx >= x0 + w || bz < z0 || bz >= z0 + h {
+            let edge_alpha = if round {
+                let dist = dx.hypot(dy);
+                if dist >= radius + 0.5 {
                     continue;
                 }
-                let u = ((wx - x0 as f64) / w.max(1) as f64).clamp(0.0, 0.9999);
-                let v = ((wz - z0 as f64) / h.max(1) as f64).clamp(0.0, 0.9999);
-                let sx = draw.uv_origin[0] + (u * 16.0) as usize;
-                let sy = *oy + (v * 16.0) as usize;
-                if sx >= page.width || sy >= page.height {
-                    continue;
+                (radius + 0.5 - dist).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let color = if supersample {
+                let mut sum = [0.0f32; 3];
+                let mut alpha_sum = 0.0f32;
+                let mut count = 0.0f32;
+                for (ox, oy) in OFFSETS {
+                    let sdx = dx + ox;
+                    let sdy = dy + oy;
+                    let wx = center[0] + (sdx * cos - sdy * sin) * blocks_per_pixel;
+                    let wz = center[1] + (sdx * sin + sdy * cos) * blocks_per_pixel;
+                    let c = sample_atlas_pixel(wx, wz, &detailed, &candidates, &mut last_chunk);
+                    if c[3] > 0 {
+                        let w = f32::from(c[3]) / 255.0;
+                        sum[0] += to_lin[c[0] as usize] * w;
+                        sum[1] += to_lin[c[1] as usize] * w;
+                        sum[2] += to_lin[c[2] as usize] * w;
+                        alpha_sum += w;
+                        count += 1.0;
+                    }
                 }
-                let off = (sy * page.width + sx) * 4;
-                if off + 4 <= page.pixels.len() && page.pixels[off + 3] > 0 {
-                    color.copy_from_slice(&page.pixels[off..off + 4]);
-                    break;
+                if alpha_sum <= 0.0 {
+                    [0; 4]
+                } else {
+                    let inv = 1.0 / alpha_sum;
+                    let map_ch = |v: f32| -> u8 {
+                        let idx = ((v * inv).clamp(0.0, 1.0) * lut_scale).round() as usize;
+                        to_srgb[idx]
+                    };
+                    let a = ((alpha_sum / count) * edge_alpha as f32 * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    [map_ch(sum[0]), map_ch(sum[1]), map_ch(sum[2]), a]
                 }
-            }
+            } else {
+                let wx = center[0] + (dx * cos - dy * sin) * blocks_per_pixel;
+                let wz = center[1] + (dx * sin + dy * cos) * blocks_per_pixel;
+                let c = sample_atlas_pixel(wx, wz, &detailed, &candidates, &mut last_chunk);
+                if c[3] == 0 {
+                    [0; 4]
+                } else {
+                    let a = (f64::from(c[3]) * edge_alpha).round().clamp(0.0, 255.0) as u8;
+                    [c[0], c[1], c[2], a]
+                }
+            };
             if color[3] > 0 {
                 let dst = (py * size + px) * 4;
                 out[dst..dst + 4].copy_from_slice(&color);
@@ -393,4 +647,104 @@ pub fn compose_minimap(
 /// Clear all unused thumbnail caches (called when cache catalog refreshes).
 pub fn retain_thumbnails(files: &[String]) {
     let _ = files;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::maps::{AtlasPage, TerrainAtlas};
+
+    #[test]
+    fn dynamic_texture_budget_fits_horizon_half_page_without_noslot() {
+        // Horizon gives each mod a 1056x1056 half-page (32 * 33) and adds 1px padding per side.
+        const HORIZON_HALF: u32 = 32 * 33;
+        const MAX_MINIMAP_SIDE: u32 = 256;
+        let pages_height = MAX_ATLAS_PAGES as u32 * (PAGE_HEIGHT + 1);
+        let minimap_height = MAX_MINIMAP_SIDE + 1;
+        assert!(
+            pages_height + minimap_height <= HORIZON_HALF,
+            "pages ({pages_height}) + minimap ({minimap_height}) exceed half-page {HORIZON_HALF}"
+        );
+        // Thumbnails sit beside the minimap inside the remaining width (1056 - 257 = 799 px).
+        let beside_cols = (HORIZON_HALF - minimap_height) / (THUMB_SIDE + 1);
+        let beside_rows = minimap_height / (THUMB_SIDE + 1);
+        assert!(beside_cols * beside_rows >= MAX_THUMBS as u32);
+        // Total byte budget stays below Horizon's 4 MiB per-mod limit.
+        let total_bytes = MAX_ATLAS_PAGES * PAGE_BYTES
+            + (MAX_MINIMAP_SIDE * MAX_MINIMAP_SIDE * 4) as usize
+            + MAX_THUMBS * (THUMB_SIDE * THUMB_SIDE * 4) as usize;
+        assert!(total_bytes <= 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn linear_to_srgb_lut_matches_gamma_curve_and_endpoints() {
+        let lut = linear_to_srgb_lut();
+        assert_eq!(lut[0], 0);
+        assert_eq!(lut[LINEAR_LUT_LEN - 1], 255);
+        for &idx in &[128usize, 512, 1024, 2048, 3072] {
+            let lin = idx as f32 / (LINEAR_LUT_LEN - 1) as f32;
+            let expected = (lin.powf(1.0 / 2.2) * 255.0).round() as i32;
+            assert!((i32::from(lut[idx]) - expected).abs() <= 1);
+        }
+    }
+
+    #[test]
+    fn compose_minimap_preserves_material_color_and_round_clipping() {
+        let mut pixels = vec![0u8; 1024 * 64 * 4];
+        for row in 0..16 {
+            for col in 0..16 {
+                let off = (row * 1024 + col) * 4;
+                pixels[off..off + 4].copy_from_slice(&[0x70, 0xb8, 0x48, 255]);
+            }
+        }
+        let page = Arc::new(AtlasPage {
+            pixels,
+            width: 1024,
+            height: 64,
+        });
+        let atlas = TerrainAtlas::test_atlas(vec![page], vec![[0, 0]], vec![0], vec![0]);
+        let out = compose_minimap(&atlas, [8.0, 8.0], 0.5, 0.0, false, true, 32);
+        // Corner pixel at (0, 0) must be outside the circle and transparent.
+        assert_eq!(out[3], 0);
+        // Center pixel at (16, 16) must preserve exact material color without gamma washout.
+        let center_off = (16 * 32 + 16) * 4;
+        assert_eq!(&out[center_off..center_off + 4], &[0x70, 0xb8, 0x48, 255]);
+    }
+
+    #[test]
+    fn compose_minimap_stays_crisp_at_fractional_player_positions() {
+        const A: [u8; 4] = [0x20, 0x40, 0x80, 255];
+        const B: [u8; 4] = [0xe0, 0xc0, 0x40, 255];
+        let mut pixels = vec![0u8; 1024 * 64 * 4];
+        for row in 0..16 {
+            for col in 0..16 {
+                let off = (row * 1024 + col) * 4;
+                pixels[off..off + 4].copy_from_slice(if (row + col) % 2 == 0 { &A } else { &B });
+            }
+        }
+        let page = Arc::new(AtlasPage {
+            pixels,
+            width: 1024,
+            height: 64,
+        });
+        let atlas = TerrainAtlas::test_atlas(vec![page], vec![[0, 0]], vec![0], vec![0]);
+        for &(cx, cz, rotate) in &[
+            (8.37, 8.62, false),
+            (8.50, 8.50, false),
+            (8.15, 8.85, false),
+            (8.37, 8.62, true),
+        ] {
+            let out = compose_minimap(&atlas, [cx, cz], 1.0, 23.0, rotate, false, 16);
+            for py in 4..12 {
+                for px in 4..12 {
+                    let off = (py * 16 + px) * 4;
+                    let got = [out[off], out[off + 1], out[off + 2], out[off + 3]];
+                    assert!(
+                        got == A || got == B,
+                        "blurry averaged pixel {got:?} at ({px},{py}) for center=({cx},{cz}) rotate={rotate}"
+                    );
+                }
+            }
+        }
+    }
 }

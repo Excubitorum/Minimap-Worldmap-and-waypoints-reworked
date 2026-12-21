@@ -19,6 +19,16 @@
       "type": "single",
       "resource": "minecraft:entity/end_portal/end_gateway_beam",
       "sprite": "minimap_worldmap_waypoints_reworked:end_gateway"
+    },
+    {
+      "type": "directory",
+      "source": "mwwr_biome",
+      "prefix": "mwwr_biome/"
+    },
+    {
+      "type": "directory",
+      "source": "mwwr_icon",
+      "prefix": "mwwr_icon/"
     }
   ]
 }
