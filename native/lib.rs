@@ -59,6 +59,10 @@ pub fn data_dir() -> Option<&'static std::path::Path> {
     DATA_DIR.get().map(PathBuf::as_path)
 }
 
+pub fn instance_dir() -> Option<&'static std::path::Path> {
+    INSTANCE_DIR.get().map(PathBuf::as_path)
+}
+
 pub fn local_save_dir(host: &dyn ClientHost) -> Option<PathBuf> {
     let folder = host.client_session().client_server()?.save_folder?;
     Some(INSTANCE_DIR.get()?.join("saves").join(folder))

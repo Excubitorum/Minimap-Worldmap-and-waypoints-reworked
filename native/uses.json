@@ -471,6 +471,10 @@
       "hash": "5b614b5825f5d5b4937cb4f3f11c6468"
     },
     {
+      "id": "handle:RegistrationContext::progress",
+      "hash": "a0d63499a1b0c13e27e363641ed2bff8"
+    },
+    {
       "id": "handle:RegistrationContext::setting",
       "hash": "987f844917f992966a371eea82546e7b"
     },
@@ -501,6 +505,22 @@
     {
       "id": "handle:SettingSpec::toggle",
       "hash": "4c8c8a4e01aa1427da9214f6a8a508ae"
+    },
+    {
+      "id": "handle:StartupProgress::label",
+      "hash": "f5c64aee6131a655ebaa6fdd07856158"
+    },
+    {
+      "id": "handle:StartupProgress::message",
+      "hash": "22ea9457fc2874d3d1ea96b5c3a4942a"
+    },
+    {
+      "id": "handle:StartupProgress::set",
+      "hash": "41fbf105fea2df1dd8c976fae5a24c50"
+    },
+    {
+      "id": "handle:StartupProgress::step",
+      "hash": "f3a28fdacb116fef6dcf0eaa87c3933e"
     },
     {
       "id": "handle:StateConstraint::new",
@@ -741,6 +761,10 @@
     {
       "id": "hook:render_gui_post",
       "hash": "91386c85ed06508573fb62156767fa75"
+    },
+    {
+      "id": "hook:render_gui_post.corners",
+      "hash": "4c6210788b8165088f1570faee6a78e2"
     },
     {
       "id": "hook:render_gui_post.draw",
@@ -1171,6 +1195,13 @@
     {
       "id": "method:prelude::ClientInputClientHost::set_clipboard_text",
       "hash": "219c43a731bc8727d00175b6d2373915",
+      "reached_from": [
+        "trait:ClientHost"
+      ]
+    },
+    {
+      "id": "method:prelude::ClientOptionsClientHost::graphics_options",
+      "hash": "c54782f7ee3226ef85377c63d3982337",
       "reached_from": [
         "trait:ClientHost"
       ]
@@ -1627,6 +1658,10 @@
       "hash": "61a7d7c2aae004ff03e2ad1c845b864d"
     },
     {
+      "id": "trait:prelude::ClientOptionsClientHost",
+      "hash": "61a7d7c2aae004ff03e2ad1c845b864d"
+    },
+    {
       "id": "trait:prelude::ClientRenderClientHost",
       "hash": "61a7d7c2aae004ff03e2ad1c845b864d"
     },
@@ -1769,6 +1804,10 @@
     {
       "id": "type:Block.item",
       "hash": "e382aa46ed0cf0dbaf51dd44289fa471"
+    },
+    {
+      "id": "type:Block.thickness",
+      "hash": "0e38678397e48fda346aab12ce7023f6"
     },
     {
       "id": "type:BlockFace",
@@ -2110,6 +2149,21 @@
       "built": "full",
       "fields_hash": "e3b0c44298fc1c149afbf4c8996fb924",
       "built_at": "src/minimap_container_tests.rs:399"
+    },
+    {
+      "id": "type:ClientGraphicsOptions",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Clone",
+        "Copy",
+        "Debug",
+        "PartialEq"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:ClientGraphicsOptions.render_distance",
+      "hash": "b0edf7a191e2917c5e7286f8915b87dc"
     },
     {
       "id": "type:ClientModifiers",
@@ -3274,6 +3328,10 @@
       "built_at": "src/minimap_container_tests.rs:399"
     },
     {
+      "id": "type:RenderGuiPostEvent.corners",
+      "hash": "7b74945ca26df9e4f2f4ecaad04d0fe8"
+    },
+    {
       "id": "type:RenderGuiPostEvent.draw",
       "hash": "0fdbff7a233cc40955505a280c40d784"
     },
@@ -3670,6 +3728,27 @@
     {
       "id": "type:SpriteRef.layer",
       "hash": "4b8b107dfc9e09dd25e7bd82c465b43d"
+    },
+    {
+      "id": "type:StartupProgress",
+      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
+      "impls": [
+        "Drop"
+      ],
+      "built": "none"
+    },
+    {
+      "id": "type:StartupProgressError",
+      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
+      "impls": [
+        "Clone",
+        "Debug",
+        "Display",
+        "Eq",
+        "Error",
+        "From<(Identifier, String)>",
+        "PartialEq"
+      ]
     },
     {
       "id": "type:StateConstraint",

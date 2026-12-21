@@ -109,7 +109,7 @@ pub mod profiling {
 const SIZES: [u16; 7] = [64, 96, 128, 160, 192, 224, 256];
 
 /// Stable SDK keys and the historical preference field each key controls.
-pub const SDK_SETTING_ROWS: [(&str, usize); 22] = [
+pub const SDK_SETTING_ROWS: [(&str, usize); 23] = [
     ("enabled", 0),
     ("corner", 1),
     ("size", 2),
@@ -132,6 +132,7 @@ pub const SDK_SETTING_ROWS: [(&str, usize); 22] = [
     ("labels_on_hover", 17),
     ("waypoint_letters", 20),
     ("performance_panel", 24),
+    ("render_borders", 25),
 ];
 /// Persist only changes made by the map. A reset also writes values equal
 /// to the startup defaults so the SDK cannot resurrect legacy preferences.
@@ -1270,6 +1271,7 @@ pub mod minimap {
         pub labels_on_hover: bool,
         /// Show the live RAM/VRAM budget and rendering performance overlay.
         pub performance_panel: bool,
+        pub render_borders: bool,
     }
 
     impl Default for Settings {
@@ -1298,6 +1300,7 @@ pub mod minimap {
                 direction_style: DirectionStyle::default(),
                 labels_on_hover: true,
                 performance_panel: false,
+                render_borders: false,
             }
         }
     }
@@ -1360,6 +1363,9 @@ pub mod minimap {
                     }
                     "performance_panel" => {
                         value.performance_panel = raw.parse().unwrap_or(value.performance_panel)
+                    }
+                    "render_borders" => {
+                        value.render_borders = raw.parse().unwrap_or(value.render_borders)
                     }
                     "cache_ram_mib" => {
                         if let Ok(n) = raw.parse::<u16>()
@@ -1428,7 +1434,7 @@ pub mod minimap {
 
         pub fn encode(self) -> String {
             format!(
-                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\n",
+                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\nrender_borders={}\n",
                 self.enabled,
                 self.corner.name(),
                 self.size_px,
@@ -1452,13 +1458,14 @@ pub mod minimap {
                 self.player_arrow.name(),
                 self.player_spear.name(),
                 self.performance_panel,
+                self.render_borders,
             )
         }
 
         /// Ordered choices for the SDK settings page, relative to this mod's
         /// historical defaults. Actions and the RAM slider have no choices.
         pub fn options(button: usize) -> Vec<Self> {
-            if matches!(button, 6 | 18 | 19) || button > 24 {
+            if matches!(button, 6 | 18 | 19) || button > 25 {
                 return Vec::new();
             }
             let initial = Self::default();
@@ -1508,6 +1515,16 @@ pub mod minimap {
                         .into(),
                     );
                 }
+                25 => {
+                    return Some(
+                        if self.render_borders {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
                 _ => {}
             }
             self.labels().get(button).map(|label| {
@@ -1535,7 +1552,7 @@ pub mod minimap {
                 5 => self.rotate_with_player = !self.rotate_with_player,
                 6 => {
                     *self = Self::default();
-                    return 0x7ffbf | (0x1f << 20);
+                    return 0x7ffbf | (0x3f << 20);
                 }
                 7 => {
                     self.mini_dimension = super::cycle(self.mini_dimension, &super::Dimension::ALL)
@@ -1566,6 +1583,7 @@ pub mod minimap {
                 22 => self.player_arrow = super::cycle(self.player_arrow, &ArrowStyle::ALL),
                 23 => self.player_spear = super::cycle(self.player_spear, &SpearStyle::ALL),
                 24 => self.performance_panel = !self.performance_panel,
+                25 => self.render_borders = !self.render_borders,
                 _ => return 0,
             }
             1 << button
@@ -1573,6 +1591,9 @@ pub mod minimap {
 
         // Only locally edited fields override settings loaded asynchronously.
         pub(super) fn overlay(&mut self, edited: Self, mask: u32) {
+            if mask & (1 << 25) != 0 {
+                self.render_borders = edited.render_borders;
+            }
             if mask & (1 << 24) != 0 {
                 self.performance_panel = edited.performance_panel;
             }
@@ -7258,11 +7279,11 @@ pub mod maps {
         fn overview_level(view: &View) -> u8 {
             let scale = (view.span[0] / view.width.max(1) as f64)
                 .max(view.span[1] / view.height.max(1) as f64);
-            let mut level = (scale / 1.8).max(1.).log2().floor().clamp(0., 22.) as u8;
+            let mut level = (scale / 2.1).max(1.).log2().floor().clamp(0., 22.) as u8;
             let visible = view.visible_region();
             while level < 22 {
                 let size = (16_i64 << level) as f64;
-                if (visible[2] as f64 / size + 2.) * (visible[3] as f64 / size + 2.) <= 2600. {
+                if (visible[2] as f64 / size + 1.) * (visible[3] as f64 / size + 1.) <= 4200. {
                     break;
                 }
                 level += 1;
@@ -7649,8 +7670,39 @@ pub mod maps {
             });
             let mut nodes: BTreeMap<LodKey, Option<Arc<Overview>>> = BTreeMap::new();
             let mut derived = BTreeSet::new();
-            for (record, tile) in candidates.into_iter().take(3072) {
+            // Reserve up to 256 slots for coarser onscreen fallback tiles so keeping a finer
+            // detail level at 0.5x / 0.25x zoom never leaves empty edges if > 2,816 fine tiles exist.
+            let mut coarse_fallback: Vec<(RecordKey, Arc<Overview>)> = Vec::new();
+            let mut fine_count = 0usize;
+            for (record, tile) in candidates {
                 let key = footprint(record);
+                if key.level == level && fine_count >= 2816 {
+                    continue;
+                }
+                if nodes.len() >= 3072 {
+                    if key.level > level
+                        && coarse_fallback.len() < 256
+                        && intersects(visible, key.bounds())
+                    {
+                        coarse_fallback.push((record, tile));
+                    }
+                    continue;
+                }
+                if record[1] == 2 {
+                    nodes.entry(key).or_insert(Some(tile));
+                } else {
+                    if key.level == level {
+                        fine_count += 1;
+                    }
+                    derived.insert(key);
+                    nodes.insert(key, Some(tile));
+                }
+            }
+            for (record, tile) in coarse_fallback {
+                let key = footprint(record);
+                if nodes.len() >= 3072 {
+                    break;
+                }
                 if record[1] == 2 {
                     nodes.entry(key).or_insert(Some(tile));
                 } else {

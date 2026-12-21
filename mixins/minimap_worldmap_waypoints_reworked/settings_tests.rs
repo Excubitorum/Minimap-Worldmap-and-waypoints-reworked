@@ -162,7 +162,7 @@ macro_rules! define_tests {
                         let before=selected;assert!(!selected.select_option(button,options.len()));assert_eq!(selected,before);
                     }
                 }
-                for action in [6,18,19,25,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
+                for action in [6,18,19,26,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
             }
             #[test]
             fn changing_marker_variants_activates_the_shape_and_preserves_saved_choices() {
@@ -599,6 +599,27 @@ macro_rules! define_tests {
                         .encode()
                         .contains("performance_panel=true")
                 );
+            }
+
+            #[test]
+            fn render_borders_setting_roundtrips_toggle_and_reset() {
+                let mut settings = Settings::default();
+                assert!(!settings.render_borders);
+                assert_eq!(minimap::apply(&mut settings, 25), 1 << 25);
+                assert!(settings.render_borders);
+                assert_eq!(settings.option_index(25), Some(1));
+                assert!(settings.select_option(25, 0));
+                assert!(!settings.render_borders);
+                assert!(
+                    Settings::decode("render_borders=true")
+                        .encode()
+                        .contains("render_borders=true")
+                );
+                let _ = minimap::apply(&mut settings, 25);
+                assert!(settings.render_borders);
+                let mask = minimap::apply(&mut settings, 6);
+                assert_ne!(mask & (1 << 25), 0);
+                assert!(!settings.render_borders);
             }
 
             #[test]

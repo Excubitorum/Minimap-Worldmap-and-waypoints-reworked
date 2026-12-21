@@ -138,18 +138,42 @@ enum PreviewUpdate {
 }
 
 struct HoverTooltip {
-    waypoint: Option<(String, u32, WaypointIcon, [f32; 2])>,
-    alpha: f32,
+    progress: std::collections::BTreeMap<(Dimension, i32, i32), f32>,
     last_frame: Instant,
 }
 
 impl Default for HoverTooltip {
     fn default() -> Self {
         Self {
-            waypoint: None,
-            alpha: 0.0,
+            progress: std::collections::BTreeMap::new(),
             last_frame: Instant::now(),
         }
+    }
+}
+
+impl HoverTooltip {
+    /// Frame-rate-independent exponential damping (identical visual speed at 60/120/144/240/360 Hz).
+    fn advance(&mut self, hovered: Option<(Dimension, i32, i32)>, dt: f32) {
+        let dt = dt.clamp(0.0, 0.1);
+        let factor = 1.0 - (-16.0_f32 * dt).exp();
+        if let Some(key) = hovered {
+            self.progress.entry(key).or_insert(0.0);
+        }
+        self.progress.retain(|key, value| {
+            let target = if hovered == Some(*key) { 1.0 } else { 0.0 };
+            *value += (target - *value) * factor;
+            if (target - *value).abs() < 0.002 {
+                *value = target;
+            }
+            *value > 0.0
+        });
+    }
+
+    fn value(&self, wp: &Waypoint) -> f32 {
+        self.progress
+            .get(&(wp.dimension, wp.x, wp.z))
+            .copied()
+            .unwrap_or(0.0)
     }
 }
 
@@ -275,6 +299,9 @@ struct State {
     perf_frame_ms: f32,
     perf_update_ms: f32,
     perf_fps: f32,
+    render_distance: i32,
+    lod_distance: Option<i32>,
+    last_lod_cfg_check: Instant,
     hover: HoverTooltip,
 }
 
@@ -315,6 +342,9 @@ impl Default for State {
             perf_frame_ms: 16.6,
             perf_update_ms: 0.0,
             perf_fps: 60.0,
+            render_distance: 12,
+            lod_distance: None,
+            last_lod_cfg_check: Instant::now() - Duration::from_secs(5),
             hover: HoverTooltip::default(),
         }
     }
@@ -470,6 +500,11 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
         let dim = Dimension::from_id(host.dimension());
         if dim != Dimension::Player {
             st.actual_dimension = dim;
+        }
+        st.render_distance = host.graphics_options().render_distance.clamp(2, 64);
+        if st.last_lod_cfg_check.elapsed() >= Duration::from_millis(1500) {
+            st.last_lod_cfg_check = Instant::now();
+            st.lod_distance = read_lod_distance();
         }
 
         if !st.world.is_empty() {
@@ -815,6 +850,21 @@ pub fn draw_minimap(
     let (sin, cos) = angle.sin_cos();
     let mini_dim = effective_dimension(settings.mini_dimension, st.actual_dimension);
     let radius = size * 0.5 - 6.0;
+
+    // Optional chunk render & LOD distance borders on minimap.
+    if settings.render_borders && mini_dim == st.actual_dimension {
+        draw_minimap_render_borders(
+            draw,
+            &st,
+            inner,
+            center,
+            bpp,
+            sin,
+            cos,
+            settings.round,
+            size * 0.5 - 2.0,
+        );
+    }
 
     // Draw waypoints inside the minimap.
     for (wp, label) in st.waypoints.iter().zip(&st.waypoint_labels) {
@@ -1712,6 +1762,18 @@ fn draw_map_screen(
         draw.fill([bx + bw, by, 1.0, bh], 0xffff5555);
     }
 
+    // Optional chunk render & LOD distance borders on world map.
+    if settings.render_borders && dim == st.actual_dimension {
+        draw_map_render_borders(
+            draw,
+            st,
+            &view,
+            rect,
+            mouse,
+            st.menu.is_none() && st.info.is_none() && st.share.is_none(),
+        );
+    }
+
     // Portals on map.
     for (pdim, at, kind) in controller.maps.portals() {
         if pdim != dim {
@@ -1724,45 +1786,8 @@ fn draw_map_screen(
         }
     }
 
-    // Waypoints on map.
-    for (wp, label) in st.waypoints.iter().zip(&st.waypoint_labels) {
-        if wp.dimension != dim {
-            continue;
-        }
-        let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
-        let [px, py] = [(sp[0] as f32).round(), (sp[1] as f32).round()];
-        if !inside([px, py], rect) {
-            continue;
-        }
-        if wp.icon == WaypointIcon::Skull {
-            draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
-            draw.fill(
-                [px - 4.0, py - 4.0, 8.0, 8.0],
-                0xff00_0000 | (wp.color & 0x00ff_ffff),
-            );
-            draw_skull_icon(draw, [px, py], 8.0);
-        } else {
-            let tw = draw.text_width(label);
-            let half_w = waypoint_marker_half_w(false, tw, false);
-            draw.fill(
-                [px - half_w - 1.0, py - 5.0, half_w * 2.0 + 2.0, 10.0],
-                0xff101010,
-            );
-            draw.fill(
-                [px - half_w, py - 4.0, half_w * 2.0, 8.0],
-                0xff00_0000 | (wp.color & 0x00ff_ffff),
-            );
-            draw.text(
-                label,
-                [(px - tw * 0.5).round(), py - 4.0],
-                0xff201800,
-                false,
-            );
-        }
-    }
-
-    // Smoothly display hovered waypoint's full name.
-    update_and_draw_waypoint_hover(
+    // Waypoints on map (with smooth frame-rate-independent pill expansion on hover).
+    draw_map_waypoints(
         draw,
         &mut st.hover,
         &st.waypoints,
@@ -2916,42 +2941,7 @@ fn draw_preview_screen(
             0xffb0b0b0,
         );
     }
-    for (wp, label) in preview.waypoints.iter().zip(&preview.labels) {
-        if wp.dimension != preview.dimension {
-            continue;
-        }
-        let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
-        let [px, py] = [(sp[0] as f32).round(), (sp[1] as f32).round()];
-        if !inside([px, py], rect) {
-            continue;
-        }
-        if wp.icon == WaypointIcon::Skull {
-            draw.fill([px - 5.0, py - 5.0, 10.0, 10.0], 0xff101010);
-            draw.fill(
-                [px - 4.0, py - 4.0, 8.0, 8.0],
-                0xff00_0000 | (wp.color & 0x00ff_ffff),
-            );
-            draw_skull_icon(draw, [px, py], 8.0);
-        } else {
-            let tw = draw.text_width(label);
-            let half_w = waypoint_marker_half_w(false, tw, false);
-            draw.fill(
-                [px - half_w - 1.0, py - 5.0, half_w * 2.0 + 2.0, 10.0],
-                0xff101010,
-            );
-            draw.fill(
-                [px - half_w, py - 4.0, half_w * 2.0, 8.0],
-                0xff00_0000 | (wp.color & 0x00ff_ffff),
-            );
-            draw.text(
-                label,
-                [(px - tw * 0.5).round(), py - 4.0],
-                0xff201800,
-                false,
-            );
-        }
-    }
-    update_and_draw_waypoint_hover(
+    draw_map_waypoints(
         draw,
         &mut preview.hover,
         &preview.waypoints,
@@ -3996,7 +3986,7 @@ fn waypoint_at_screen<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn update_and_draw_waypoint_hover(
+fn draw_map_waypoints(
     draw: &mut dyn DrawContext,
     hover: &mut HoverTooltip,
     waypoints: &[Waypoint],
@@ -4008,81 +3998,133 @@ fn update_and_draw_waypoint_hover(
     active: bool,
 ) {
     let now = Instant::now();
-    let dt = (now - hover.last_frame).as_secs_f32().clamp(0.0, 0.1);
+    let dt = (now - hover.last_frame).as_secs_f32();
     hover.last_frame = now;
-    let hit = if active {
-        waypoint_at_screen(waypoints, labels, dim, view, rect, mouse, |s| {
-            draw.text_width(s)
-        })
+
+    // Hit-test includes any currently expanded waypoint width so the pill stays stable under cursor.
+    let hovered = if active && inside(mouse, rect) {
+        let mut best: Option<(f32, (Dimension, i32, i32))> = None;
+        for (wp, label) in waypoints.iter().zip(labels) {
+            if wp.dimension != dim {
+                continue;
+            }
+            let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
+            let [px, py] = [(sp[0] as f32).round(), (sp[1] as f32).round()];
+            if !inside([px, py], rect) {
+                continue;
+            }
+            let is_skull = wp.icon == WaypointIcon::Skull;
+            let base_w = waypoint_marker_half_w(is_skull, draw.text_width(label), false) * 2.0;
+            let name_w = draw.text_width(&wp.name);
+            let full_w = if is_skull {
+                (name_w.ceil() + 16.0).max(base_w)
+            } else {
+                (name_w.ceil() + 8.0).max(base_w)
+            }
+            .min((rect[2] - 12.0).max(base_w));
+            let t = hover.value(wp);
+            let cur_w = base_w + (full_w - base_w) * t;
+            let left = (px - cur_w * 0.5).clamp(
+                rect[0] + 4.0,
+                (rect[0] + rect[2] - cur_w - 4.0).max(rect[0] + 4.0),
+            );
+            if mouse[0] >= left - 3.0
+                && mouse[0] <= left + cur_w + 3.0
+                && (mouse[1] - py).abs() <= 7.0
+            {
+                let dist = (mouse[0] - px).powi(2) + (mouse[1] - py).powi(2);
+                if best.is_none_or(|(best_d, _)| dist < best_d) {
+                    best = Some((dist, (wp.dimension, wp.x, wp.z)));
+                }
+            }
+        }
+        best.map(|(_, key)| key)
     } else {
         None
     };
-    if let Some(wp) = hit {
+    hover.advance(hovered, dt);
+
+    // Draw collapsed waypoints first, then expanding/hovered waypoints on top so they never clip under neighbors.
+    let mut visible: Vec<(f32, &Waypoint, &str, [f32; 2])> = Vec::new();
+    for (wp, label) in waypoints.iter().zip(labels) {
+        if wp.dimension != dim {
+            continue;
+        }
         let sp = view.screen_at([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
-        let anchor = [(sp[0] as f32).round(), (sp[1] as f32).round()];
-        hover.waypoint = Some((wp.name.clone(), wp.color, wp.icon, anchor));
-        hover.alpha = (hover.alpha + dt * 8.0).min(1.0);
-    } else {
-        hover.alpha = (hover.alpha - dt * 8.0).max(0.0);
-        if hover.alpha <= 0.005 {
-            hover.waypoint = None;
+        let [px, py] = [(sp[0] as f32).round(), (sp[1] as f32).round()];
+        if !inside([px, py], rect) {
+            continue;
         }
+        visible.push((hover.value(wp), wp, label.as_str(), [px, py]));
     }
-    let Some((name, color, icon, anchor)) = &hover.waypoint else {
-        return;
-    };
-    if hover.alpha <= 0.02 || name.is_empty() {
-        return;
-    }
-    let ease = hover.alpha * hover.alpha * (3.0 - 2.0 * hover.alpha);
-    let tw = draw.text_width(name);
-    let badge_w = 10.0;
-    let pad_x = 6.0;
-    let box_w = (tw + badge_w + pad_x * 2.0 + 2.0)
-        .min((rect[2] - 8.0).max(32.0))
-        .ceil();
-    let box_h = 16.0;
-    let lift = (1.0 - ease) * 3.0;
-    let bx = (anchor[0] - box_w * 0.5)
-        .clamp(
-            rect[0] + 4.0,
-            (rect[0] + rect[2] - box_w - 4.0).max(rect[0] + 4.0),
-        )
-        .round();
-    let mut by = (anchor[1] - 8.0 - box_h - lift).round();
-    if by < rect[1] + 4.0 {
-        by = (anchor[1] + 9.0 + lift).round();
-    }
-    let bg_a = ((ease * 224.0).round() as u32).clamp(0, 255);
-    let border_a = ((ease * 200.0).round() as u32).clamp(0, 255);
-    let text_a = ((ease * 255.0).round() as u32).clamp(0, 255);
-    let bg = (bg_a << 24) | 0x0010_151d;
-    let accent = (border_a << 24) | (*color & 0x00ff_ffff);
-    draw.fill([bx, by, box_w, box_h], bg);
-    draw.fill([bx, by, box_w, 1.0], accent);
-    draw.fill([bx, by + box_h - 1.0, box_w, 1.0], accent);
-    draw.fill([bx, by, 1.0, box_h], accent);
-    draw.fill([bx + box_w - 1.0, by, 1.0, box_h], accent);
-    if *icon == WaypointIcon::Skull {
-        if ease >= 0.35 {
-            draw_skull_icon(draw, [bx + pad_x + 4.0, by + box_h * 0.5], 8.0);
+    visible.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    for (t, wp, label, [px, py]) in visible {
+        let is_skull = wp.icon == WaypointIcon::Skull;
+        let label_w = draw.text_width(label);
+        let base_w = waypoint_marker_half_w(is_skull, label_w, false) * 2.0;
+        let full_name_w = draw.text_width(&wp.name);
+        let max_w = (rect[2] - 12.0).max(base_w);
+        let full_w = if is_skull {
+            (full_name_w.ceil() + 16.0).max(base_w)
+        } else {
+            (full_name_w.ceil() + 8.0).max(base_w)
         }
-    } else {
-        draw.fill(
-            [bx + pad_x + 1.0, by + 5.0, 6.0, 6.0],
-            (text_a << 24) | (*color & 0x00ff_ffff),
-        );
-    }
-    if text_a >= 24 {
-        let fitted = fit_text(name, (box_w - badge_w - pad_x * 2.0).max(8.0), |s| {
-            draw.text_width(s)
-        });
-        draw.text(
-            &fitted,
-            [bx + pad_x + badge_w, by + 4.0],
-            (text_a << 24) | 0x00ff_ffff,
-            true,
-        );
+        .min(max_w);
+        let cur_w = (base_w + (full_w - base_w) * t).round();
+        let left = (px - cur_w * 0.5)
+            .clamp(
+                rect[0] + 4.0,
+                (rect[0] + rect[2] - cur_w - 4.0).max(rect[0] + 4.0),
+            )
+            .round();
+        let fill_color = 0xff00_0000 | (wp.color & 0x00ff_ffff);
+        let border_color = if t > 0.05 { 0xffe8edf5 } else { 0xff101010 };
+        draw.fill([left - 1.0, py - 5.0, cur_w + 2.0, 10.0], border_color);
+        draw.fill([left, py - 4.0, cur_w, 8.0], fill_color);
+
+        let clipped = draw.push_clip([left, py - 4.0, cur_w, 8.0]).is_ok();
+        if is_skull {
+            let skull_cx = (px + (left + 5.0 - px) * t).round();
+            draw_skull_icon(draw, [skull_cx, py], 8.0);
+            let text_alpha = ((t - 0.15) / 0.5).clamp(0.0, 1.0);
+            let a = (text_alpha * 255.0).round() as u32;
+            if a >= 24 && !wp.name.is_empty() {
+                let fitted = fit_text(&wp.name, (full_w - 14.0).max(8.0), |s| draw.text_width(s));
+                draw.text(
+                    &fitted,
+                    [left + 11.0, py - 4.0],
+                    (a << 24) | 0x0020_1800,
+                    false,
+                );
+            }
+        } else {
+            let short_alpha = (1.0 - t / 0.32).clamp(0.0, 1.0);
+            let full_alpha = ((t - 0.12) / 0.42).clamp(0.0, 1.0);
+            let sa = (short_alpha * 255.0).round() as u32;
+            if sa >= 24 {
+                draw.text(
+                    label,
+                    [(left + (cur_w - label_w) * 0.5).round(), py - 4.0],
+                    (sa << 24) | 0x0020_1800,
+                    false,
+                );
+            }
+            let fa = (full_alpha * 255.0).round() as u32;
+            if fa >= 24 && !wp.name.is_empty() {
+                let fitted = fit_text(&wp.name, (full_w - 6.0).max(8.0), |s| draw.text_width(s));
+                let fw = draw.text_width(&fitted);
+                draw.text(
+                    &fitted,
+                    [(left + (cur_w - fw) * 0.5).round(), py - 4.0],
+                    (fa << 24) | 0x0020_1800,
+                    false,
+                );
+            }
+        }
+        if clipped {
+            let _ = draw.pop_clip();
+        }
     }
 }
 
@@ -4138,6 +4180,287 @@ fn menu_layout(
         })
         .collect();
     ([x, y, width, height], rows, header_h)
+}
+
+fn read_lod_distance() -> Option<i32> {
+    let path = crate::instance_dir()?.join("horizon-graphics.txt");
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lod_distance = None;
+    let mut lod_enabled = true;
+    for line in text.lines() {
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        if key == "lodDistance" {
+            if let Ok(parsed) = val.parse::<i32>() {
+                lod_distance = Some(parsed);
+            }
+        } else if key == "farDetail" && val.eq_ignore_ascii_case("off") {
+            lod_enabled = false;
+        }
+    }
+    lod_enabled
+        .then_some(lod_distance)
+        .flatten()
+        .filter(|&d| d > 0)
+}
+
+fn draw_line_quad(
+    draw: &mut dyn DrawContext,
+    a: [f32; 2],
+    b: [f32; 2],
+    thickness: f32,
+    color: u32,
+) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len = dx.hypot(dy);
+    if len < 0.25 {
+        return;
+    }
+    let half = thickness * 0.5;
+    let nx = -dy / len * half;
+    let ny = dx / len * half;
+    draw.quad(
+        [
+            [a[0] + nx, a[1] + ny],
+            [b[0] + nx, b[1] + ny],
+            [b[0] - nx, b[1] - ny],
+            [a[0] - nx, a[1] - ny],
+        ],
+        color,
+    );
+}
+
+fn point_segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let vx = b[0] - a[0];
+    let vy = b[1] - a[1];
+    let len_sq = vx * vx + vy * vy;
+    if len_sq <= f32::EPSILON {
+        return (p[0] - a[0]).hypot(p[1] - a[1]);
+    }
+    let t = (((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / len_sq).clamp(0.0, 1.0);
+    let proj_x = a[0] + vx * t;
+    let proj_y = a[1] + vy * t;
+    (p[0] - proj_x).hypot(p[1] - proj_y)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_minimap_render_borders(
+    draw: &mut dyn DrawContext,
+    st: &State,
+    inner: [f32; 4],
+    center: [f32; 2],
+    bpp: f64,
+    sin: f64,
+    cos: f64,
+    round: bool,
+    round_radius: f32,
+) {
+    let chunk_cx = st.player_pos[0].div_euclid(16.0);
+    let chunk_cz = st.player_pos[2].div_euclid(16.0);
+    let center_blocks = [chunk_cx * 16.0 + 8.0, chunk_cz * 16.0 + 8.0];
+    let chunk_radius = st.render_distance.max(2) + 1;
+    let half_blocks = f64::from(chunk_radius) * 16.0;
+
+    let project_pt = |wx: f64, wz: f64| -> [f32; 2] {
+        let dx = (wx - st.player_pos[0]) / bpp;
+        let dz = (wz - st.player_pos[2]) / bpp;
+        [
+            center[0] + (dx * cos + dz * sin) as f32,
+            center[1] + (-dx * sin + dz * cos) as f32,
+        ]
+    };
+
+    let draw_clipped_seg = |draw: &mut dyn DrawContext, a: [f32; 2], b: [f32; 2], color: u32| {
+        if round {
+            let da = (a[0] - center[0]).hypot(a[1] - center[1]);
+            let db = (b[0] - center[0]).hypot(b[1] - center[1]);
+            if da > round_radius && db > round_radius {
+                return;
+            }
+        }
+        draw_line_quad(draw, a, b, 1.25, color);
+    };
+
+    let clipped = draw.push_clip(inner).is_ok();
+    // Chunk render square (subdivided so round clipping stays accurate).
+    let corners = [
+        [
+            center_blocks[0] - half_blocks,
+            center_blocks[1] - half_blocks,
+        ],
+        [
+            center_blocks[0] + half_blocks,
+            center_blocks[1] - half_blocks,
+        ],
+        [
+            center_blocks[0] + half_blocks,
+            center_blocks[1] + half_blocks,
+        ],
+        [
+            center_blocks[0] - half_blocks,
+            center_blocks[1] + half_blocks,
+        ],
+    ];
+    const SUBDIVS: usize = 8;
+    for edge in 0..4 {
+        let p0 = corners[edge];
+        let p1 = corners[(edge + 1) % 4];
+        for s in 0..SUBDIVS {
+            let t0 = s as f64 / SUBDIVS as f64;
+            let t1 = (s + 1) as f64 / SUBDIVS as f64;
+            let a = project_pt(p0[0] + (p1[0] - p0[0]) * t0, p0[1] + (p1[1] - p0[1]) * t0);
+            let b = project_pt(p0[0] + (p1[0] - p0[0]) * t1, p0[1] + (p1[1] - p0[1]) * t1);
+            draw_clipped_seg(draw, a, b, 0xd06ce89c);
+        }
+    }
+
+    if let Some(lod_r) = st.lod_distance.filter(|&r| r > chunk_radius) {
+        let lod_blocks = f64::from(lod_r) * 16.0;
+        const STEPS: usize = 72;
+        for i in 0..STEPS {
+            let a0 = std::f64::consts::TAU * i as f64 / STEPS as f64;
+            let a1 = std::f64::consts::TAU * (i + 1) as f64 / STEPS as f64;
+            let p0 = project_pt(
+                center_blocks[0] + a0.cos() * lod_blocks,
+                center_blocks[1] + a0.sin() * lod_blocks,
+            );
+            let p1 = project_pt(
+                center_blocks[0] + a1.cos() * lod_blocks,
+                center_blocks[1] + a1.sin() * lod_blocks,
+            );
+            draw_clipped_seg(draw, p0, p1, 0xd070b8ff);
+        }
+    }
+    if clipped {
+        let _ = draw.pop_clip();
+    }
+}
+
+fn draw_map_render_borders(
+    draw: &mut dyn DrawContext,
+    st: &State,
+    view: &View,
+    rect: [f32; 4],
+    mouse: [f32; 2],
+    allow_hover: bool,
+) {
+    let chunk_cx = st.player_pos[0].div_euclid(16.0);
+    let chunk_cz = st.player_pos[2].div_euclid(16.0);
+    let center_blocks = [chunk_cx * 16.0 + 8.0, chunk_cz * 16.0 + 8.0];
+    let chunk_radius = st.render_distance.max(2) + 1;
+    let half_blocks = f64::from(chunk_radius) * 16.0;
+
+    let to_screen = |wx: f64, wz: f64| -> [f32; 2] {
+        let p = view.screen_at([wx, wz]);
+        [p[0] as f32, p[1] as f32]
+    };
+
+    let c0 = to_screen(
+        center_blocks[0] - half_blocks,
+        center_blocks[1] - half_blocks,
+    );
+    let c1 = to_screen(
+        center_blocks[0] + half_blocks,
+        center_blocks[1] - half_blocks,
+    );
+    let c2 = to_screen(
+        center_blocks[0] + half_blocks,
+        center_blocks[1] + half_blocks,
+    );
+    let c3 = to_screen(
+        center_blocks[0] - half_blocks,
+        center_blocks[1] + half_blocks,
+    );
+    let chunk_segs = [(c0, c1), (c1, c2), (c2, c3), (c3, c0)];
+
+    let mut lod_segs: Vec<([f32; 2], [f32; 2])> = Vec::new();
+    let lod_radius = st.lod_distance.filter(|&r| r > chunk_radius);
+    if let Some(lod_r) = lod_radius {
+        let lod_blocks = f64::from(lod_r) * 16.0;
+        const STEPS: usize = 96;
+        lod_segs.reserve(STEPS);
+        for i in 0..STEPS {
+            let a0 = std::f64::consts::TAU * i as f64 / STEPS as f64;
+            let a1 = std::f64::consts::TAU * (i + 1) as f64 / STEPS as f64;
+            lod_segs.push((
+                to_screen(
+                    center_blocks[0] + a0.cos() * lod_blocks,
+                    center_blocks[1] + a0.sin() * lod_blocks,
+                ),
+                to_screen(
+                    center_blocks[0] + a1.cos() * lod_blocks,
+                    center_blocks[1] + a1.sin() * lod_blocks,
+                ),
+            ));
+        }
+    }
+
+    let clipped = draw.push_clip(rect).is_ok();
+    for &(a, b) in &chunk_segs {
+        draw_line_quad(draw, a, b, 1.5, 0xd06ce89c);
+    }
+    for &(a, b) in &lod_segs {
+        draw_line_quad(draw, a, b, 1.5, 0xd070b8ff);
+    }
+    if clipped {
+        let _ = draw.pop_clip();
+    }
+
+    if !allow_hover || !inside(mouse, rect) {
+        return;
+    }
+    let mut best: Option<(f32, String, u32)> = None;
+    let chunk_dist = chunk_segs
+        .iter()
+        .map(|&(a, b)| point_segment_distance(mouse, a, b))
+        .fold(f32::INFINITY, f32::min);
+    if chunk_dist <= 8.0 {
+        let text = tr(
+            "Chunk render: {} chunks",
+            "Прорисовка чанков: {} чанков",
+            "Rendu des chunks : {} chunks",
+            "Render de chunks: {} chunks",
+            "Chunk-Sichtweite: {} Chunks",
+        )
+        .replace("{}", &chunk_radius.to_string());
+        best = Some((chunk_dist, text, 0xff6ce89c));
+    }
+    if let Some(lod_r) = lod_radius {
+        let lod_dist = lod_segs
+            .iter()
+            .map(|&(a, b)| point_segment_distance(mouse, a, b))
+            .fold(f32::INFINITY, f32::min);
+        if lod_dist <= 8.0 && best.as_ref().is_none_or(|(d, _, _)| lod_dist < *d) {
+            let text = tr(
+                "Actual render (LOD): {} chunks",
+                "Фактическая прорисовка (LOD): {} чанков",
+                "Rendu réel (LOD) : {} chunks",
+                "Render real (LOD): {} chunks",
+                "Tatsächliche Sichtweite (LOD): {} Chunks",
+            )
+            .replace("{}", &lod_r.to_string());
+            best = Some((lod_dist, text, 0xff70b8ff));
+        }
+    }
+    if let Some((_, text, accent)) = best {
+        let tw = draw.text_width(&text);
+        let box_w = (tw + 12.0).ceil();
+        let box_h = 16.0;
+        let bx = (mouse[0] + 10.0)
+            .min((rect[0] + rect[2] - box_w - 4.0).max(rect[0] + 4.0))
+            .round();
+        let by = (mouse[1] - box_h - 6.0).max(rect[1] + 4.0).round();
+        draw.fill([bx, by, box_w, box_h], 0xe010151d);
+        draw.fill([bx, by, box_w, 1.0], accent);
+        draw.fill([bx, by + box_h - 1.0, box_w, 1.0], accent);
+        draw.fill([bx, by, 1.0, box_h], accent);
+        draw.fill([bx + box_w - 1.0, by, 1.0, box_h], accent);
+        draw.text(&text, [bx + 6.0, by + 4.0], 0xffffffff, true);
+    }
 }
 
 fn localized_biome(host: &dyn ClientHost, id: &str) -> String {
@@ -4234,5 +4557,25 @@ mod tests {
         );
         assert!(hit.is_some());
         assert_eq!(hit.unwrap().name, "Base Camp");
+    }
+
+    #[test]
+    fn waypoint_hover_expansion_is_refresh_rate_independent() {
+        let key = (Dimension::Overworld, 10, -20);
+        let mut hz60 = HoverTooltip::default();
+        for _ in 0..6 {
+            hz60.advance(Some(key), 1.0 / 60.0);
+        }
+        let mut hz240 = HoverTooltip::default();
+        for _ in 0..24 {
+            hz240.advance(Some(key), 1.0 / 240.0);
+        }
+        let a = hz60.progress[&key];
+        let b = hz240.progress[&key];
+        assert!(
+            (a - b).abs() < 0.001,
+            "60Hz ({a}) and 240Hz ({b}) diverged after 100ms"
+        );
+        assert!(a > 0.75 && a < 0.85, "unexpected 100ms progress {a}");
     }
 }

@@ -51,6 +51,14 @@ fn main() {
                     "Leistungsanzeige",
                 )
                 .to_owned(),
+                25 => rt::tr(
+                    "Render & LOD borders",
+                    "Границы прорисовки и LOD",
+                    "Limites de rendu et LOD",
+                    "Límites de render y LOD",
+                    "Sicht- & LOD-Grenzen",
+                )
+                .to_owned(),
                 _ => base.labels()[button].split_once(':').map_or_else(
                     || base.labels()[button].clone(),
                     |(name, _)| name.to_owned(),
