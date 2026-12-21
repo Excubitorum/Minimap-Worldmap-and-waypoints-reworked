@@ -921,8 +921,10 @@ pub fn draw_minimap(
     let st = state();
     let center = [x + size * 0.5, y + size * 0.5];
     let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
+    // The same rotation as `textures::compose_minimap`, so waypoints, render
+    // borders and the direction labels turn with the composed terrain.
     let angle = if settings.rotate_with_player {
-        -(st.player_yaw as f64 + 180.0).to_radians()
+        (st.player_yaw as f64 + 180.0).to_radians()
     } else {
         0.0
     };
