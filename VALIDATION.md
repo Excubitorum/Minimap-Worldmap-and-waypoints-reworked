@@ -19,11 +19,12 @@ Validation results:
 - `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, deterministic packaging, `uses.json` schema/pin check, 5 locales / 98 keys each, installer fixture, and verification of all 85 stitched RGBA PNG icons: 67 visually distinct `16×16` biome PNGs + `16×16` `unknown.png` + `8×8` `skull.png` + 16 `10×10` button PNGs registered via `atlases/map_icons.json`).
 - `cargo-horizon-mod check target/minimap_worldmap_waypoints_reworked-0.8.0.hmod --json` — passed (`"ok":true`, `"kind":"native-mod"`).
 - `python3 tools/horizon.py test` and `python3 tools/test_stage.py` — passed (`native-7ec3f5b-23d9d1e992de`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`, `original_checkout_unchanged: true`).
+- Live launcher `horizon-launcher native-build --instance horizon --version nightly-2026-12-20-c666da0 --trust-native-code` — passed in 12 s (`native-c666da0-c688ba9c40c0`, portable `uses.json` fit check passed on Dec 20 Nightly after aligning `zlib-rs` to `0.6.10` in `native/registry.Cargo.lock`).
 
 Live in-game GUI rendering, visual comparison of trees/relief shading/minimap crispness/1:1 icons with default and override resource packs, live zoom-out→zoom-in latency and unloaded MC 26.3 local chunk loading in a real world, and macOS/Windows execution remain unverified in this headless environment (no licensed account sign-in in the isolated launcher). Note: in-game Mods list icons for native mods are currently omitted upstream by Horizon `7ec3f5b` (`crates/horizon-client/src/game/native_hooks/shared.rs:3485` passes `None` to `ModInfo::of`), while the Launcher displays `icon.png` normally.
 
-Archive `target/minimap_worldmap_waypoints_reworked-0.8.0.hmod`, 471,131 bytes.
-SHA-256 `9f95849a5ea4a256979d5b4dd7358c91fb09f69a2ef7f3f472566cdc497ec4a8`.
+Archive `target/minimap_worldmap_waypoints_reworked-0.8.0.hmod`, 471,129 bytes.
+SHA-256 `3d30fd54cc9aa6d007d1f1a45b1ddb556f0584bf1dc86383eb9bf2cf2d42068e`.
 
 ## 0.7.19 — pure official Horizon SDK (`uses.json`) and vanilla UI
 
