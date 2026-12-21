@@ -1427,6 +1427,13 @@
       ]
     },
     {
+      "id": "method:prelude::ClientOptionsClientHost::gui_scale",
+      "hash": "aef276049df02080d86533a0f1018383",
+      "reached_from": [
+        "trait:ClientHost"
+      ]
+    },
+    {
       "id": "method:prelude::ClientRenderClientHost::block_sprites",
       "hash": "f9b8370bcad0329ffcf2362a9897b835",
       "reached_from": [

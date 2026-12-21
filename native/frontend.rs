@@ -619,7 +619,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
             let mini_dim = effective_dimension(settings.mini_dimension, st.actual_dimension);
             let mini_layer = active_layer(mini_dim, st.player_pos[1]);
             let mini_bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
-            let mini_size = f64::from(minimap_inner_px(settings, st.last_gui_size));
+            let mini_size = f64::from(minimap_texels(&*host, settings, st.last_gui_size));
             let mini_view = View {
                 session: st.session,
                 dimension: mini_dim,
@@ -667,7 +667,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
                 textures::queue_atlas(atlas.clone());
             }
             if settings.enabled && !st.world_map_open {
-                let tex_size = minimap_inner_px(settings, st.last_gui_size);
+                let tex_size = minimap_texels(&*host, settings, st.last_gui_size);
                 let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
                 let key = (
                     tex_size,
@@ -858,17 +858,75 @@ fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing:
 // Minimap HUD (called from render_gui_post)
 // ---------------------------------------------------------------------------
 
-fn minimap_outer_size(settings: Settings, gui_size: [f32; 2]) -> f32 {
-    let max_size = (gui_size[0].min(gui_size[1]) - 16.0).max(64.0).floor();
-    f32::from(settings.size_px.clamp(64, 256))
-        .min(max_size)
-        .round()
+/// Xaero's automatic minimap scale (`GuiUtils.getAutoUIScale` in Xaero's
+/// Minimap): screen pixels a minimap pixel, 2 while the window's shorter side is
+/// under 1500 pixels, else that side / 500 (3 from 1500, 4 from 2000...).
+pub(crate) fn minimap_ui_scale(screen_px: [f32; 2]) -> u32 {
+    let short = screen_px[0].min(screen_px[1]).max(0.0) as u32;
+    if short >= 1500 { short / 500 } else { 2 }
 }
 
-fn minimap_inner_px(settings: Settings, gui_size: [f32; 2]) -> u32 {
-    (minimap_outer_size(settings, gui_size) as u32)
-        .saturating_sub(4)
-        .clamp(16, 256)
+/// Where the minimap goes and how large it is, sized like Xaero's Minimap.
+/// `size_px` counts minimap pixels, and a minimap pixel is `minimap_ui_scale`
+/// screen pixels whatever the GUI scale, so "128" is as large as Xaero's 128 on
+/// the same window. Before, it counted GUI pixels: at GUI scale 4 the map was
+/// twice Xaero's size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MinimapGeometry {
+    /// The frame's outer rectangle (GUI coordinates).
+    pub outer: [f32; 4],
+    /// The map square inside the frame, on whole screen pixels (GUI coordinates).
+    pub inner: [f32; 4],
+    /// The map square's side in minimap pixels: one texel each in the composed
+    /// texture (at most 256, the texture budget), `blocks_per_pixel` blocks each.
+    pub texels: u32,
+}
+
+/// The minimap's place on a GUI of `gui` GUI pixels at `gui_scale`. `top_right_y`
+/// is the lowest top edge in the top right corner (below the status effects).
+pub(crate) fn minimap_geometry(
+    settings: Settings,
+    gui: [f32; 2],
+    gui_scale: u32,
+    top_right_y: f32,
+) -> MinimapGeometry {
+    let scale = gui_scale.clamp(1, 8);
+    let scale_f = scale as f32;
+    let [sw, sh] = gui;
+    // As before, the frame never takes more than the window's shorter side less 16.
+    let max_outer = (sw.min(sh) - 16.0).max(64.0).floor();
+    let max_pixels = (((max_outer - 4.0) * scale_f).floor() as u32).max(16);
+    let mut texels = u32::from(settings.size_px.clamp(64, 256));
+    // Whole screen pixels a texel, so the GPU scales the texture without
+    // filtering; a smaller window takes fewer before it takes fewer texels.
+    let mut per = minimap_ui_scale([sw * scale_f, sh * scale_f]).max(1);
+    while per > 1 && texels * per > max_pixels {
+        per -= 1;
+    }
+    texels = texels.min(max_pixels);
+    let side = (texels * per) as f32 / scale_f;
+    let outer = side + 4.0;
+    let margin = 6.0;
+    let (x, y) = match settings.corner {
+        Corner::TopLeft => (margin, margin),
+        Corner::TopRight => (sw - outer - margin, margin.max(top_right_y)),
+        Corner::BottomLeft => (margin, sh - outer - margin),
+        Corner::BottomRight => (sw - outer - margin, sh - outer - margin),
+    };
+    // On whole screen pixels, so each texel covers whole pixels: a square
+    // between pixels is filtered and looks soft.
+    let ix = ((x + 2.0) * scale_f).round() / scale_f;
+    let iy = ((y + 2.0) * scale_f).round() / scale_f;
+    MinimapGeometry {
+        outer: [ix - 2.0, iy - 2.0, outer, outer],
+        inner: [ix, iy, side, side],
+        texels,
+    }
+}
+
+/// The side of the composed minimap texture, in texels (minimap pixels).
+fn minimap_texels(host: &dyn ClientHost, settings: Settings, gui: [f32; 2]) -> u32 {
+    minimap_geometry(settings, gui, host.gui_scale().unwrap_or(1), 0.0).texels
 }
 
 pub fn draw_minimap(
@@ -884,29 +942,27 @@ pub fn draw_minimap(
     if !settings.enabled {
         return;
     }
-    let size = minimap_outer_size(settings, [sw, sh]);
-    let margin = 6.0;
     let effects_bottom = if settings.corner == Corner::TopRight {
         host.hud_layer_bounds("minecraft:effects")
             .map_or(0.0, |b| b[1] + b[3] + 4.0)
     } else {
         0.0
     };
-    let (raw_x, raw_y) = match settings.corner {
-        Corner::TopLeft => (margin, margin),
-        Corner::TopRight => (sw - size - margin, margin.max(effects_bottom)),
-        Corner::BottomLeft => (margin, sh - size - margin),
-        Corner::BottomRight => (sw - size - margin, sh - size - margin),
-    };
-    let (x, y) = (raw_x.round(), raw_y.round());
-    let rect = [x, y, size, size];
+    let geometry = minimap_geometry(
+        settings,
+        [sw, sh],
+        host.gui_scale().unwrap_or(1),
+        effects_bottom,
+    );
+    let rect = geometry.outer;
+    let [x, y, size, _] = rect;
     {
         let mut st = state();
         st.minimap_rect = rect;
         st.last_gui_size = [sw, sh];
     }
     appearance::minimap_frame(draw, rect, settings.round);
-    let inner = [x + 2.0, y + 2.0, size - 4.0, size - 4.0];
+    let inner = geometry.inner;
     if !settings.round {
         draw.fill(inner, 0xff181b20);
     }
@@ -919,8 +975,11 @@ pub fn draw_minimap(
     }
 
     let st = state();
-    let center = [x + size * 0.5, y + size * 0.5];
-    let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
+    let center = [inner[0] + inner[2] * 0.5, inner[1] + inner[3] * 0.5];
+    // Blocks a GUI pixel: the square shows `texels * blocks_per_pixel` blocks
+    // across its side.
+    let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0) * f64::from(geometry.texels)
+        / f64::from(inner[2]).max(1.0);
     // The same rotation as `textures::compose_minimap`, so waypoints, render
     // borders and the direction labels turn with the composed terrain.
     let angle = if settings.rotate_with_player {

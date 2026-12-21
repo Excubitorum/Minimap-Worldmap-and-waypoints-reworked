@@ -1928,11 +1928,13 @@ pub mod minimap {
                     self.corner.label()
                 ),
                 localized_format!(
-                    "Size: {} GUI px",
-                    "Размер: {} GUI px",
-                    "Taille : {} px d’interface",
-                    "Tamaño: {} px de interfaz",
-                    "Größe: {} GUI-Pixel",
+                    // Minimap pixels, as Xaero's size counts
+                    // them (`frontend::minimap_geometry`), not GUI pixels.
+                    "Size: {} px",
+                    "Размер: {} px",
+                    "Taille : {} px",
+                    "Tamaño: {} px",
+                    "Größe: {} Pixel",
                     self.size_px
                 ),
                 localized_format!(
