@@ -3149,7 +3149,7 @@
       ]
     },
     {
-      "id": "type:Heightmap.MotionBlocking",
+      "id": "type:Heightmap.WorldSurface",
       "hash": "025b37c1653dbd8bd52e1352718f4dc7"
     },
     {
