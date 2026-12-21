@@ -1066,8 +1066,19 @@ pub fn draw_minimap(
         let rad = (st.player_yaw as f64 + 180.0).to_radians();
         [rad.sin() as f32, -rad.cos() as f32]
     };
-    if !appearance::player_marker(draw, &settings, center, forward, 10.0, MarkerShade::Normal) {
-        draw_classic_arrow(draw, center, forward, 0xffffffff);
+    // The marker scales with the minimap's own pixels, like Xaero's arrow
+    // (about 19 screen pixels at its auto scale 2 and arrow scale 1.5), not
+    // with the GUI scale, where it covered a large part of the map.
+    let marker = minimap_marker_length(inner[2], geometry.texels);
+    if !appearance::player_marker(
+        draw,
+        &settings,
+        center,
+        forward,
+        marker * 10.0 / 9.0,
+        MarkerShade::Normal,
+    ) {
+        draw_classic_arrow_sized(draw, center, forward, 0xffffffff, marker);
     }
 
     // Draw Overworld/Nether coordinate lines below the minimap.
@@ -1700,18 +1711,46 @@ fn draw_skull_icon(draw: &mut dyn DrawContext, center: [f32; 2], size: f32) {
     }
 }
 
+/// Xaero's player arrow, tip to tail, in minimap pixels: about 19 screen
+/// pixels on a minimap at auto scale 2 with arrow scale 1.5.
+const MINIMAP_MARKER_UNITS: f64 = 9.5;
+
+/// The minimap marker's length in GUI pixels for a map square `side` GUI pixels
+/// wide that shows `texels` minimap pixels: it follows the minimap's own scale.
+pub(crate) fn minimap_marker_length(side: f32, texels: u32) -> f32 {
+    (MINIMAP_MARKER_UNITS * f64::from(side) / f64::from(texels.max(1))) as f32
+}
+
 fn draw_classic_arrow(draw: &mut dyn DrawContext, center: [f32; 2], forward: [f32; 2], color: u32) {
+    draw_classic_arrow_sized(draw, center, forward, color, 9.0);
+}
+
+/// The classic arrow, `length` GUI pixels from tip to tail.
+fn draw_classic_arrow_sized(
+    draw: &mut dyn DrawContext,
+    center: [f32; 2],
+    forward: [f32; 2],
+    color: u32,
+    length: f32,
+) {
+    let k = length / 9.0;
     let right = [-forward[1], forward[0]];
-    let tip = [center[0] + forward[0] * 5.0, center[1] + forward[1] * 5.0];
+    let tip = [
+        center[0] + forward[0] * 5.0 * k,
+        center[1] + forward[1] * 5.0 * k,
+    ];
     let left = [
-        center[0] - forward[0] * 4.0 - right[0] * 3.5,
-        center[1] - forward[1] * 4.0 - right[1] * 3.5,
+        center[0] - forward[0] * 4.0 * k - right[0] * 3.5 * k,
+        center[1] - forward[1] * 4.0 * k - right[1] * 3.5 * k,
     ];
     let rt = [
-        center[0] - forward[0] * 4.0 + right[0] * 3.5,
-        center[1] - forward[1] * 4.0 + right[1] * 3.5,
+        center[0] - forward[0] * 4.0 * k + right[0] * 3.5 * k,
+        center[1] - forward[1] * 4.0 * k + right[1] * 3.5 * k,
     ];
-    let notch = [center[0] - forward[0] * 2.0, center[1] - forward[1] * 2.0];
+    let notch = [
+        center[0] - forward[0] * 2.0 * k,
+        center[1] - forward[1] * 2.0 * k,
+    ];
     draw.quad([tip, rt, notch, left], color);
 }
 
