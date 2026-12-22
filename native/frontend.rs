@@ -46,6 +46,7 @@ enum Mode {
     Waypoints,
     Name,
     Caches,
+    Settings,
 }
 
 #[derive(Clone, Copy)]
@@ -134,6 +135,7 @@ enum PreviewForm {
 
 enum PreviewUpdate {
     Ready(Vec<PreviewDimension>, Option<maps::LastPosition>),
+    Atlas(Arc<maps::TerrainAtlas>),
     Error(String),
 }
 
@@ -196,7 +198,8 @@ struct CachePreview {
     form: Option<PreviewForm>,
     error: Option<String>,
     atlas: Option<Arc<maps::TerrainAtlas>>,
-    preview_worker: Option<Arc<Mutex<Preview>>>,
+    request_tx: mpsc::SyncSender<(View, View)>,
+    ready: bool,
     last_prepare: Instant,
     hover: HoverTooltip,
 }
@@ -264,6 +267,13 @@ impl ShareDialog {
     }
 }
 
+#[derive(Clone, Debug)]
+struct MapEntity {
+    pos: [f64; 3],
+    disposition: runtime::EntityDisposition,
+    label: String,
+}
+
 struct State {
     mode: Mode,
     session: u64,
@@ -302,7 +312,13 @@ struct State {
     render_distance: i32,
     lod_distance: Option<i32>,
     last_lod_cfg_check: Instant,
+    entities: Vec<MapEntity>,
+    last_entity_poll: Instant,
     hover: HoverTooltip,
+    settings_scroll_px: f32,
+    settings_ram_dragging: bool,
+    settings_confirm_reset: bool,
+    settings_return_to_map: bool,
 }
 
 impl Default for State {
@@ -345,7 +361,13 @@ impl Default for State {
             render_distance: 12,
             lod_distance: None,
             last_lod_cfg_check: Instant::now() - Duration::from_secs(5),
+            entities: Vec::new(),
+            last_entity_poll: Instant::now() - Duration::from_secs(1),
             hover: HoverTooltip::default(),
+            settings_scroll_px: 0.0,
+            settings_ram_dragging: false,
+            settings_confirm_reset: false,
+            settings_return_to_map: false,
         }
     }
 }
@@ -373,6 +395,7 @@ pub fn on_disconnect() {
     st.sampler.reset();
     st.waypoints.clear();
     st.waypoint_labels.clear();
+    st.entities.clear();
     st.caches.preview = None;
     st.caches.title_open = false;
     st.menu = None;
@@ -390,15 +413,34 @@ pub fn on_resources_reloaded() {
     state().sampler.clear_palette();
 }
 
+pub fn title_overlay_active() -> bool {
+    state().caches.title_open
+}
+
+pub fn open_settings_from_options(host: &mut dyn ClientHost, _controller: &runtime::Controller) {
+    let in_mod_screen = host.playing() && host.mod_screen_open(runtime::MOD_ID);
+    let mut st = state();
+    st.mode = Mode::Settings;
+    st.caches.title_open = !in_mod_screen;
+    st.settings_return_to_map = false;
+    st.settings_scroll_px = 0.0;
+    st.settings_ram_dragging = false;
+    st.settings_confirm_reset = false;
+    st.menu = None;
+    st.info = None;
+    st.share = None;
+    runtime::set_text_input(false);
+    runtime::set_waypoint_background_transparent(false);
+}
+
 pub fn open_cache_manager_from_settings(
     host: &mut dyn ClientHost,
     controller: &runtime::Controller,
 ) {
-    if host.playing() {
-        if host.mod_screen_open(runtime::MOD_ID) {
-            let mut st = state();
-            show_cache_manager(controller, &mut st, false);
-        }
+    if host.playing() && host.mod_screen_open(runtime::MOD_ID) {
+        let mut st = state();
+        st.caches.title_open = false;
+        show_cache_manager(controller, &mut st, false);
     } else {
         let mut st = state();
         show_cache_manager(controller, &mut st, true);
@@ -481,6 +523,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
             st.last_atlas_ptr = 0;
             st.last_minimap_key = (0, 0, 0, 0, 0, false, false);
             st.sampler.reset();
+            st.entities.clear();
             controller.maps.reset(st.session);
             textures::queue_clear();
             sharing::update_world(&world);
@@ -507,14 +550,27 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
             st.lod_distance = read_lod_distance();
         }
 
+        if settings.show_entities {
+            if st.last_entity_poll.elapsed() >= Duration::from_millis(100) {
+                st.last_entity_poll = Instant::now();
+                poll_entities(host, &mut st, &settings);
+            }
+        } else if !st.entities.is_empty() {
+            st.entities.clear();
+        }
+
         if !st.world.is_empty() {
-            // Persist `.mwwr` cache (with pre-shaded zoom overviews) for every world
-            // so RAM stays tight (16–32 MiB) and zoom-out -> zoom-in stays instant.
-            controller.maps.configure(
+            // Local single-player worlds read live chunks from the SDK and unloaded generated
+            // chunks on demand from `.mca`, so they run purely in RAM without `.mwwr` disk caches.
+            // Multiplayer servers keep persistent `.mwwr` caches because there are no local `.mca` files.
+            let is_local_save =
+                st.world.starts_with("save:") || crate::local_save_dir(host).is_some();
+            controller.maps.configure_with_persistence(
                 st.session,
                 &st.world,
                 st.actual_dimension,
                 settings.cache_ram_mib,
+                !is_local_save,
             );
             // Auto-remove reached death waypoints.
             if settings.death_waypoint_auto_remove {
@@ -726,51 +782,74 @@ fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing:
         }
     }
     if let Some(preview) = &mut st.caches.preview {
-        match preview.response.try_recv() {
-            Ok(PreviewUpdate::Ready(dims, pos)) => {
-                if let Some(first) = dims.first() {
-                    preview.dimension = first.dimension;
-                    if let Some(&(_, center)) = first.layers.first() {
-                        preview.camera.snap(center);
+        while let Ok(update) = preview.response.try_recv() {
+            match update {
+                PreviewUpdate::Ready(dims, pos) => {
+                    if let Some(first) = dims.first() {
+                        preview.dimension = first.dimension;
+                        let center = pos
+                            .filter(|p| p.dimension == first.dimension)
+                            .map(|p| [f64::from(p.block[0]), f64::from(p.block[2])])
+                            .or_else(|| first.layers.first().map(|&(_, c)| c));
+                        if let Some(center) = center {
+                            preview.camera.snap(center);
+                        }
+                    }
+                    preview.position = pos;
+                    preview.dimensions = dims;
+                    preview.ready = !preview.dimensions.is_empty();
+                    if preview.dimensions.is_empty() {
+                        preview.error = Some(
+                            tr(
+                                "No saved terrain",
+                                "Нет сохранённого рельефа",
+                                "Aucun terrain enregistré",
+                                "No hay terreno guardado",
+                                "Kein Gelände gespeichert",
+                            )
+                            .into(),
+                        );
+                    } else {
+                        let rect = map_rect(st.last_gui_size[0], st.last_gui_size[1]);
+                        let view = large_view(
+                            0,
+                            preview.dimension,
+                            preview.layer(),
+                            &preview.camera,
+                            rect,
+                        );
+                        let target = large_target_view(
+                            0,
+                            preview.dimension,
+                            preview.layer(),
+                            &preview.camera,
+                            rect,
+                        );
+                        let _ = preview.request_tx.try_send((view, target));
+                        preview.last_prepare = Instant::now();
                     }
                 }
-                preview.position = pos;
-                preview.dimensions = dims;
-                if preview.dimensions.is_empty() {
-                    preview.error = Some(
-                        tr(
-                            "No saved terrain",
-                            "Нет сохранённого рельефа",
-                            "Aucun terrain enregistré",
-                            "No hay terreno guardado",
-                            "Kein Gelände gespeichert",
-                        )
-                        .into(),
-                    );
+                PreviewUpdate::Atlas(atlas) => {
+                    textures::queue_atlas(atlas.clone());
+                    preview.atlas = Some(atlas);
+                }
+                PreviewUpdate::Error(err) => {
+                    preview.error = Some(runtime::localize_message(&err));
                 }
             }
-            Ok(PreviewUpdate::Error(err)) => {
-                preview.error = Some(runtime::localize_message(&err));
-            }
-            _ => {}
         }
         let now = Instant::now();
         preview
             .camera
             .advance((now - preview.last_frame).as_secs_f64().clamp(0.0, 0.25));
         preview.last_frame = now;
-        if let Some(worker) = preview.preview_worker.clone()
-            && preview.last_prepare.elapsed() >= Duration::from_millis(80)
-        {
+        if preview.ready && preview.last_prepare.elapsed() >= Duration::from_millis(50) {
             preview.last_prepare = now;
             let rect = map_rect(st.last_gui_size[0], st.last_gui_size[1]);
             let view = large_view(0, preview.dimension, preview.layer(), &preview.camera, rect);
-            if let Ok(mut w) = worker.lock()
-                && let Ok(atlas) = w.prepare(&view, &view)
-            {
-                textures::queue_atlas(atlas.clone());
-                preview.atlas = Some(atlas);
-            }
+            let target =
+                large_target_view(0, preview.dimension, preview.layer(), &preview.camera, rect);
+            let _ = preview.request_tx.try_send((view, target));
         }
     }
 }
@@ -864,6 +943,11 @@ pub fn draw_minimap(
             settings.round,
             size * 0.5 - 2.0,
         );
+    }
+
+    // Draw living entities inside the minimap.
+    if settings.show_entities && mini_dim == st.actual_dimension {
+        draw_minimap_entities(draw, &st, &settings, inner, center, bpp, sin, cos, radius);
     }
 
     // Draw waypoints inside the minimap.
@@ -981,6 +1065,9 @@ pub fn draw_screen(
                 draw_cache_catalog(draw, &st, screen.mouse, host.local_player().is_some());
             }
         }
+        Mode::Settings => {
+            draw_settings_screen(draw, controller, &mut st, &settings, screen.mouse);
+        }
     }
     if let Some(dialog) = &st.share {
         draw_share(draw, dialog, screen.mouse);
@@ -1029,6 +1116,15 @@ pub fn press(
                 return true;
             }
             if button == 0 {
+                // Check settings shortcut button.
+                if inside(screen.mouse, settings_map_button(width)) {
+                    st.mode = Mode::Settings;
+                    st.settings_return_to_map = true;
+                    st.settings_scroll_px = 0.0;
+                    st.settings_ram_dragging = false;
+                    st.settings_confirm_reset = false;
+                    return true;
+                }
                 // Check cache shortcut button.
                 if inside(screen.mouse, cache_map_button(width)) {
                     show_cache_manager(controller, &mut st, false);
@@ -1048,13 +1144,8 @@ pub fn press(
                 let settings = controller.settings();
                 let dim = effective_dimension(settings.world_dimension, st.actual_dimension);
                 let rect = map_rect(width, height);
-                let view = large_view(
-                    st.session,
-                    dim,
-                    active_layer(dim, st.player_pos[1]),
-                    &st.camera,
-                    rect,
-                );
+                let layer = active_layer(dim, st.player_pos[1]);
+                let view = large_view(st.session, dim, layer, &st.camera, rect);
                 let block = view.block_at(f64::from(screen.mouse[0]), f64::from(screen.mouse[1]));
                 let wp = waypoint_at_screen(
                     &st.waypoints,
@@ -1065,12 +1156,22 @@ pub fn press(
                     screen.mouse,
                     |s| host.text_width(&mod_api::Text::literal(s)).unwrap_or(0) as f32,
                 );
+                let cov = controller.maps.coverage();
+                let (height, height_approximate) = if let Some(w) = wp {
+                    (Some(w.y), false)
+                } else if let Some(h) = cov.detailed_height(dim, layer, block) {
+                    (Some(h + 1), false)
+                } else if let Some(s) = cov.lod_sample(dim, layer, block) {
+                    (Some(s.height + 1), true)
+                } else {
+                    (Some(st.player_pos[1].floor() as i32), true)
+                };
                 st.menu = Some(Menu {
                     at: screen.mouse,
                     block: wp.map_or(block, |w| [w.x, w.z]),
                     dimension: dim,
-                    height: Some(wp.map_or(st.player_pos[1].floor() as i32, |w| w.y)),
-                    height_approximate: wp.is_none(),
+                    height,
+                    height_approximate,
                     waypoint: wp.map(|w| [w.x, w.z]),
                     waypoint_dimension: wp.map(|w| w.dimension),
                 });
@@ -1115,10 +1216,20 @@ pub fn press(
             }
             true
         }
+        Mode::Settings => {
+            settings_press(controller, &mut st, screen.mouse, [width, height], button);
+            true
+        }
     }
 }
 
-pub fn drag(screen: &ScreenView<'_>, title: bool, button: i32, delta: [f32; 2]) -> bool {
+pub fn drag(
+    controller: &runtime::Controller,
+    screen: &ScreenView<'_>,
+    title: bool,
+    button: i32,
+    delta: [f32; 2],
+) -> bool {
     let mut st = state();
     if title && !st.caches.title_open {
         return false;
@@ -1147,6 +1258,18 @@ pub fn drag(screen: &ScreenView<'_>, title: bool, button: i32, delta: [f32; 2]) 
                     screen.rect[3],
                     screen.mouse[1],
                     count,
+                );
+                return true;
+            }
+            false
+        }
+        Mode::Settings => {
+            if st.settings_ram_dragging {
+                settings_update_ram_from_mouse(
+                    controller,
+                    &st,
+                    screen.mouse[0],
+                    [screen.rect[2], screen.rect[3]],
                 );
                 return true;
             }
@@ -1212,6 +1335,11 @@ pub fn scroll(
             }
             true
         }
+        Mode::Settings => {
+            let max = settings_max_scroll(screen.rect[3]);
+            st.settings_scroll_px = (st.settings_scroll_px - delta as f32 * 24.0).clamp(0.0, max);
+            true
+        }
         Mode::Name => false,
     }
 }
@@ -1248,6 +1376,21 @@ pub fn key(
             }
             return true;
         }
+        if st.mode == Mode::Settings {
+            if st.caches.title_open {
+                st.caches.title_open = false;
+                st.settings_confirm_reset = false;
+                st.settings_ram_dragging = false;
+                return true;
+            }
+            if st.settings_return_to_map {
+                st.mode = Mode::Map;
+                st.settings_confirm_reset = false;
+                st.settings_ram_dragging = false;
+                return true;
+            }
+            return false;
+        }
         if st.mode == Mode::Caches {
             if let Some(preview) = &mut st.caches.preview {
                 if preview.form.is_some() {
@@ -1264,6 +1407,7 @@ pub fn key(
                     return true;
                 }
                 st.caches.preview = None;
+                st.last_atlas_ptr = 0;
                 return true;
             }
             if st.caches.title_open {
@@ -1774,6 +1918,42 @@ fn draw_map_screen(
         );
     }
 
+    // Hovered block highlight: crisp empty black square outline when zoomed in enough
+    // to target individual blocks (or whenever a context menu is pinned to a block).
+    let highlight_block = st.menu.map(|m| (m.block, true)).or_else(|| {
+        inside(mouse, rect).then(|| {
+            (
+                view.block_at(f64::from(mouse[0]), f64::from(mouse[1])),
+                false,
+            )
+        })
+    });
+    if let Some((hb, forced)) = highlight_block {
+        let p0 = view.screen_at([f64::from(hb[0]), f64::from(hb[1])]);
+        let p1 = view.screen_at([f64::from(hb[0]) + 1.0, f64::from(hb[1]) + 1.0]);
+        let raw_w = (p1[0] - p0[0]).abs() as f32;
+        let raw_h = (p1[1] - p0[1]).abs() as f32;
+        if forced || raw_w >= 0.75 {
+            let bw = if raw_w >= 3.0 { raw_w.round() } else { 3.0 };
+            let bh = if raw_h >= 3.0 { raw_h.round() } else { 3.0 };
+            let cx = ((p0[0] + p1[0]) * 0.5) as f32;
+            let cy = ((p0[1] + p1[1]) * 0.5) as f32;
+            let bx = (cx - bw * 0.5).round();
+            let by = (cy - bh * 0.5).round();
+            if bx + bw >= rect[0]
+                && by + bh >= rect[1]
+                && bx <= rect[0] + rect[2]
+                && by <= rect[1] + rect[3]
+            {
+                let black = 0xff000000;
+                draw.fill([bx, by, bw, 1.0], black);
+                draw.fill([bx, by + bh - 1.0, bw, 1.0], black);
+                draw.fill([bx, by, 1.0, bh], black);
+                draw.fill([bx + bw - 1.0, by, 1.0, bh], black);
+            }
+        }
+    }
+
     // Portals on map.
     for (pdim, at, kind) in controller.maps.portals() {
         if pdim != dim {
@@ -1784,6 +1964,11 @@ fn draw_map_screen(
         if inside(pt, rect) {
             let _ = appearance::portal_marker(draw, kind, pt);
         }
+    }
+
+    // Living entities on map (diamonds with optional height arrow & text label).
+    if settings.show_entities && dim == st.actual_dimension {
+        draw_world_map_entities(draw, &st, &settings, &view, rect);
     }
 
     // Waypoints on map (with smooth frame-rate-independent pill expansion on hover).
@@ -1859,7 +2044,22 @@ fn draw_map_screen(
         );
     }
 
-    // Map caches shortcut button.
+    // Settings and Map caches shortcut buttons.
+    let settings_btn = settings_map_button(sw);
+    draw_text_button(
+        draw,
+        settings_btn,
+        tr(
+            "Settings",
+            "Настройки",
+            "Réglages",
+            "Ajustes",
+            "Einstellungen",
+        ),
+        mouse,
+        true,
+        false,
+    );
     let cache_btn = cache_map_button(sw);
     let cache_label = if controller.maps.needs_upgrade(&st.world) || st.caches.attention {
         tr(
@@ -1890,7 +2090,24 @@ fn draw_map_screen(
         u32::MAX,
     );
     let block = view.block_at(f64::from(mouse[0]), f64::from(mouse[1]));
-    let coords = format!("X {}  Z {}", block[0], block[1]);
+    if inside(mouse, rect) {
+        controller.maps.inspect(st.session, dim, layer, block);
+    }
+    let cov = controller.maps.coverage();
+    let detailed_h = cov.detailed_height(dim, layer, block);
+    let lod_sample = cov.lod_sample(dim, layer, block);
+    let has_detailed = cov.detailed_at(dim, layer, block) || detailed_h.is_some();
+    let hover_chunk = [block[0].div_euclid(16), block[1].div_euclid(16)];
+    let chunk_loading = !has_detailed && st.sampler.is_chunk_loading(dim, layer, hover_chunk);
+
+    let y_part = if let Some(h) = detailed_h {
+        format!("Y {h}")
+    } else if let Some(s) = &lod_sample {
+        format!("Y ≈{}", s.height)
+    } else {
+        "Y —".to_owned()
+    };
+    let coords = format!("X {}  {y_part}  Z {}", block[0], block[1]);
     let nether = if dim == Dimension::Overworld {
         format!(
             "  Nether: {} {}",
@@ -1915,16 +2132,13 @@ fn draw_map_screen(
         0xffa8d4ff,
         true,
     );
-    if inside(mouse, rect) {
-        controller.maps.inspect(st.session, dim, layer, block);
-    }
-    let cov = controller.maps.coverage();
     let biome_id = cov
         .detailed_biome(dim, layer, block)
         .map(|b| b.to_string())
         .or_else(|| {
-            cov.lod_sample(dim, layer, block)
-                .and_then(|s| s.biome.map(|b| b.to_string()))
+            lod_sample
+                .as_ref()
+                .and_then(|s| s.biome.as_ref().map(|b| b.to_string()))
         })
         .or_else(|| {
             host.local_player()
@@ -1942,12 +2156,30 @@ fn draw_map_screen(
         || tr("Biome: —", "биом: —", "Biome : —", "Bioma: —", "Biom: —").to_owned(),
         |id| localized_biome(host, id),
     );
-    draw.text(
-        &biome_text,
-        [footer[0] + 26.0, footer[1] + 21.0],
-        0xffffffff,
-        true,
-    );
+    let biome_x = footer[0] + 26.0;
+    let biome_y = footer[1] + 21.0;
+    draw.text(&biome_text, [biome_x, biome_y], 0xffffffff, true);
+    let mut status_x = biome_x + draw.text_width(&biome_text) + 10.0;
+    if !has_detailed && let Some(s) = &lod_sample {
+        let stride = 1_u32 << s.key.level.min(20);
+        let lod_tag = format!(
+            "{} L{} ({stride}×{stride})",
+            tr("LOD", "ЛОД", "LOD", "LOD", "LOD"),
+            s.key.level,
+        );
+        draw.text(&lod_tag, [status_x.round(), biome_y], 0xffffd24a, true);
+        status_x += draw.text_width(&lod_tag) + 10.0;
+    }
+    if chunk_loading {
+        let loading_tag = tr(
+            "Loading chunk…",
+            "Загрузка чанка…",
+            "Chargement du chunk…",
+            "Cargando chunk…",
+            "Chunk wird geladen…",
+        );
+        draw.text(&loading_tag, [status_x.round(), biome_y], 0xff7cd4ff, true);
+    }
 
     // Performance overlay (optional toggle in Mod Settings).
     if settings.performance_panel {
@@ -1974,6 +2206,23 @@ fn budget_bar_color(ratio: f32) -> u32 {
     }
 }
 
+fn ram_bar_segments(bar_w: f32, limit: usize, parts: [usize; 3]) -> [(f32, f32); 3] {
+    let denom = limit.max(1) as f32;
+    let mut cursor = 0.0_f32;
+    let mut out = [(0.0_f32, 0.0_f32); 3];
+    for (slot, bytes) in out.iter_mut().zip(parts) {
+        if bytes == 0 || cursor >= bar_w {
+            *slot = (cursor, 0.0);
+            continue;
+        }
+        let raw_w = (bar_w * (bytes as f32 / denom)).max(1.0);
+        let w = raw_w.min((bar_w - cursor).max(0.0));
+        *slot = (cursor, w);
+        cursor += w;
+    }
+    out
+}
+
 fn draw_performance_panel(
     draw: &mut dyn DrawContext,
     controller: &runtime::Controller,
@@ -1992,10 +2241,45 @@ fn draw_performance_panel(
     } else {
         usize::from(settings.cache_ram_mib.clamp(16, 512)) * 1024 * 1024
     };
-    let ram_used_mib = map_stats.ram_bytes as f64 / mib;
+    let ram_hot_bytes = map_stats.ram_bytes;
+    let ram_read_bytes = map_stats.read_cache_bytes;
+    let ram_pending_bytes = map_stats.pending_bytes;
+    let ram_total_bytes = ram_hot_bytes
+        .saturating_add(ram_read_bytes)
+        .saturating_add(ram_pending_bytes);
+    let ram_used_mib = ram_total_bytes as f64 / mib;
     let ram_limit_mib = ram_limit_bytes as f64 / mib;
     let overview_mib = map_stats.overview_bytes as f64 / mib;
-    let ram_ratio = (map_stats.ram_bytes as f32 / ram_limit_bytes.max(1) as f32).clamp(0.0, 1.0);
+
+    const RAM_COLOR_HOT: u32 = 0xff4fc3f7;
+    const RAM_COLOR_READ: u32 = 0xff66bb6a;
+    const RAM_COLOR_PENDING: u32 = 0xffffb74d;
+    let ram_legend = [
+        (
+            RAM_COLOR_HOT,
+            format!(
+                "{} {:.1}",
+                tr("Tiles", "Тайлы", "Tuiles", "Celdas", "Kacheln"),
+                ram_hot_bytes as f64 / mib,
+            ),
+        ),
+        (
+            RAM_COLOR_READ,
+            format!(
+                "{} {:.1}",
+                tr("Disk", "Диск", "Disque", "Disco", "Disk"),
+                ram_read_bytes as f64 / mib,
+            ),
+        ),
+        (
+            RAM_COLOR_PENDING,
+            format!(
+                "{} {:.1}",
+                tr("Buf", "Буф", "Tampon", "Búf", "Puf"),
+                ram_pending_bytes as f64 / mib,
+            ),
+        ),
+    ];
 
     let vram_used_mib = tex_stats.vram_used_bytes as f64 / mib;
     let vram_limit_mib = tex_stats.vram_limit_bytes.max(1) as f64 / mib;
@@ -2059,13 +2343,23 @@ fn draw_performance_panel(
         worker_line.as_str(),
         terrain_line.as_str(),
     ];
+    let legend_count = if map_stats.persistent_backing { 3 } else { 1 };
+    let ram_legend_slice = &ram_legend[..legend_count];
+    let legend_w: f32 = ram_legend_slice
+        .iter()
+        .enumerate()
+        .map(|(idx, (_, label))| {
+            let gap = if idx == 0 { 0.0 } else { 7.0 };
+            gap + 5.0 + 3.0 + draw.text_width(label)
+        })
+        .sum();
     let max_text_w = all_lines
         .iter()
         .map(|line| draw.text_width(line))
-        .fold(168.0_f32, f32::max);
+        .fold(168.0_f32.max(legend_w), f32::max);
     let pad = 6.0;
     let pw = (max_text_w + pad * 2.0).min((screen[0] - 12.0).max(120.0));
-    let ph = 86.0;
+    let ph = 97.0;
     let px = origin[0].clamp(4.0, (screen[0] - pw - 4.0).max(4.0));
     let py = origin[1].clamp(4.0, (screen[1] - ph - 4.0).max(4.0));
 
@@ -2088,12 +2382,33 @@ fn draw_performance_panel(
         true,
     );
     y += 9.5;
-    draw.fill([px + pad, y, bar_w, 3.0], 0xff252c36);
-    draw.fill(
-        [px + pad, y, (bar_w * ram_ratio).max(1.0), 3.0],
-        budget_bar_color(ram_ratio),
+    draw.fill([px + pad, y, bar_w, 4.0], 0xff252c36);
+    let ram_segs = ram_bar_segments(
+        bar_w,
+        ram_limit_bytes,
+        [ram_hot_bytes, ram_read_bytes, ram_pending_bytes],
     );
-    y += 6.0;
+    for ((offset, width), (color, _)) in ram_segs.into_iter().zip(&ram_legend) {
+        if width > 0.0 {
+            draw.fill([px + pad + offset, y, width, 4.0], *color);
+        }
+    }
+    y += 5.5;
+    let mut lx = px + pad;
+    let max_lx = px + pad + bar_w;
+    for (idx, (color, label)) in ram_legend_slice.iter().enumerate() {
+        if idx > 0 {
+            lx += 7.0;
+        }
+        let item_w = 5.0 + 3.0 + draw.text_width(label);
+        if lx + item_w > max_lx + 1.0 {
+            break;
+        }
+        draw.fill([lx, y + 1.5, 5.0, 5.0], *color);
+        draw.text(label, [lx + 8.0, y], 0xffcfd9e3, true);
+        lx += item_w;
+    }
+    y += 10.5;
 
     draw.text(
         &fit_text(&vram_line, bar_w, |s| draw.text_width(s)),
@@ -3163,25 +3478,22 @@ fn handle_menu_click(
                         .iter()
                         .find(|w| w.dimension == dim && w.x == wx && w.z == wz)
                 {
-                    (
-                        f64::from(wp.x) + 0.5,
-                        f64::from(wp.y),
-                        f64::from(wp.z) + 0.5,
-                    )
+                    (f64::from(wp.x) + 0.5, wp.y, f64::from(wp.z) + 0.5)
                 } else {
                     (
                         f64::from(menu.block[0]) + 0.5,
-                        f64::from(menu.height.unwrap_or(64)),
+                        menu.height
+                            .unwrap_or_else(|| st.player_pos[1].floor() as i32),
                         f64::from(menu.block[1]) + 0.5,
                     )
                 };
                 let cmd = if menu.dimension != st.actual_dimension {
                     format!(
-                        "/execute in {} run tp @s {tx} {ty} {tz}",
+                        "/execute in {} run tp @s {tx:.1} {ty} {tz:.1}",
                         menu.dimension.id()
                     )
                 } else {
-                    format!("/tp @s {tx} {ty} {tz}")
+                    format!("/tp @s {tx:.1} {ty} {tz:.1}")
                 };
                 st.pending_teleport = Some(cmd);
             }
@@ -3455,20 +3767,42 @@ fn open_preview(
         return;
     };
     let (tx, rx) = mpsc::channel();
+    let (req_tx, req_rx) = mpsc::sync_channel::<(View, View)>(1);
     let waypoints = controller.waypoints(&world);
     let labels = runtime::waypoint_labels(&waypoints, controller.settings().waypoint_letters);
     let preview_world = world.clone();
     let preview_file = file.clone();
-    let _ = thread::spawn(
-        move || match Preview::open(&dir, &preview_file, &preview_world) {
-            Ok(preview) => {
-                let _ = tx.send(PreviewUpdate::Ready(preview.dimensions, preview.position));
+    let _ = thread::Builder::new()
+        .name("mwwr-cache-preview".into())
+        .spawn(move || {
+            let mut preview = match Preview::open(&dir, &preview_file, &preview_world) {
+                Ok(preview) => preview,
+                Err(e) => {
+                    let _ = tx.send(PreviewUpdate::Error(e.to_string()));
+                    return;
+                }
+            };
+            let dims = std::mem::take(&mut preview.dimensions);
+            let pos = preview.position;
+            if tx.send(PreviewUpdate::Ready(dims, pos)).is_err() {
+                return;
             }
-            Err(e) => {
-                let _ = tx.send(PreviewUpdate::Error(e.to_string()));
+            while let Ok(mut latest) = req_rx.recv() {
+                while let Ok(newer) = req_rx.try_recv() {
+                    latest = newer;
+                }
+                match preview.prepare(&latest.0, &latest.1) {
+                    Ok(atlas) => {
+                        if tx.send(PreviewUpdate::Atlas(atlas)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(PreviewUpdate::Error(e.to_string()));
+                    }
+                }
             }
-        },
-    );
+        });
     st.caches.preview = Some(CachePreview {
         file,
         world,
@@ -3488,7 +3822,8 @@ fn open_preview(
         form: None,
         error: None,
         atlas: None,
-        preview_worker: None,
+        request_tx: req_tx,
+        ready: false,
         last_prepare: Instant::now(),
         hover: HoverTooltip::default(),
     });
@@ -3674,6 +4009,11 @@ fn tab_rect(width: f32, index: usize) -> [f32; 4] {
 
 fn cache_map_button(width: f32) -> [f32; 4] {
     [(width - 144.0).max(8.0), 8.0, 136.0, 18.0]
+}
+
+fn settings_map_button(width: f32) -> [f32; 4] {
+    let cache = cache_map_button(width);
+    [(cache[0] - 88.0).max(8.0), 8.0, 84.0, 18.0]
 }
 
 fn waypoint_visible_rows(height: f32) -> usize {
@@ -4034,6 +4374,239 @@ fn waypoint_pill_layout(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn entity_color(settings: &Settings, disposition: runtime::EntityDisposition) -> u32 {
+    match disposition {
+        runtime::EntityDisposition::Hostile => settings.entity_hostile_color.argb(),
+        runtime::EntityDisposition::Neutral => settings.entity_neutral_color.argb(),
+        runtime::EntityDisposition::Passive => settings.entity_passive_color.argb(),
+    }
+}
+
+fn arrow_contrast_color(argb: u32) -> u32 {
+    let r = ((argb >> 16) & 0xff) as u32;
+    let g = ((argb >> 8) & 0xff) as u32;
+    let b = (argb & 0xff) as u32;
+    // Perceived luminance: use dark ink on bright fills and white ink on dark fills.
+    let luma = r * 299 + g * 587 + b * 114;
+    if luma >= 145_000 {
+        0xff0e1218
+    } else {
+        0xffffffff
+    }
+}
+
+fn format_entity_fallback_name(id: &str) -> String {
+    let bare = id.split_once(':').map_or(id, |(_, name)| name);
+    let mut out = String::with_capacity(bare.len());
+    for (idx, word) in bare.split('_').enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            for up in first.to_uppercase() {
+                out.push(up);
+            }
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
+fn is_misc_living_mob(id: &str) -> bool {
+    let bare = id.strip_prefix("minecraft:").unwrap_or(id);
+    matches!(
+        bare,
+        "villager" | "wandering_trader" | "iron_golem" | "snow_golem" | "allay" | "happy_ghast"
+    )
+}
+
+fn poll_entities(host: &dyn ClientHost, st: &mut State, settings: &Settings) {
+    const MAX_MAP_ENTITIES: usize = 256;
+    const ENTITY_SEARCH_RADIUS: f64 = 256.0;
+    st.entities.clear();
+    let Some(level) = host.client_session().client_level() else {
+        return;
+    };
+    let min = [
+        st.player_pos[0] - ENTITY_SEARCH_RADIUS,
+        -128.0,
+        st.player_pos[2] - ENTITY_SEARCH_RADIUS,
+    ];
+    let max = [
+        st.player_pos[0] + ENTITY_SEARCH_RADIUS,
+        384.0,
+        st.player_pos[2] + ENTITY_SEARCH_RADIUS,
+    ];
+    let Some(all) = level.entities_in(host, min, max) else {
+        return;
+    };
+    let local_entity = host.local_player().map(|p| p.entity());
+    let mut found: Vec<(f64, MapEntity)> = Vec::new();
+    for entity in all {
+        if Some(entity) == local_entity {
+            continue;
+        }
+        let Some(pos) = entity.position(host) else {
+            continue;
+        };
+        let Some(kind) = entity.kind(host) else {
+            continue;
+        };
+        let id = kind.id(host);
+        let category = kind.category(host);
+        let is_mob = category.is_some_and(|cat| cat != mod_api::MobCategory::Misc)
+            || is_misc_living_mob(&id);
+        if !is_mob {
+            continue;
+        }
+        let is_enemy =
+            host.entity_type_is_enemy(&id) || category == Some(mod_api::MobCategory::Monster);
+        let Some(disposition) = runtime::classify_mob(&id, is_enemy) else {
+            continue;
+        };
+        let label = if settings.entity_labels {
+            entity
+                .name(host)
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| format_entity_fallback_name(&id))
+        } else {
+            String::new()
+        };
+        let dx = pos[0] - st.player_pos[0];
+        let dz = pos[2] - st.player_pos[2];
+        found.push((
+            dx * dx + dz * dz,
+            MapEntity {
+                pos,
+                disposition,
+                label,
+            },
+        ));
+    }
+    if found.len() > MAX_MAP_ENTITIES {
+        found.select_nth_unstable_by(MAX_MAP_ENTITIES, |a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        found.truncate(MAX_MAP_ENTITIES);
+    }
+    st.entities.extend(found.into_iter().map(|(_, e)| e));
+}
+
+/// Draws a crisp 9×9 diamond marker with a 1px dark outline and an interior
+/// up/down arrow when the entity's Y differs from the player by more than 4 blocks.
+fn draw_entity_diamond(
+    draw: &mut dyn DrawContext,
+    at: [f32; 2],
+    fill: u32,
+    elevation: runtime::EntityElevation,
+) {
+    let cx = at[0].round();
+    let cy = at[1].round();
+    let border = 0xe60a0d12;
+    for dy in -4_i32..=4 {
+        let hw = (4 - dy.abs()) as f32;
+        draw.fill([cx - hw, cy + dy as f32, hw * 2.0 + 1.0, 1.0], border);
+    }
+    for dy in -3_i32..=3 {
+        let hw = (3 - dy.abs()) as f32;
+        draw.fill([cx - hw, cy + dy as f32, hw * 2.0 + 1.0, 1.0], fill);
+    }
+    let arrow = arrow_contrast_color(fill);
+    match elevation {
+        runtime::EntityElevation::Above => {
+            draw.fill([cx, cy - 2.0, 1.0, 1.0], arrow);
+            draw.fill([cx - 1.0, cy - 1.0, 3.0, 1.0], arrow);
+            draw.fill([cx, cy, 1.0, 3.0], arrow);
+        }
+        runtime::EntityElevation::Below => {
+            draw.fill([cx, cy - 2.0, 1.0, 3.0], arrow);
+            draw.fill([cx - 1.0, cy + 1.0, 3.0, 1.0], arrow);
+            draw.fill([cx, cy + 2.0, 1.0, 1.0], arrow);
+        }
+        runtime::EntityElevation::Same => {}
+    }
+}
+
+fn draw_entity_label(draw: &mut dyn DrawContext, at: [f32; 2], label: &str, clip: [f32; 4]) {
+    if label.is_empty() {
+        return;
+    }
+    let tw = draw.text_width(label);
+    let bw = tw + 4.0;
+    let bh = 9.0;
+    let bx = (at[0].round() - bw * 0.5).round();
+    let by = at[1].round() + 6.0;
+    if bx < clip[0] || by < clip[1] || bx + bw > clip[0] + clip[2] || by + bh > clip[1] + clip[3] {
+        return;
+    }
+    draw.fill([bx, by, bw, bh], 0xb810141a);
+    draw.text(label, [bx + 2.0, by + 0.5], 0xffeef3f8, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_minimap_entities(
+    draw: &mut dyn DrawContext,
+    st: &State,
+    settings: &Settings,
+    inner: [f32; 4],
+    center: [f32; 2],
+    bpp: f64,
+    sin: f64,
+    cos: f64,
+    radius: f32,
+) {
+    let player_y = st.player_pos[1];
+    for entity in &st.entities {
+        let dx = (entity.pos[0] - st.player_pos[0]) / bpp;
+        let dz = (entity.pos[2] - st.player_pos[2]) / bpp;
+        let sx = dx * cos + dz * sin;
+        let sy = -dx * sin + dz * cos;
+        if settings.round {
+            if sx * sx + sy * sy > f64::from(radius * radius) {
+                continue;
+            }
+        } else if sx.abs() > f64::from(radius) || sy.abs() > f64::from(radius) {
+            continue;
+        }
+        let pt = [
+            (center[0] + sx as f32).round(),
+            (center[1] + sy as f32).round(),
+        ];
+        let color = entity_color(settings, entity.disposition);
+        let elev = runtime::entity_elevation(entity.pos[1], player_y);
+        draw_entity_diamond(draw, pt, color, elev);
+        if settings.entity_labels {
+            draw_entity_label(draw, pt, &entity.label, inner);
+        }
+    }
+}
+
+fn draw_world_map_entities(
+    draw: &mut dyn DrawContext,
+    st: &State,
+    settings: &Settings,
+    view: &View,
+    rect: [f32; 4],
+) {
+    let player_y = st.player_pos[1];
+    let bpp = view.span[0] / view.width.max(1) as f64;
+    let show_labels = settings.entity_labels && bpp <= 4.0;
+    for entity in &st.entities {
+        let sp = view.screen_at([entity.pos[0], entity.pos[2]]);
+        let pt = [sp[0] as f32, sp[1] as f32];
+        if !inside(pt, rect) {
+            continue;
+        }
+        let color = entity_color(settings, entity.disposition);
+        let elev = runtime::entity_elevation(entity.pos[1], player_y);
+        draw_entity_diamond(draw, pt, color, elev);
+        if show_labels {
+            draw_entity_label(draw, pt, &entity.label, rect);
+        }
+    }
+}
+
 fn draw_map_waypoints(
     draw: &mut dyn DrawContext,
     hover: &mut HoverTooltip,
@@ -4545,6 +5118,693 @@ fn fit_text(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String
     out
 }
 
+// ---------------------------------------------------------------------------
+// Refactored 2-column themed Mod Settings UI with visual color selector
+// ---------------------------------------------------------------------------
+
+const SETTINGS_HEADER_H: f32 = 32.0;
+const SETTINGS_FOOTER_H: f32 = 36.0;
+const SETTINGS_SECTION_H: f32 = 20.0;
+const SETTINGS_BTN_H: f32 = 20.0;
+const SETTINGS_BTN_PITCH: f32 = 24.0;
+const SETTINGS_COLOR_H: f32 = 24.0;
+const SETTINGS_COLOR_PITCH: f32 = 28.0;
+const SETTINGS_SLIDER_H: f32 = 22.0;
+const SETTINGS_SECTION_GAP: f32 = 10.0;
+
+struct SettingsSection {
+    title: &'static str,
+    header_y: f32,
+}
+
+struct SettingsButtonItem {
+    button_id: usize,
+    rect: [f32; 4],
+}
+
+struct SettingsColorRow {
+    button_id: usize,
+    label: &'static str,
+    row_rect: [f32; 4],
+    swatches: [[f32; 4]; 8],
+}
+
+struct SettingsLayout {
+    content_x: f32,
+    content_w: f32,
+    total_height: f32,
+    sections: Vec<SettingsSection>,
+    buttons: Vec<SettingsButtonItem>,
+    colors: Vec<SettingsColorRow>,
+    ram_slider: [f32; 4],
+}
+
+fn settings_layout(sw: f32, scroll_px: f32) -> SettingsLayout {
+    let content_w = (sw - 40.0).clamp(260.0, 560.0).floor();
+    let content_x = ((sw - content_w) * 0.5).floor();
+    let col_gap = 8.0;
+    let col_w = ((content_w - col_gap) * 0.5).floor();
+
+    let mut sections = Vec::with_capacity(4);
+    let mut buttons = Vec::with_capacity(26);
+    let mut colors = Vec::with_capacity(3);
+
+    let mut y = 8.0_f32;
+
+    let push_grid = |title: &'static str,
+                     ids: &[usize],
+                     sections: &mut Vec<SettingsSection>,
+                     buttons: &mut Vec<SettingsButtonItem>,
+                     y: &mut f32| {
+        sections.push(SettingsSection {
+            title,
+            header_y: SETTINGS_HEADER_H + *y - scroll_px,
+        });
+        *y += SETTINGS_SECTION_H + 4.0;
+        for (idx, &id) in ids.iter().enumerate() {
+            let col = idx % 2;
+            let row = idx / 2;
+            let bx = content_x + if col == 0 { 0.0 } else { col_w + col_gap };
+            let by = SETTINGS_HEADER_H + *y + row as f32 * SETTINGS_BTN_PITCH - scroll_px;
+            buttons.push(SettingsButtonItem {
+                button_id: id,
+                rect: [bx, by, col_w, SETTINGS_BTN_H],
+            });
+        }
+        let rows = ids.len().div_ceil(2);
+        *y += rows as f32 * SETTINGS_BTN_PITCH;
+    };
+
+    // 1. Minimap
+    push_grid(
+        tr("Minimap", "Миникарта", "Minicarte", "Minimapa", "Minikarte"),
+        &[0, 1, 2, 3, 4, 5, 15, 16, 7, 21, 22, 23],
+        &mut sections,
+        &mut buttons,
+        &mut y,
+    );
+    y += SETTINGS_SECTION_GAP;
+
+    // 2. Entities & visual color selector
+    push_grid(
+        tr("Entities", "Существа", "Entités", "Entidades", "Kreaturen"),
+        &[26, 27],
+        &mut sections,
+        &mut buttons,
+        &mut y,
+    );
+    let swatch_size = 18.0_f32;
+    let swatch_gap = 4.0_f32;
+    let swatches_total_w = 8.0 * swatch_size + 7.0 * swatch_gap;
+    let swatch_start_x = (content_x + content_w - swatches_total_w - 6.0).max(content_x + 110.0);
+    for (button_id, label) in [
+        (
+            28,
+            tr("Hostile", "Враждебные", "Hostiles", "Hostiles", "Feindlich"),
+        ),
+        (
+            29,
+            tr("Neutral", "Нейтральные", "Neutres", "Neutrales", "Neutral"),
+        ),
+        (
+            30,
+            tr("Passive", "Мирные", "Passives", "Pacíficas", "Friedlich"),
+        ),
+    ] {
+        let ry = SETTINGS_HEADER_H + y - scroll_px;
+        let row_rect = [content_x, ry, content_w, SETTINGS_COLOR_H];
+        let mut swatches = [[0.0_f32; 4]; 8];
+        for (i, sw_rect) in swatches.iter_mut().enumerate() {
+            *sw_rect = [
+                swatch_start_x + i as f32 * (swatch_size + swatch_gap),
+                ry + ((SETTINGS_COLOR_H - swatch_size) * 0.5).floor(),
+                swatch_size,
+                swatch_size,
+            ];
+        }
+        colors.push(SettingsColorRow {
+            button_id,
+            label,
+            row_rect,
+            swatches,
+        });
+        y += SETTINGS_COLOR_PITCH;
+    }
+    y += SETTINGS_SECTION_GAP;
+
+    // 3. Waypoints
+    push_grid(
+        tr(
+            "Waypoints",
+            "Вейпоинты",
+            "Repères",
+            "Marcadores",
+            "Wegpunkte",
+        ),
+        &[13, 14, 17, 20, 11, 12],
+        &mut sections,
+        &mut buttons,
+        &mut y,
+    );
+    y += SETTINGS_SECTION_GAP;
+
+    // 4. World Map & Performance
+    push_grid(
+        tr(
+            "World map & performance",
+            "Карта мира и производительность",
+            "Carte du monde et performances",
+            "Mapa del mundo y rendimiento",
+            "Weltkarte & Leistung",
+        ),
+        &[8, 9, 10, 24, 25],
+        &mut sections,
+        &mut buttons,
+        &mut y,
+    );
+    y += 2.0;
+    let ram_slider = [
+        content_x,
+        SETTINGS_HEADER_H + y - scroll_px,
+        content_w,
+        SETTINGS_SLIDER_H,
+    ];
+    y += SETTINGS_SLIDER_H + 12.0;
+
+    SettingsLayout {
+        content_x,
+        content_w,
+        total_height: y,
+        sections,
+        buttons,
+        colors,
+        ram_slider,
+    }
+}
+
+fn settings_max_scroll(sh: f32) -> f32 {
+    let viewport_h = (sh - SETTINGS_HEADER_H - SETTINGS_FOOTER_H).max(1.0);
+    let total = settings_layout(600.0, 0.0).total_height;
+    (total - viewport_h).max(0.0)
+}
+
+fn settings_footer_buttons(sw: f32, sh: f32) -> [[f32; 4]; 3] {
+    let y = sh - 27.0;
+    let gap = 8.0;
+    let total_w = (sw - 32.0).clamp(260.0, 480.0);
+    let w = ((total_w - gap * 2.0) / 3.0).floor();
+    let x0 = ((sw - (w * 3.0 + gap * 2.0)) * 0.5).floor();
+    [
+        [x0, y, w, 20.0],
+        [x0 + w + gap, y, w, 20.0],
+        [x0 + (w + gap) * 2.0, y, w, 20.0],
+    ]
+}
+
+fn settings_button_text(
+    controller: &runtime::Controller,
+    settings: &Settings,
+    id: usize,
+) -> String {
+    let labels = controller.labels();
+    if let Some(lbl) = labels.get(id) {
+        return lbl.clone();
+    }
+    let val = settings.option_label(id).unwrap_or_default();
+    let name = match id {
+        20 => tr(
+            "Waypoint letters",
+            "Буквы вейпоинтов",
+            "Lettres des repères",
+            "Letras de marcadores",
+            "Wegpunkt-Buchstaben",
+        ),
+        21 => tr(
+            "Player marker",
+            "Маркер игрока",
+            "Marqueur du joueur",
+            "Marcador del jugador",
+            "Spielermarker",
+        ),
+        22 => tr(
+            "Arrow style",
+            "Стиль стрелы",
+            "Style de flèche",
+            "Estilo de flecha",
+            "Pfeilstil",
+        ),
+        23 => tr(
+            "Spear style",
+            "Стиль копья",
+            "Style de lance",
+            "Estilo de lanza",
+            "Speerstil",
+        ),
+        24 => tr(
+            "Performance panel",
+            "Панель производительности",
+            "Panneau de performance",
+            "Panel de rendimiento",
+            "Leistungsanzeige",
+        ),
+        25 => tr(
+            "Chunk & LOD borders",
+            "Границы чанков и LOD",
+            "Limites chunks/LOD",
+            "Bordes chunks/LOD",
+            "Chunk-/LOD-Grenzen",
+        ),
+        26 => tr(
+            "Show entities",
+            "Показывать существ",
+            "Afficher les entités",
+            "Mostrar entidades",
+            "Kreaturen anzeigen",
+        ),
+        27 => tr(
+            "Entity labels",
+            "Подписи существ",
+            "Noms des entités",
+            "Nombres de entidades",
+            "Kreaturnamen",
+        ),
+        _ => "",
+    };
+    format!("{name}: {val}")
+}
+
+fn select_entity_color(
+    controller: &runtime::Controller,
+    button: usize,
+    color: runtime::minimap::EntityColor,
+) {
+    if let Some(idx) = Settings::options(button).iter().position(|s| match button {
+        28 => s.entity_hostile_color == color,
+        29 => s.entity_neutral_color == color,
+        30 => s.entity_passive_color == color,
+        _ => false,
+    }) {
+        controller.change_option(button, idx);
+    }
+}
+
+fn draw_text_button(
+    draw: &mut dyn DrawContext,
+    rect: [f32; 4],
+    label: &str,
+    mouse: [f32; 2],
+    enabled: bool,
+    selected: bool,
+) {
+    let hovered = enabled && inside(mouse, rect);
+    button_background(draw, rect, enabled, hovered || selected);
+    let max_w = (rect[2] - 10.0).max(8.0);
+    let fitted = fit_text(label, max_w, |s| draw.text_width(s));
+    let tw = draw.text_width(&fitted);
+    let tx = rect[0] + ((rect[2] - tw) * 0.5).max(5.0);
+    let ty = rect[1] + ((rect[3] - 8.0) * 0.5).floor();
+    let color = if !enabled {
+        0xffa0a0a0
+    } else if hovered || selected {
+        0xffffffa0
+    } else {
+        0xffffffff
+    };
+    draw.text(&fitted, [tx, ty], color, true);
+}
+
+fn draw_settings_screen(
+    draw: &mut dyn DrawContext,
+    controller: &runtime::Controller,
+    st: &mut State,
+    settings: &Settings,
+    mouse: [f32; 2],
+) {
+    let [sw, sh] = draw.size();
+    let max_scroll = settings_max_scroll(sh);
+    st.settings_scroll_px = st.settings_scroll_px.clamp(0.0, max_scroll);
+    let layout = settings_layout(sw, st.settings_scroll_px);
+
+    // Full backdrop
+    draw.draw_menu_background([0.0, 0.0, sw, sh], false);
+    draw.fill(
+        [
+            0.0,
+            SETTINGS_HEADER_H,
+            sw,
+            sh - SETTINGS_HEADER_H - SETTINGS_FOOTER_H,
+        ],
+        0x55000000,
+    );
+
+    // Scrollable body
+    let viewport = [
+        0.0,
+        SETTINGS_HEADER_H,
+        sw,
+        (sh - SETTINGS_HEADER_H - SETTINGS_FOOTER_H).max(1.0),
+    ];
+    let clipped = draw.push_clip(viewport).is_ok();
+    let mouse_in_body = inside(mouse, viewport);
+
+    // Section headers
+    for sec in &layout.sections {
+        if sec.header_y + SETTINGS_SECTION_H < SETTINGS_HEADER_H
+            || sec.header_y > sh - SETTINGS_FOOTER_H
+        {
+            continue;
+        }
+        draw.text(
+            sec.title,
+            [layout.content_x + 2.0, sec.header_y + 6.0],
+            CHUNK_ACCENT,
+            true,
+        );
+        draw.fill(
+            [
+                layout.content_x,
+                sec.header_y + SETTINGS_SECTION_H - 1.0,
+                layout.content_w,
+                1.0,
+            ],
+            0x55ffffff,
+        );
+    }
+
+    // 2-column buttons
+    let body_mouse = if mouse_in_body { mouse } else { [-1.0, -1.0] };
+    for item in &layout.buttons {
+        if item.rect[1] + item.rect[3] < SETTINGS_HEADER_H || item.rect[1] > sh - SETTINGS_FOOTER_H
+        {
+            continue;
+        }
+        let label = settings_button_text(controller, settings, item.button_id);
+        draw_text_button(draw, item.rect, &label, body_mouse, true, false);
+    }
+
+    // Visual entity color selector rows
+    for row in &layout.colors {
+        if row.row_rect[1] + row.row_rect[3] < SETTINGS_HEADER_H
+            || row.row_rect[1] > sh - SETTINGS_FOOTER_H
+        {
+            continue;
+        }
+        let active_color = match row.button_id {
+            28 => settings.entity_hostile_color,
+            29 => settings.entity_neutral_color,
+            _ => settings.entity_passive_color,
+        };
+        draw.fill(row.row_rect, 0x6612161d);
+        draw.fill(
+            [row.row_rect[0], row.row_rect[1], row.row_rect[2], 1.0],
+            0x33ffffff,
+        );
+        draw.fill(
+            [
+                row.row_rect[0],
+                row.row_rect[1] + row.row_rect[3] - 1.0,
+                row.row_rect[2],
+                1.0,
+            ],
+            0x33ffffff,
+        );
+        // Live diamond preview in the selected color
+        draw_entity_diamond(
+            draw,
+            [
+                row.row_rect[0] + 13.0,
+                row.row_rect[1] + row.row_rect[3] * 0.5,
+            ],
+            0xff00_0000 | active_color.rgb(),
+            runtime::EntityElevation::Same,
+        );
+        draw.text(
+            row.label,
+            [row.row_rect[0] + 26.0, row.row_rect[1] + 8.0],
+            INFO_TEXT,
+            true,
+        );
+        let label_w = draw.text_width(row.label);
+        let color_name_x = row.row_rect[0] + 34.0 + label_w;
+        if color_name_x + 40.0 < row.swatches[0][0] {
+            draw.text(
+                active_color.label(),
+                [color_name_x, row.row_rect[1] + 8.0],
+                0xff00_0000 | active_color.rgb(),
+                true,
+            );
+        }
+        // 8 clickable color swatches
+        for (i, &sw_rect) in row.swatches.iter().enumerate() {
+            let c = runtime::minimap::EntityColor::ALL[i];
+            let selected = c == active_color;
+            let hovered = mouse_in_body && inside(mouse, sw_rect);
+            let outer_border = if selected {
+                0xffffffff
+            } else if hovered {
+                0xffffffa0
+            } else {
+                0xcc0a0d12
+            };
+            draw.fill(sw_rect, outer_border);
+            let pad = if selected { 2.0 } else { 1.0 };
+            draw.fill(
+                [
+                    sw_rect[0] + pad,
+                    sw_rect[1] + pad,
+                    (sw_rect[2] - pad * 2.0).max(1.0),
+                    (sw_rect[3] - pad * 2.0).max(1.0),
+                ],
+                0xff00_0000 | c.rgb(),
+            );
+        }
+    }
+
+    // Interactive Map RAM slider
+    let sr = layout.ram_slider;
+    if sr[1] + sr[3] >= SETTINGS_HEADER_H && sr[1] <= sh - SETTINGS_FOOTER_H {
+        let hovered = (mouse_in_body && inside(mouse, sr)) || st.settings_ram_dragging;
+        draw.gui_nine_slice("gui/sprites/widget/slider", sr, u32::MAX);
+        let t = ((f32::from(settings.cache_ram_mib) - 16.0) / (512.0 - 16.0)).clamp(0.0, 1.0);
+        let handle_w = 8.0_f32;
+        let handle_x = sr[0] + t * (sr[2] - handle_w);
+        let handle_sprite = if hovered {
+            "gui/sprites/widget/slider_handle_highlighted"
+        } else {
+            "gui/sprites/widget/slider_handle"
+        };
+        draw.gui_nine_slice(handle_sprite, [handle_x, sr[1], handle_w, sr[3]], u32::MAX);
+        let ram_label = format!(
+            "{}: {} {}",
+            tr(
+                "Map RAM",
+                "Память карты",
+                "RAM carte",
+                "RAM del mapa",
+                "Karten-RAM",
+            ),
+            settings.cache_ram_mib,
+            tr("MiB", "МиБ", "Mio", "MiB", "MiB")
+        );
+        let tw = draw.text_width(&ram_label);
+        draw.text(
+            &ram_label,
+            [sr[0] + (sr[2] - tw) * 0.5, sr[1] + 7.0],
+            if hovered { 0xffffffa0 } else { INFO_TEXT },
+            true,
+        );
+    }
+
+    // Scrollbar
+    if max_scroll > 0.5 {
+        let track_x = (layout.content_x + layout.content_w + 6.0).min(sw - 8.0);
+        let track_y = SETTINGS_HEADER_H + 4.0;
+        let track_h = (viewport[3] - 8.0).max(16.0);
+        draw.fill([track_x, track_y, 5.0, track_h], 0x66000000);
+        let thumb_h = (track_h * (viewport[3] / layout.total_height)).clamp(20.0, track_h);
+        let thumb_y = track_y + (track_h - thumb_h) * (st.settings_scroll_px / max_scroll);
+        draw.fill([track_x, thumb_y, 5.0, thumb_h], 0xccbfc7d5);
+    }
+
+    if clipped {
+        let _ = draw.pop_clip();
+    }
+
+    // Header bar
+    draw.draw_menu_background([0.0, 0.0, sw, SETTINGS_HEADER_H], true);
+    draw.tiled_sprite(
+        "gui/inworld_header_separator",
+        [0.0, SETTINGS_HEADER_H, sw, 2.0],
+        32.0,
+        u32::MAX,
+    );
+    let title = tr(
+        "Map Settings",
+        "Настройки карты",
+        "Réglages de la carte",
+        "Ajustes del mapa",
+        "Karteneinstellungen",
+    );
+    let title_w = draw.text_width(title);
+    draw.text(title, [(sw - title_w) * 0.5, 12.0], INFO_TEXT, true);
+
+    // Footer bar
+    draw.draw_menu_background([0.0, sh - SETTINGS_FOOTER_H, sw, SETTINGS_FOOTER_H], true);
+    draw.tiled_sprite(
+        "gui/inworld_footer_separator",
+        [0.0, sh - SETTINGS_FOOTER_H - 2.0, sw, 2.0],
+        32.0,
+        u32::MAX,
+    );
+    let [caches_btn, reset_btn, done_btn] = settings_footer_buttons(sw, sh);
+    draw_button(
+        draw,
+        ButtonIcon::Cache,
+        caches_btn,
+        tr(
+            "Saved maps…",
+            "Сохранённые карты…",
+            "Cartes enregistrées…",
+            "Mapas guardados…",
+            "Gespeicherte Karten…",
+        ),
+        mouse,
+        true,
+    );
+    let reset_label = if st.settings_confirm_reset {
+        tr(
+            "Confirm reset?",
+            "Сбросить?",
+            "Confirmer ?",
+            "¿Confirmar?",
+            "Bestätigen?",
+        )
+    } else {
+        tr(
+            "Reset",
+            "Сбросить",
+            "Réinitialiser",
+            "Restablecer",
+            "Zurücksetzen",
+        )
+    };
+    draw_button(
+        draw,
+        ButtonIcon::Refresh,
+        reset_btn,
+        reset_label,
+        mouse,
+        true,
+    );
+    draw_button(
+        draw,
+        ButtonIcon::Back,
+        done_btn,
+        tr("Done", "Готово", "Terminé", "Hecho", "Fertig"),
+        mouse,
+        true,
+    );
+}
+
+fn settings_update_ram_from_mouse(
+    controller: &runtime::Controller,
+    st: &State,
+    mouse_x: f32,
+    size: [f32; 2],
+) {
+    let layout = settings_layout(size[0], st.settings_scroll_px);
+    let sr = layout.ram_slider;
+    let t = ((mouse_x - sr[0]) / sr[2].max(1.0)).clamp(0.0, 1.0);
+    // Snap to 16 MiB increments across 16..=512 MiB
+    let raw = 16.0 + t * (512.0 - 16.0);
+    let snapped = ((raw / 16.0).round() as u16 * 16).clamp(16, 512);
+    controller.set_cache_ram_mib(snapped);
+}
+
+fn settings_press(
+    controller: &runtime::Controller,
+    st: &mut State,
+    mouse: [f32; 2],
+    size: [f32; 2],
+    button: i32,
+) {
+    if button != 0 {
+        return;
+    }
+    st.settings_ram_dragging = false;
+    let [sw, sh] = size;
+
+    // Footer buttons take precedence
+    let [caches_btn, reset_btn, done_btn] = settings_footer_buttons(sw, sh);
+    if inside(mouse, caches_btn) {
+        st.settings_confirm_reset = false;
+        let keep_title = st.caches.title_open;
+        show_cache_manager(controller, st, keep_title);
+        return;
+    }
+    if inside(mouse, reset_btn) {
+        if st.settings_confirm_reset {
+            controller.click(6);
+            st.settings_confirm_reset = false;
+        } else {
+            st.settings_confirm_reset = true;
+        }
+        return;
+    }
+    if inside(mouse, done_btn) {
+        st.settings_confirm_reset = false;
+        if st.caches.title_open {
+            st.caches.title_open = false;
+        } else if st.settings_return_to_map {
+            st.mode = Mode::Map;
+        }
+        return;
+    }
+
+    st.settings_confirm_reset = false;
+    let viewport = [
+        0.0,
+        SETTINGS_HEADER_H,
+        sw,
+        (sh - SETTINGS_HEADER_H - SETTINGS_FOOTER_H).max(1.0),
+    ];
+    if !inside(mouse, viewport) {
+        return;
+    }
+
+    let layout = settings_layout(sw, st.settings_scroll_px);
+
+    // 2-column setting buttons
+    for item in &layout.buttons {
+        if inside(mouse, item.rect) {
+            controller.click(item.button_id);
+            return;
+        }
+    }
+
+    // Visual entity color swatches
+    for row in &layout.colors {
+        for (i, &sw_rect) in row.swatches.iter().enumerate() {
+            if inside(mouse, sw_rect) {
+                let color = runtime::minimap::EntityColor::ALL[i];
+                select_entity_color(controller, row.button_id, color);
+                return;
+            }
+        }
+        // Clicking the row label itself cycles the color
+        if inside(mouse, row.row_rect) {
+            controller.click(row.button_id);
+            return;
+        }
+    }
+
+    // Map RAM slider
+    if inside(mouse, layout.ram_slider) {
+        st.settings_ram_dragging = true;
+        settings_update_ram_from_mouse(controller, st, mouse[0], size);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4647,6 +5907,57 @@ mod tests {
             );
             prev_left = p.left;
             prev_right = p.left + p.cur_w;
+        }
+    }
+
+    #[test]
+    fn ram_bar_segments_stack_cleanly_within_bar_width() {
+        let mib = 1024 * 1024;
+        let segs = ram_bar_segments(200.0, 64 * mib, [32 * mib, 16 * mib, 8 * mib]);
+        assert!((segs[0].0 - 0.0).abs() < 0.01 && (segs[0].1 - 100.0).abs() < 0.01);
+        assert!((segs[1].0 - 100.0).abs() < 0.01 && (segs[1].1 - 50.0).abs() < 0.01);
+        assert!((segs[2].0 - 150.0).abs() < 0.01 && (segs[2].1 - 25.0).abs() < 0.01);
+
+        // Overflowing pools clamp to bar_w without overlapping.
+        let clamped = ram_bar_segments(100.0, 64 * mib, [50 * mib, 30 * mib, 20 * mib]);
+        let total_w: f32 = clamped.iter().map(|(_, w)| *w).sum();
+        assert!((total_w - 100.0).abs() < 0.01);
+        assert_eq!(clamped[2].1, 0.0);
+
+        // Zero pools take no width.
+        let sparse = ram_bar_segments(100.0, 64 * mib, [32 * mib, 0, 16 * mib]);
+        assert!((sparse[0].1 - 50.0).abs() < 0.01);
+        assert_eq!(sparse[1].1, 0.0);
+        assert!((sparse[2].0 - 50.0).abs() < 0.01 && (sparse[2].1 - 25.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn settings_layout_places_four_sections_in_two_columns_without_overlap() {
+        let layout = settings_layout(640.0, 0.0);
+        assert_eq!(layout.sections.len(), 4);
+        assert_eq!(layout.colors.len(), 3);
+        assert_eq!(layout.buttons.len(), 25);
+        for (i, a) in layout.buttons.iter().enumerate() {
+            for b in layout.buttons.iter().skip(i + 1) {
+                let overlap_x =
+                    a.rect[0] < b.rect[0] + b.rect[2] && a.rect[0] + a.rect[2] > b.rect[0];
+                let overlap_y =
+                    a.rect[1] < b.rect[1] + b.rect[3] && a.rect[1] + a.rect[3] > b.rect[1];
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "buttons {} and {} overlap: {:?} vs {:?}",
+                    a.button_id,
+                    b.button_id,
+                    a.rect,
+                    b.rect
+                );
+            }
+        }
+        for row in &layout.colors {
+            assert_eq!(row.swatches.len(), 8);
+            for pair in row.swatches.windows(2) {
+                assert!(pair[0][0] + pair[0][2] < pair[1][0]);
+            }
         }
     }
 }

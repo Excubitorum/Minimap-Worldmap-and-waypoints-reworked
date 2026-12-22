@@ -452,6 +452,11 @@ impl Sampler {
         self.world_border
     }
 
+    pub fn is_chunk_loading(&self, dimension: Dimension, layer: Layer, chunk: [i32; 2]) -> bool {
+        self.queued_chunks.contains(&chunk)
+            || self.local_chunks.is_chunk_loading(dimension, layer, chunk)
+    }
+
     pub fn stats(&self) -> SamplerStats {
         SamplerStats {
             loaded_chunks: self.loaded.len(),

@@ -2451,6 +2451,48 @@ macro_rules! define_tests {
                 assert!(returned.chunks.contains(&[0, 0]));
                 assert!(returned.pages.len() <= 12);
             }
+            #[test]
+            fn budget_split_and_fast_lru_trim_under_pressure() {
+                let mib = 1024 * 1024;
+                for (limit_mib, expected_pending_mib) in [(16, 1), (64, 4), (128, 4), (512, 4)] {
+                    let limit = limit_mib * mib;
+                    let (hot, read, pending) = Cache::budget_split(limit);
+                    assert_eq!(pending, expected_pending_mib * mib);
+                    assert_eq!(hot + read + pending, limit);
+                    assert!(hot >= limit * 7 / 10, "hot={hot} limit={limit}");
+                }
+                // Verify O(1) bytes() and O(log N) trim() stay fast under eviction pressure
+                // and keep tiles_bytes exact.
+                let mut cache = Cache {
+                    limit: 512 * 1024,
+                    ..Cache::default()
+                };
+                let biome: Arc<str> = Arc::from("minecraft:plains");
+                let started = Instant::now();
+                for i in 0..1500_i32 {
+                    let tile = Tile {
+                        pixels: [60, 140, 60, 255].repeat(256),
+                        heights: [64; 256],
+                        biomes: vec![Some(biome.clone()); 256],
+                        ..Tile::default()
+                    };
+                    assert!(cache.insert(Dimension::Overworld, Layer::Surface, [i, 0], tile));
+                    cache.trim().unwrap();
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(2),
+                    "trim under pressure was too slow: {:?}",
+                    started.elapsed()
+                );
+                let actual: usize = cache
+                    .tiles
+                    .values()
+                    .chain(cache.lod_tiles.values())
+                    .map(|(_, t)| tile_bytes(t))
+                    .sum();
+                assert_eq!(cache.bytes(), actual);
+                assert!(cache.bytes() <= cache.limit);
+            }
         }
     };
 }

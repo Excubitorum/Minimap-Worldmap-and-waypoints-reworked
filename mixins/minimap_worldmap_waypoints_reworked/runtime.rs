@@ -109,7 +109,7 @@ pub mod profiling {
 const SIZES: [u16; 7] = [64, 96, 128, 160, 192, 224, 256];
 
 /// Stable SDK keys and the historical preference field each key controls.
-pub const SDK_SETTING_ROWS: [(&str, usize); 23] = [
+pub const SDK_SETTING_ROWS: [(&str, usize); 28] = [
     ("enabled", 0),
     ("corner", 1),
     ("size", 2),
@@ -131,6 +131,11 @@ pub const SDK_SETTING_ROWS: [(&str, usize); 23] = [
     ("direction_style", 16),
     ("labels_on_hover", 17),
     ("waypoint_letters", 20),
+    ("show_entities", 26),
+    ("entity_labels", 27),
+    ("entity_hostile_color", 28),
+    ("entity_neutral_color", 29),
+    ("entity_passive_color", 30),
     ("performance_panel", 24),
     ("render_borders", 25),
 ];
@@ -163,6 +168,77 @@ pub fn sdk_world_key(save: Option<&str>, address: Option<&str>) -> Option<String
     }
     let address = address.filter(|a| *a != "local" && !a.starts_with("Friend's world"))?;
     waypoint_world(false, address)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntityDisposition {
+    Hostile,
+    Neutral,
+    Passive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityElevation {
+    Above,
+    Same,
+    Below,
+}
+
+pub const ENTITY_ELEVATION_THRESHOLD: f64 = 4.0;
+
+pub fn entity_elevation(entity_y: f64, player_y: f64) -> EntityElevation {
+    let dy = entity_y - player_y;
+    if dy > ENTITY_ELEVATION_THRESHOLD {
+        EntityElevation::Above
+    } else if dy < -ENTITY_ELEVATION_THRESHOLD {
+        EntityElevation::Below
+    } else {
+        EntityElevation::Same
+    }
+}
+
+/// Classifies a living entity into hostile, neutral, or passive mob categories.
+/// Returns `None` for non-mob entities such as players and armor stands.
+pub fn classify_mob(id: &str, is_enemy: bool) -> Option<EntityDisposition> {
+    let bare = id.strip_prefix("minecraft:").unwrap_or(id);
+    if matches!(
+        bare,
+        "player"
+            | "armor_stand"
+            | "marker"
+            | "interaction"
+            | "item_display"
+            | "block_display"
+            | "text_display"
+    ) {
+        return None;
+    }
+    if matches!(
+        bare,
+        "bee"
+            | "cave_spider"
+            | "dolphin"
+            | "enderman"
+            | "fox"
+            | "goat"
+            | "iron_golem"
+            | "llama"
+            | "panda"
+            | "piglin"
+            | "polar_bear"
+            | "pufferfish"
+            | "spider"
+            | "trader_llama"
+            | "wolf"
+            | "zombified_piglin"
+    ) {
+        return Some(EntityDisposition::Neutral);
+    }
+    if is_enemy {
+        Some(EntityDisposition::Hostile)
+    } else {
+        Some(EntityDisposition::Passive)
+    }
 }
 
 const ZOOMS: [f32; 7] = [0.1, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0];
@@ -1243,6 +1319,74 @@ pub mod minimap {
         }
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EntityColor {
+        Red,
+        Yellow,
+        Green,
+        Blue,
+        Cyan,
+        Orange,
+        Purple,
+        White,
+    }
+
+    impl EntityColor {
+        pub const ALL: [Self; 8] = [
+            Self::Red,
+            Self::Yellow,
+            Self::Green,
+            Self::Blue,
+            Self::Cyan,
+            Self::Orange,
+            Self::Purple,
+            Self::White,
+        ];
+
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::Red => "red",
+                Self::Yellow => "yellow",
+                Self::Green => "green",
+                Self::Blue => "blue",
+                Self::Cyan => "cyan",
+                Self::Orange => "orange",
+                Self::Purple => "purple",
+                Self::White => "white",
+            }
+        }
+
+        pub const fn rgb(self) -> u32 {
+            match self {
+                Self::Red => 0xff5252,
+                Self::Yellow => 0xffd24a,
+                Self::Green => 0x5ce06e,
+                Self::Blue => 0x5aa9ff,
+                Self::Cyan => 0x4dd0e1,
+                Self::Orange => 0xff9f43,
+                Self::Purple => 0xc78cff,
+                Self::White => 0xf2f2f2,
+            }
+        }
+
+        pub const fn argb(self) -> u32 {
+            0xff00_0000 | self.rgb()
+        }
+
+        pub fn label(self) -> &'static str {
+            match self {
+                Self::Red => tr("Red", "Красный", "Rouge", "Rojo", "Rot"),
+                Self::Yellow => tr("Yellow", "Жёлтый", "Jaune", "Amarillo", "Gelb"),
+                Self::Green => tr("Green", "Зелёный", "Vert", "Verde", "Grün"),
+                Self::Blue => tr("Blue", "Синий", "Bleu", "Azul", "Blau"),
+                Self::Cyan => tr("Cyan", "Бирюзовый", "Cyan", "Cian", "Türkis"),
+                Self::Orange => tr("Orange", "Оранжевый", "Orange", "Naranja", "Orange"),
+                Self::Purple => tr("Purple", "Фиолетовый", "Violet", "Morado", "Lila"),
+                Self::White => tr("White", "Белый", "Blanc", "Blanco", "Weiß"),
+            }
+        }
+    }
+
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Settings {
         pub waypoint_letters: WaypointLetters,
@@ -1269,6 +1413,13 @@ pub mod minimap {
         /// Draw a waypoint's 3D label (distance, or name and distance) only while
         /// the crosshair is on its marker, instead of always.
         pub labels_on_hover: bool,
+        /// Show living creatures (hostile, neutral, passive) on the maps.
+        pub show_entities: bool,
+        /// Show text labels next to entity markers on the maps.
+        pub entity_labels: bool,
+        pub entity_hostile_color: EntityColor,
+        pub entity_neutral_color: EntityColor,
+        pub entity_passive_color: EntityColor,
         /// Show the live RAM/VRAM budget and rendering performance overlay.
         pub performance_panel: bool,
         pub render_borders: bool,
@@ -1299,6 +1450,11 @@ pub mod minimap {
                 directions: false,
                 direction_style: DirectionStyle::default(),
                 labels_on_hover: true,
+                show_entities: true,
+                entity_labels: false,
+                entity_hostile_color: EntityColor::Red,
+                entity_neutral_color: EntityColor::Yellow,
+                entity_passive_color: EntityColor::Green,
                 performance_panel: false,
                 render_borders: false,
             }
@@ -1426,6 +1582,30 @@ pub mod minimap {
                         "square" => value.round = false,
                         _ => {}
                     },
+                    "show_entities" => {
+                        value.show_entities = raw.parse().unwrap_or(value.show_entities)
+                    }
+                    "entity_labels" => {
+                        value.entity_labels = raw.parse().unwrap_or(value.entity_labels)
+                    }
+                    "entity_hostile_color" => {
+                        if let Some(color) = EntityColor::ALL.into_iter().find(|c| c.name() == raw)
+                        {
+                            value.entity_hostile_color = color;
+                        }
+                    }
+                    "entity_neutral_color" => {
+                        if let Some(color) = EntityColor::ALL.into_iter().find(|c| c.name() == raw)
+                        {
+                            value.entity_neutral_color = color;
+                        }
+                    }
+                    "entity_passive_color" => {
+                        if let Some(color) = EntityColor::ALL.into_iter().find(|c| c.name() == raw)
+                        {
+                            value.entity_passive_color = color;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1434,7 +1614,7 @@ pub mod minimap {
 
         pub fn encode(self) -> String {
             format!(
-                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\nrender_borders={}\n",
+                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\nrender_borders={}\nshow_entities={}\nentity_labels={}\nentity_hostile_color={}\nentity_neutral_color={}\nentity_passive_color={}\n",
                 self.enabled,
                 self.corner.name(),
                 self.size_px,
@@ -1459,13 +1639,18 @@ pub mod minimap {
                 self.player_spear.name(),
                 self.performance_panel,
                 self.render_borders,
+                self.show_entities,
+                self.entity_labels,
+                self.entity_hostile_color.name(),
+                self.entity_neutral_color.name(),
+                self.entity_passive_color.name(),
             )
         }
 
         /// Ordered choices for the SDK settings page, relative to this mod's
         /// historical defaults. Actions and the RAM slider have no choices.
         pub fn options(button: usize) -> Vec<Self> {
-            if matches!(button, 6 | 18 | 19) || button > 25 {
+            if matches!(button, 6 | 18 | 19) || button > 30 {
                 return Vec::new();
             }
             let initial = Self::default();
@@ -1525,6 +1710,29 @@ pub mod minimap {
                         .into(),
                     );
                 }
+                26 => {
+                    return Some(
+                        if self.show_entities {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
+                27 => {
+                    return Some(
+                        if self.entity_labels {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
+                28 => return Some(self.entity_hostile_color.label().into()),
+                29 => return Some(self.entity_neutral_color.label().into()),
+                30 => return Some(self.entity_passive_color.label().into()),
                 _ => {}
             }
             self.labels().get(button).map(|label| {
@@ -1552,7 +1760,7 @@ pub mod minimap {
                 5 => self.rotate_with_player = !self.rotate_with_player,
                 6 => {
                     *self = Self::default();
-                    return 0x7ffbf | (0x3f << 20);
+                    return 0x7ffbf | (0x7ff << 20);
                 }
                 7 => {
                     self.mini_dimension = super::cycle(self.mini_dimension, &super::Dimension::ALL)
@@ -1584,6 +1792,20 @@ pub mod minimap {
                 23 => self.player_spear = super::cycle(self.player_spear, &SpearStyle::ALL),
                 24 => self.performance_panel = !self.performance_panel,
                 25 => self.render_borders = !self.render_borders,
+                26 => self.show_entities = !self.show_entities,
+                27 => self.entity_labels = !self.entity_labels,
+                28 => {
+                    self.entity_hostile_color =
+                        super::cycle(self.entity_hostile_color, &EntityColor::ALL)
+                }
+                29 => {
+                    self.entity_neutral_color =
+                        super::cycle(self.entity_neutral_color, &EntityColor::ALL)
+                }
+                30 => {
+                    self.entity_passive_color =
+                        super::cycle(self.entity_passive_color, &EntityColor::ALL)
+                }
                 _ => return 0,
             }
             1 << button
@@ -1591,6 +1813,21 @@ pub mod minimap {
 
         // Only locally edited fields override settings loaded asynchronously.
         pub(super) fn overlay(&mut self, edited: Self, mask: u32) {
+            if mask & (1 << 30) != 0 {
+                self.entity_passive_color = edited.entity_passive_color;
+            }
+            if mask & (1 << 29) != 0 {
+                self.entity_neutral_color = edited.entity_neutral_color;
+            }
+            if mask & (1 << 28) != 0 {
+                self.entity_hostile_color = edited.entity_hostile_color;
+            }
+            if mask & (1 << 27) != 0 {
+                self.entity_labels = edited.entity_labels;
+            }
+            if mask & (1 << 26) != 0 {
+                self.show_entities = edited.show_entities;
+            }
             if mask & (1 << 25) != 0 {
                 self.render_borders = edited.render_borders;
             }
@@ -5430,6 +5667,17 @@ pub mod maps {
         pub biome: Option<Arc<str>>,
     }
     impl Coverage {
+        pub fn detailed_height(
+            &self,
+            dimension: Dimension,
+            layer: Layer,
+            at: [i32; 2],
+        ) -> Option<i32> {
+            let key = (dimension, layer, at[0].div_euclid(16), at[1].div_euclid(16));
+            let tile = self.detailed_data.get(&key)?;
+            let cell = (at[1].rem_euclid(16) * 16 + at[0].rem_euclid(16)) as usize;
+            (tile.pixels.get(cell * 4 + 3).copied().unwrap_or(0) != 0).then(|| tile.heights[cell])
+        }
         pub fn detailed_biome(
             &self,
             dimension: Dimension,
@@ -6049,15 +6297,28 @@ pub mod maps {
     const MAX_TILE_PORTALS: usize = 256 * 3;
     fn tile_bytes(tile: &Tile) -> usize {
         // Interned biome strings share one `Arc<str>` allocation across columns;
-        // count each unique backing allocation once so RAM accounting reflects actual memory.
+        // count each unique backing allocation once on the stack (zero heap allocs
+        // for the common <=16 unique biomes per chunk).
         let mut unique_biome_bytes = 0usize;
-        let mut seen: Vec<*const str> = Vec::new();
+        let mut stack: [Option<*const str>; 16] = [None; 16];
+        let mut stack_len = 0usize;
+        let mut overflow: Vec<*const str> = Vec::new();
         for s in tile.biomes.iter().flatten() {
             let ptr = Arc::as_ptr(s);
-            if !seen.iter().any(|&p| std::ptr::eq(p, ptr)) {
-                seen.push(ptr);
-                unique_biome_bytes += s.len() + 32;
+            let seen_in_stack = stack[..stack_len]
+                .iter()
+                .flatten()
+                .any(|&p| std::ptr::eq(p, ptr));
+            if seen_in_stack || overflow.iter().any(|&p| std::ptr::eq(p, ptr)) {
+                continue;
             }
+            if stack_len < stack.len() {
+                stack[stack_len] = Some(ptr);
+                stack_len += 1;
+            } else {
+                overflow.push(ptr);
+            }
+            unique_biome_bytes += s.len() + 32;
         }
         1024 + 256
             + std::mem::size_of::<Tile>()
@@ -6797,7 +7058,10 @@ pub mod maps {
         read_only: bool,
         lod_current_colors: BTreeSet<(Dimension, LodKey)>,
         tiles: BTreeMap<Key, (u64, Arc<Tile>)>,
+        tile_order: BTreeSet<(u64, Key)>,
         lod_tiles: BTreeMap<(Dimension, LodKey), (u64, Arc<Tile>)>,
+        lod_order: BTreeSet<(u64, Dimension, LodKey)>,
+        tiles_bytes: usize,
         clock: u64,
         backing: Option<RefCell<Backing>>,
         saved_sweep: Option<RecordKey>,
@@ -6871,7 +7135,7 @@ pub mod maps {
                     read_order: BTreeSet::new(),
                     read_bytes: 0,
                     clock: 0,
-                    limit: limit / 4,
+                    limit: Self::budget_split(limit).1,
                     error: None,
                     unreadable: BTreeSet::new(),
                 })),
@@ -6879,12 +7143,69 @@ pub mod maps {
                 ..Self::default()
             })
         }
+        /// Splits the configured RAM budget across `(hot_tiles, disk_read_lru, write_buffer)`.
+        /// The write buffer flushes every 5s and stays small (typically 0.1–1 MiB), so capping it
+        /// at 1–4 MiB gives ~75% of the budget to hot terrain tiles instead of 50%.
+        fn budget_split(limit: usize) -> (usize, usize, usize) {
+            if limit == 0 {
+                return (0, 0, 0);
+            }
+            let pending = if limit >= 16 * 1024 * 1024 {
+                (limit / 16).clamp(1024 * 1024, 4 * 1024 * 1024)
+            } else {
+                (limit / 8).max(1)
+            };
+            let read = (limit / 5).max(1).min(limit.saturating_sub(pending));
+            let hot = limit.saturating_sub(read).saturating_sub(pending).max(1);
+            (hot, read, pending)
+        }
+        fn put_tile(&mut self, key: Key, stamp: u64, tile: Arc<Tile>) {
+            let new_bytes = tile_bytes(&tile);
+            if let Some((old_stamp, old_tile)) = self.tiles.insert(key, (stamp, tile)) {
+                self.tile_order.remove(&(old_stamp, key));
+                self.tiles_bytes = self.tiles_bytes.saturating_sub(tile_bytes(&old_tile));
+            }
+            self.tile_order.insert((stamp, key));
+            self.tiles_bytes = self.tiles_bytes.saturating_add(new_bytes);
+        }
+        fn remove_tile(&mut self, key: &Key) -> Option<(u64, Arc<Tile>)> {
+            let (old_stamp, old_tile) = self.tiles.remove(key)?;
+            self.tile_order.remove(&(old_stamp, *key));
+            self.tiles_bytes = self.tiles_bytes.saturating_sub(tile_bytes(&old_tile));
+            Some((old_stamp, old_tile))
+        }
+        fn put_lod_tile(&mut self, key: (Dimension, LodKey), stamp: u64, tile: Arc<Tile>) {
+            let new_bytes = tile_bytes(&tile);
+            if let Some((old_stamp, old_tile)) = self.lod_tiles.insert(key, (stamp, tile)) {
+                self.lod_order.remove(&(old_stamp, key.0, key.1));
+                self.tiles_bytes = self.tiles_bytes.saturating_sub(tile_bytes(&old_tile));
+            }
+            self.lod_order.insert((stamp, key.0, key.1));
+            self.tiles_bytes = self.tiles_bytes.saturating_add(new_bytes);
+        }
+        fn remove_lod_tile(&mut self, key: &(Dimension, LodKey)) -> Option<(u64, Arc<Tile>)> {
+            let (old_stamp, old_tile) = self.lod_tiles.remove(key)?;
+            self.lod_order.remove(&(old_stamp, key.0, key.1));
+            self.tiles_bytes = self.tiles_bytes.saturating_sub(tile_bytes(&old_tile));
+            Some((old_stamp, old_tile))
+        }
+        #[cfg(test)]
+        fn rebuild_tile_accounting(&mut self) {
+            self.tile_order.clear();
+            self.lod_order.clear();
+            let mut total = 0usize;
+            for (&key, (stamp, tile)) in &self.tiles {
+                self.tile_order.insert((*stamp, key));
+                total = total.saturating_add(tile_bytes(tile));
+            }
+            for (&(d, k), (stamp, tile)) in &self.lod_tiles {
+                self.lod_order.insert((*stamp, d, k));
+                total = total.saturating_add(tile_bytes(tile));
+            }
+            self.tiles_bytes = total;
+        }
         fn bytes(&self) -> usize {
-            self.tiles
-                .values()
-                .chain(self.lod_tiles.values())
-                .map(|(_, tile)| tile_bytes(tile))
-                .sum()
+            self.tiles_bytes
         }
         fn flush(&mut self) -> io::Result<()> {
             if self.read_only {
@@ -6980,7 +7301,8 @@ pub mod maps {
                 {
                     self.overviews.wanted.insert(key);
                 }
-                self.overviews.remember(key, Arc::new(visual), 32768);
+                let capacity = self.overview_capacity();
+                self.overviews.remember(key, Arc::new(visual), capacity);
             }
             self.overviews.mark(key, true);
             if key[1] != 2 {
@@ -7020,55 +7342,72 @@ pub mod maps {
             if self.limit == 0 {
                 return Ok(());
             }
+            let (hot_limit, _, pending_limit) = Self::budget_split(self.limit);
             let pending = self
                 .backing
                 .as_ref()
                 .map_or(0, |b| b.borrow().store.pending_bytes());
-            if pending > self.limit / 4 {
+            if pending > pending_limit {
                 self.flush()?;
             }
             let limit = if self.backing.is_some() {
-                self.limit / 2
+                hot_limit
             } else {
                 self.limit
             };
+            if self.tiles_bytes <= limit {
+                return Ok(());
+            }
             let active_view = self.overviews.goal.map(|(_, d, l, r, _, _, _)| (d, l, r));
-            while self.bytes() > limit {
-                let fine = self
-                    .tiles
-                    .iter()
-                    .min_by_key(|(key, (stamp, _))| {
-                        let visible = active_view.is_some_and(|(d, l, r)| {
-                            key.0 == d
-                                && key.1 == l
-                                && intersects(
-                                    r,
-                                    [i64::from(key.2) * 16, i64::from(key.3) * 16, 16, 16],
-                                )
-                        });
-                        (visible, *stamp)
-                    })
-                    .map(|(key, (stamp, _))| (*key, *stamp));
-                let coarse = self
-                    .lod_tiles
-                    .iter()
-                    .min_by_key(|(_, (stamp, _))| *stamp)
-                    .map(|(key, (stamp, _))| (*key, *stamp));
+            let mut skipped_visible: Vec<(u64, Key)> = Vec::new();
+            while self.tiles_bytes > limit {
+                // Find the oldest non-visible fine tile in O(log N), deferring visible ones.
+                let fine = loop {
+                    let Some(&(stamp, key)) = self.tile_order.first() else {
+                        break None;
+                    };
+                    let visible = active_view.is_some_and(|(d, l, r)| {
+                        key.0 == d
+                            && key.1 == l
+                            && intersects(r, [i64::from(key.2) * 16, i64::from(key.3) * 16, 16, 16])
+                    });
+                    if visible {
+                        self.tile_order.pop_first();
+                        skipped_visible.push((stamp, key));
+                    } else {
+                        break Some((key, stamp));
+                    }
+                };
+                let coarse = self.lod_order.first().map(|&(stamp, d, k)| ((d, k), stamp));
                 match (fine, coarse) {
                     (Some((key, a)), Some((_, b))) if a <= b => {
-                        self.tiles.remove(&key);
+                        self.remove_tile(&key);
                         self.evicted_tiles.push(key);
                     }
                     (_, Some((key, _))) => {
-                        self.lod_tiles.remove(&key);
+                        self.remove_lod_tile(&key);
                         self.lod_current_colors.remove(&key);
                     }
                     (Some((key, _)), _) => {
-                        self.tiles.remove(&key);
+                        self.remove_tile(&key);
                         self.evicted_tiles.push(key);
                     }
                     _ => break,
                 }
+            }
+            // If even after evicting all non-visible tiles we still exceed limit,
+            // evict the oldest visible tiles in order and re-insert the rest.
+            let mut idx = 0usize;
+            while self.tiles_bytes > limit && idx < skipped_visible.len() {
+                let (_, key) = skipped_visible[idx];
+                idx += 1;
+                if let Some((_, old_tile)) = self.tiles.remove(&key) {
+                    self.tiles_bytes = self.tiles_bytes.saturating_sub(tile_bytes(&old_tile));
+                    self.evicted_tiles.push(key);
+                }
+            }
+            for entry in skipped_visible.into_iter().skip(idx) {
+                self.tile_order.insert(entry);
             }
             Ok(())
         }
@@ -7091,7 +7430,10 @@ pub mod maps {
         fn clear_payloads(&mut self) {
             self.lod_current_colors.clear();
             self.tiles.clear();
+            self.tile_order.clear();
             self.lod_tiles.clear();
+            self.lod_order.clear();
+            self.tiles_bytes = 0;
             if let Some(b) = &self.backing {
                 let mut b = b.borrow_mut();
                 b.reads.clear();
@@ -7100,17 +7442,20 @@ pub mod maps {
             }
             self.clock += 1;
         }
+        fn overview_capacity(&self) -> usize {
+            if self.backing.is_some() {
+                ((self.limit / 2).clamp(8 * 1024 * 1024, 64 * 1024 * 1024) / 1680).max(1)
+            } else {
+                (self.limit.clamp(16 * 1024 * 1024, 128 * 1024 * 1024) / 1680).max(1)
+            }
+        }
         fn overview_get(&mut self, key: RecordKey) -> Option<Arc<Overview>> {
             if self.overviews.bad.contains(&key)
                 || self.overviews.stale && key[1] != 2 && !self.overviews.fresh.contains(&key)
             {
                 return None;
             }
-            let capacity = if self.backing.is_some() {
-                ((self.limit / 2).clamp(8 * 1024 * 1024, 64 * 1024 * 1024) / 1680).max(1)
-            } else {
-                (self.limit.clamp(16 * 1024 * 1024, 128 * 1024 * 1024) / 1680).max(1)
-            };
+            let capacity = self.overview_capacity();
             if let Some((_, tile)) = self.overviews.tiles.get(&key) {
                 let tile = tile.clone();
                 self.overviews.remember(key, tile.clone(), capacity);
@@ -7253,11 +7598,7 @@ pub mod maps {
             {
                 self.overviews.wanted.insert(key);
             }
-            let capacity = if self.backing.is_some() {
-                ((self.limit / 2).clamp(8 * 1024 * 1024, 64 * 1024 * 1024) / 1680).max(1)
-            } else {
-                (self.limit.clamp(16 * 1024 * 1024, 128 * 1024 * 1024) / 1680).max(1)
-            };
+            let capacity = self.overview_capacity();
             self.overviews.bad.remove(&key);
             self.overviews.remember(key, Arc::new(image), capacity);
             self.clock += 1;
@@ -7283,7 +7624,7 @@ pub mod maps {
             let visible = view.visible_region();
             while level < 22 {
                 let size = (16_i64 << level) as f64;
-                if (visible[2] as f64 / size + 1.) * (visible[3] as f64 / size + 1.) <= 4200. {
+                if (visible[2] as f64 / size + 1.) * (visible[3] as f64 / size + 1.) <= 6400. {
                     break;
                 }
                 level += 1;
@@ -7355,15 +7696,23 @@ pub mod maps {
                         .store
                         .query(prefix[0], prefix[1], prefix[2], r, 3072)
                 });
+                let min_cx =
+                    r[0].div_euclid(16)
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                let max_cx =
+                    r[0].saturating_add(r[2].saturating_sub(1).max(0))
+                        .div_euclid(16)
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
                 sources.extend(
                     self.tiles
-                        .keys()
-                        .filter(|k| {
-                            k.0 == v.dimension
-                                && k.1 == v.layer
-                                && intersects(r, [i64::from(k.2) * 16, i64::from(k.3) * 16, 16, 16])
+                        .range(
+                            (v.dimension, v.layer, min_cx, i32::MIN)
+                                ..=(v.dimension, v.layer, max_cx, i32::MAX),
+                        )
+                        .filter(|(k, _)| {
+                            intersects(r, [i64::from(k.2) * 16, i64::from(k.3) * 16, 16, 16])
                         })
-                        .map(|k| record_key(k.0, k.1, k.2, k.3)),
+                        .map(|(k, _)| record_key(k.0, k.1, k.2, k.3)),
                 );
                 sources.sort_unstable();
                 sources.dedup();
@@ -8147,6 +8496,8 @@ pub mod maps {
                     && view.layer == Layer::Surface
                     && intersects(region, k.bounds())
             });
+            self.rebuild_tile_accounting();
+            let hot_limit = Self::budget_split(self.limit).0;
             let mut used = self.bytes();
             for key in keys.into_iter().take(candidates) {
                 let fine = record_layer(key).is_some_and(|l| l == view.layer)
@@ -8176,20 +8527,20 @@ pub mod maps {
                     continue;
                 };
                 let size = tile_bytes(&tile);
-                if used.saturating_add(size) > self.limit / 2 {
+                if used.saturating_add(size) > hot_limit {
                     self.paged = true;
                     continue;
                 }
                 used += size;
                 self.clock += 1;
                 if fine {
-                    self.tiles.insert(
+                    self.put_tile(
                         (view.dimension, view.layer, key[3], key[4]),
-                        (self.clock, tile),
+                        self.clock,
+                        tile,
                     );
                 } else {
-                    self.lod_tiles
-                        .insert((view.dimension, lod), (self.clock, tile));
+                    self.put_lod_tile((view.dimension, lod), self.clock, tile);
                 }
             }
             Ok(())
@@ -8217,7 +8568,7 @@ pub mod maps {
                 }
             }
             self.clock += 1;
-            self.tiles.insert(key, (self.clock, Arc::new(tile)));
+            self.put_tile(key, self.clock, Arc::new(tile));
             true
         }
         pub fn insert_lod(&mut self, dimension: Dimension, key: LodKey, tile: Tile) -> bool {
@@ -8248,55 +8599,65 @@ pub mod maps {
             if !self.lod_tiles.contains_key(&(dimension, key))
                 && let Some(old) = self.coarse_at(dimension, key)
             {
-                self.lod_tiles.insert((dimension, key), (self.clock, old));
+                self.put_lod_tile((dimension, key), self.clock, old);
             }
-            if let Some((stamp, old)) = self.lod_tiles.get_mut(&(dimension, key)) {
-                let old = Arc::make_mut(old);
+            if let Some((old_stamp, old_arc)) = self.lod_tiles.get(&(dimension, key)) {
+                let old_stamp = *old_stamp;
+                let old_bytes = tile_bytes(old_arc);
+                let mut merged = (**old_arc).clone();
                 // Old-palette coverage stays in its original record. Persist
                 // only newly observed colours, so a later partial snapshot can
                 // still replace legacy cells instead of treating them as final.
                 if recolor {
-                    old.pixels.fill(0);
+                    merged.pixels.fill(0);
                 }
                 let mut changed = recolor;
                 for i in 0..256 {
                     let pixel = i * 4..i * 4 + 4;
-                    let before = &old.pixels[pixel.clone()];
+                    let before = &merged.pixels[pixel.clone()];
                     let after = &tile.pixels[pixel.clone()];
                     if after[3] != 0 && (before[3] == 0 || refresh_colors && before != after) {
-                        old.pixels[pixel].copy_from_slice(after);
-                        old.heights[i] = tile.heights[i];
+                        merged.pixels[pixel].copy_from_slice(after);
+                        merged.heights[i] = tile.heights[i];
                         if !tile.biomes.is_empty() {
-                            if old.biomes.len() != 256 {
-                                old.biomes.resize(256, None);
+                            if merged.biomes.len() != 256 {
+                                merged.biomes.resize(256, None);
                             }
-                            old.biomes[i] = tile.biomes.get(i).cloned().flatten();
+                            merged.biomes[i] = tile.biomes.get(i).cloned().flatten();
                         }
                         changed = true;
                     }
                 }
                 if !tile.biomes.is_empty() {
-                    if old.biomes.len() != 256 {
-                        old.biomes.resize(256, None);
+                    if merged.biomes.len() != 256 {
+                        merged.biomes.resize(256, None);
                     }
                     for i in 0..256 {
-                        if old.biomes[i].is_none()
+                        if merged.biomes[i].is_none()
                             && let Some(name) = tile.biomes.get(i).cloned().flatten()
                         {
-                            old.biomes[i] = Some(name);
+                            merged.biomes[i] = Some(name);
                             changed = true;
                         }
                     }
                 }
                 if changed {
                     self.clock += 1;
-                    *stamp = self.clock;
+                    let new_stamp = self.clock;
+                    let new_bytes = tile_bytes(&merged);
+                    self.lod_order.remove(&(old_stamp, dimension, key));
+                    self.lod_order.insert((new_stamp, dimension, key));
+                    self.tiles_bytes = self
+                        .tiles_bytes
+                        .saturating_sub(old_bytes)
+                        .saturating_add(new_bytes);
+                    self.lod_tiles
+                        .insert((dimension, key), (new_stamp, Arc::new(merged)));
                 }
                 return changed;
             }
             self.clock += 1;
-            self.lod_tiles
-                .insert((dimension, key), (self.clock, Arc::new(tile)));
+            self.put_lod_tile((dimension, key), self.clock, Arc::new(tile));
             true
         }
         pub fn coverage(&self) -> Coverage {
@@ -8390,18 +8751,26 @@ pub mod maps {
             } else {
                 (self.limit / 4096).clamp(4096, 32_768)
             };
+            let min_cx = region[0]
+                .div_euclid(16)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            let max_cx = region[0]
+                .saturating_add(region[2].saturating_sub(1).max(0))
+                .div_euclid(16)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
             let mut fine: BTreeSet<_> = self
                 .tiles
-                .keys()
-                .filter(|key| {
-                    key.0 == view.dimension
-                        && key.1 == view.layer
-                        && intersects(
-                            region,
-                            [i64::from(key.2) * 16, i64::from(key.3) * 16, 16, 16],
-                        )
+                .range(
+                    (view.dimension, view.layer, min_cx, i32::MIN)
+                        ..=(view.dimension, view.layer, max_cx, i32::MAX),
+                )
+                .filter(|(key, _)| {
+                    intersects(
+                        region,
+                        [i64::from(key.2) * 16, i64::from(key.3) * 16, 16, 16],
+                    )
                 })
-                .map(|key| [key.2, key.3])
+                .map(|(key, _)| [key.2, key.3])
                 .collect();
             let mut coarse: BTreeSet<_> = if view.layer == Layer::Surface {
                 self.lod_tiles
@@ -8935,6 +9304,7 @@ pub mod maps {
         pub ram_bytes: usize,
         pub overview_bytes: usize,
         pub read_cache_bytes: usize,
+        pub pending_bytes: usize,
         pub ram_limit_bytes: usize,
         pub detailed_tiles: usize,
         pub lod_tiles: usize,
@@ -9241,7 +9611,7 @@ pub mod maps {
                                 cache.limit = new.limit;
                                 if let Some(backing) = &cache.backing {
                                     let mut b = backing.borrow_mut();
-                                    b.limit = new.limit / 4;
+                                    b.limit = Cache::budget_split(new.limit).1;
                                     b.reads.clear();
                 b.read_order.clear();
                                     b.read_bytes = 0;
@@ -9483,6 +9853,10 @@ pub mod maps {
                                     .backing
                                     .as_ref()
                                     .map_or(0, |b| b.borrow().read_bytes),
+                                pending_bytes: cache
+                                    .backing
+                                    .as_ref()
+                                    .map_or(0, |b| b.borrow().store.pending_bytes()),
                                 ram_limit_bytes: cache.limit,
                                 detailed_tiles: cache.tiles.len(),
                                 lod_tiles: cache.lod_tiles.len(),

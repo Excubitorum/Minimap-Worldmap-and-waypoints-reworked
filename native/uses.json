@@ -103,6 +103,10 @@
       "hash": "a355ea9c6ac69a5553e789ab35091483"
     },
     {
+      "id": "handle:ChunkRef::forced",
+      "hash": "cd9941e7299720a46561b21ee4f678dd"
+    },
+    {
       "id": "handle:ChunkRef::level",
       "hash": "2d655cd82ab7258d2a2e8018cc0f1724"
     },
@@ -275,6 +279,10 @@
       "hash": "233087d8bbae0981940407ea8a361490"
     },
     {
+      "id": "handle:EntityTypeKey::category",
+      "hash": "e46281843636e07ab08bd89e664bce97"
+    },
+    {
       "id": "handle:EntityTypeKey::id",
       "hash": "c3cca26f02486d5f991f9efe4f2edd67"
     },
@@ -379,6 +387,10 @@
       "hash": "03abab8c3227dc6f4d5e36827127a1ef"
     },
     {
+      "id": "handle:KeyRegistration::category",
+      "hash": "449c5694506d051849a8c883fcd11f6e"
+    },
+    {
       "id": "handle:KeyRegistration::label",
       "hash": "a40c2025a3c5c27d54cab897c01f82fe"
     },
@@ -433,6 +445,10 @@
     {
       "id": "handle:LevelRef::dimension",
       "hash": "2de7a18136da69ced5a38985493e5014"
+    },
+    {
+      "id": "handle:LevelRef::entities_in",
+      "hash": "92aa1c8001e92761483f0fb7c4b33705"
     },
     {
       "id": "handle:LevelRef::height",
@@ -1123,6 +1139,10 @@
       "hash": "dc574bdc8c40c0d76c4b6c5fe54df648"
     },
     {
+      "id": "method:ClientSession::client_level",
+      "hash": "4740f60f2910b6ffe0391ed120fc38b4"
+    },
+    {
       "id": "method:ClientSession::client_server",
       "hash": "f449b2963711ffef447db1604115beaa"
     },
@@ -1626,6 +1646,15 @@
     {
       "id": "method:prelude::EntitiesHost::entity",
       "hash": "a35b63a55ef61ea9789749256fc45951",
+      "reached_from": [
+        "trait:ClientHost",
+        "trait:Host",
+        "trait:ServerHost"
+      ]
+    },
+    {
+      "id": "method:prelude::EntitiesHost::entity_type_is_enemy",
+      "hash": "39ab8819018da00ba219fbf5fdb35207",
       "reached_from": [
         "trait:ClientHost",
         "trait:Host",
@@ -3311,6 +3340,10 @@
       "built": "none"
     },
     {
+      "id": "type:KeyRegistration.category",
+      "hash": "a7f84a8cf27d3b471313de6122f55ce9"
+    },
+    {
       "id": "type:KeyRegistration.id",
       "hash": "a7f84a8cf27d3b471313de6122f55ce9"
     },
@@ -3546,6 +3579,26 @@
     {
       "id": "type:MirrorEvent.state",
       "hash": "d086e490a587ab4ecadc17598a549bb4"
+    },
+    {
+      "id": "type:MobCategory",
+      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
+      "impls": [
+        "Clone",
+        "Copy",
+        "Debug",
+        "Eq",
+        "Hash",
+        "PartialEq"
+      ]
+    },
+    {
+      "id": "type:MobCategory.Misc",
+      "hash": "a61100ef8f1be24de054a8f9a745236c"
+    },
+    {
+      "id": "type:MobCategory.Monster",
+      "hash": "a61100ef8f1be24de054a8f9a745236c"
     },
     {
       "id": "type:MouseButton",
@@ -4849,6 +4902,10 @@
         "Debug",
         "PartialEq"
       ]
+    },
+    {
+      "id": "type:text::TextObject.Atlas",
+      "hash": "2c9ae597a0f4ff386b37f985408d90c9"
     },
     {
       "id": "type:text::TextObject.Player",

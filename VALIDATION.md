@@ -1,5 +1,26 @@
 # Validation
 
+## 0.8.2 — Entity radar, 2-column themed settings UI, RAM/performance overhaul, RAM-only local worlds, hover Y/LOD/loading & teleport fixes
+
+Linux, signed Horizon Nightly `nightly-2026-12-20-c666da0`
+(`c666da0ce8ba97d5542e9d321d40f9df10455e29`, mixins
+`4b21053b491513f3991272cca1898e39889de06c`), SDK Rust `1.99.1`, and launcher
+`0.2.111`. Pure official SDK (`api = "0.2"`, zero `[[native.module]]` entries,
+zero `[[native.mixin]]` injections), shipping `native/uses.json` (118,847 bytes,
+schema 1, `made_for = c666da0ce8ba97d5542e9d321d40f9df10455e29`).
+`cargo-horizon-mod build` reported `Nightly compatibility: portable`.
+
+Validation results:
+- `cargo fmt --all -- --check` and `rustfmt --edition 2024 --check --config skip_children=true native/*.rs` — passed.
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
+- `cargo test --workspace --locked --offline` — passed (153 runtime tests, 1 audit test, 3 manual benchmarks ignored).
+- SDK crate `cargo test --lib --offline` (Rust `1.99.1`, against `c666da0` signed SDK) — passed (173 tests, 0 failed, 3 ignored).
+- `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, deterministic packaging, `uses.json` schema/pin check, 5 locales / 136 keys each, installer fixture, 85 stitched RGBA PNG icons, and `cargo-horizon-mod check --json` `"ok":true`).
+- `python3 tools/horizon.py check` and `python3 tools/test_stage.py` — passed (`native-c666da0-f379e65c5a43`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`).
+
+Archive `target/minimap_worldmap_waypoints_reworked-0.8.2.hmod`, 501,346 bytes.
+SHA-256 `21afcc12fc89adacc255a37112f54ef293ea9d4fd0d6dcbe06ce0cb87c6b8add`.
+
 ## 0.8.1 — Horizon Nightly 2026-12-20 (`c666da0`) signed SDK pin update
 
 Linux, signed Horizon Nightly `nightly-2026-12-20-c666da0`

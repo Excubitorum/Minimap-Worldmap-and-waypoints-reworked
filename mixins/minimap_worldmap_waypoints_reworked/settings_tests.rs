@@ -162,7 +162,7 @@ macro_rules! define_tests {
                         let before=selected;assert!(!selected.select_option(button,options.len()));assert_eq!(selected,before);
                     }
                 }
-                for action in [6,18,19,26,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
+                for action in [6,18,19,31,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
             }
             #[test]
             fn changing_marker_variants_activates_the_shape_and_preserves_saved_choices() {
@@ -867,6 +867,63 @@ macro_rules! define_tests {
                 assert_eq!(settings.fitted_size(100.0, 80.0), Some(16.0));
                 assert_eq!(settings.fitted_size(1.0, 1.0), None);
                 assert_eq!(settings.size_px, 128);
+            }
+
+            #[test]
+            fn entity_classification_elevation_and_settings_roundtrip() {
+                assert_eq!(
+                    classify_mob("minecraft:zombie", true),
+                    Some(EntityDisposition::Hostile)
+                );
+                assert_eq!(
+                    classify_mob("minecraft:enderman", true),
+                    Some(EntityDisposition::Neutral)
+                );
+                assert_eq!(
+                    classify_mob("minecraft:spider", true),
+                    Some(EntityDisposition::Neutral)
+                );
+                assert_eq!(
+                    classify_mob("minecraft:wolf", false),
+                    Some(EntityDisposition::Neutral)
+                );
+                assert_eq!(
+                    classify_mob("minecraft:iron_golem", false),
+                    Some(EntityDisposition::Neutral)
+                );
+                assert_eq!(
+                    classify_mob("minecraft:cow", false),
+                    Some(EntityDisposition::Passive)
+                );
+                assert_eq!(
+                    classify_mob("mymod:custom_boss", true),
+                    Some(EntityDisposition::Hostile)
+                );
+                assert_eq!(classify_mob("minecraft:player", false), None);
+                assert_eq!(classify_mob("minecraft:armor_stand", false), None);
+
+                assert_eq!(entity_elevation(68.1, 64.0), EntityElevation::Above);
+                assert_eq!(entity_elevation(68.0, 64.0), EntityElevation::Same);
+                assert_eq!(entity_elevation(64.0, 64.0), EntityElevation::Same);
+                assert_eq!(entity_elevation(60.0, 64.0), EntityElevation::Same);
+                assert_eq!(entity_elevation(59.9, 64.0), EntityElevation::Below);
+
+                let mut s = Settings::default();
+                assert!(s.show_entities);
+                assert!(!s.entity_labels);
+                assert_eq!(s.entity_hostile_color, minimap::EntityColor::Red);
+                assert_eq!(s.entity_neutral_color, minimap::EntityColor::Yellow);
+                assert_eq!(s.entity_passive_color, minimap::EntityColor::Green);
+
+                assert!(s.select_option(26, 1));
+                assert!(s.select_option(27, 1));
+                assert!(s.select_option(28, 5));
+                assert!(s.select_option(29, 4));
+                assert!(s.select_option(30, 3));
+                let decoded = Settings::decode(&s.encode());
+                assert_eq!(decoded, s);
+                assert!(!decoded.show_entities);
+                assert!(decoded.entity_labels);
             }
         }
     };

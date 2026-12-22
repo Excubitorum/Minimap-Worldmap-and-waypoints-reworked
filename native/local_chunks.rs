@@ -41,6 +41,7 @@ const MAX_CHUNK_UNCOMPRESSED: usize = 16 * 1024 * 1024;
 const MAX_QUEUED_CHUNKS: usize = 256;
 const MAX_CACHED_HEADERS: usize = 32;
 const ABSENT_RECHECK_COOLDOWN: Duration = Duration::from_secs(10);
+const SUBMIT_COOLDOWN: Duration = Duration::from_secs(2);
 const MAX_SEEN_ENTRIES: usize = 32768;
 
 #[derive(Clone, Debug)]
@@ -148,19 +149,34 @@ struct HeaderCache {
 }
 
 impl HeaderCache {
-    fn location(&mut self, path: &Path, lx: usize, lz: usize) -> Option<u32> {
-        let now = Instant::now();
-        let meta_mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
-        if let Some(entry) = self.entries.get(path) {
-            let fresh = match (entry.locations.is_some(), entry.mtime, meta_mtime) {
-                (true, a, b) => a == b,
-                (false, _, _) => now.duration_since(entry.checked_at) < ABSENT_RECHECK_COOLDOWN,
-            };
-            if fresh {
-                return entry.locations.map(|locs| locs[lz * 32 + lx]);
-            }
+    /// Fast in-memory lookup (no disk I/O while holding the shared lock).
+    /// Returns `Some(entry_opt)` if cached and fresh, or `None` if the caller
+    /// should stat/read the `.mca` header outside the lock and call `store`.
+    fn lookup(&self, path: &Path, lx: usize, lz: usize, now: Instant) -> Option<Option<u32>> {
+        let entry = self.entries.get(path)?;
+        let ttl = if entry.locations.is_some() {
+            Duration::from_secs(2)
+        } else {
+            ABSENT_RECHECK_COOLDOWN
+        };
+        if now.duration_since(entry.checked_at) < ttl {
+            return Some(entry.locations.map(|locs| locs[lz * 32 + lx]));
         }
-        let locations = read_location_header(path);
+        None
+    }
+
+    fn cached_mtime(&self, path: &Path) -> Option<(Option<SystemTime>, Option<[u32; 1024]>)> {
+        let entry = self.entries.get(path)?;
+        Some((entry.mtime, entry.locations))
+    }
+
+    fn store(
+        &mut self,
+        path: &Path,
+        mtime: Option<SystemTime>,
+        locations: Option<[u32; 1024]>,
+        now: Instant,
+    ) {
         if !self.entries.contains_key(path) {
             while self.entries.len() >= MAX_CACHED_HEADERS {
                 if let Some(oldest) = self.order.pop_front() {
@@ -174,17 +190,31 @@ impl HeaderCache {
         self.entries.insert(
             path.to_path_buf(),
             CachedHeader {
-                mtime: meta_mtime,
+                mtime,
                 locations,
                 checked_at: now,
             },
         );
-        locations.map(|locs| locs[lz * 32 + lx])
     }
 
     fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
+    }
+
+    #[cfg(test)]
+    fn location(&mut self, path: &Path, lx: usize, lz: usize) -> Option<u32> {
+        let now = Instant::now();
+        if let Some(loc) = self.lookup(path, lx, lz, now) {
+            return loc;
+        }
+        let meta_mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+        let locations = match self.cached_mtime(path) {
+            Some((prev_mtime, Some(prev_locs))) if prev_mtime == meta_mtime => Some(prev_locs),
+            _ => read_location_header(path),
+        };
+        self.store(path, meta_mtime, locations, Instant::now());
+        locations.map(|locs| locs[lz * 32 + lx])
     }
 }
 
@@ -214,7 +244,7 @@ struct SharedState {
     queue: VecDeque<WorkItem>,
     in_flight: BTreeSet<(Dimension, Layer, [i32; 2])>,
     absent_until: BTreeMap<(Dimension, Layer, [i32; 2]), Instant>,
-    submitted: BTreeSet<(Dimension, Layer, [i32; 2])>,
+    submitted_until: BTreeMap<(Dimension, Layer, [i32; 2]), Instant>,
     headers: HeaderCache,
 }
 
@@ -225,6 +255,7 @@ pub struct LocalChunkLoader {
     generation: Arc<AtomicU64>,
     active_workers: Arc<AtomicUsize>,
     last_scope: Option<(u64, PathBuf, Dimension, Layer, u64)>,
+    last_scan: Option<(Instant, [i32; 4])>,
 }
 
 impl Default for LocalChunkLoader {
@@ -241,6 +272,7 @@ impl LocalChunkLoader {
             generation: Arc::new(AtomicU64::new(1)),
             active_workers: Arc::new(AtomicUsize::new(0)),
             last_scope: None,
+            last_scan: None,
         }
     }
 
@@ -251,17 +283,48 @@ impl LocalChunkLoader {
     pub fn reset(&mut self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.last_scope = None;
+        self.last_scan = None;
         let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         s.queue.clear();
         s.in_flight.clear();
         s.absent_until.clear();
-        s.submitted.clear();
+        s.submitted_until.clear();
         s.headers.clear();
     }
 
     pub fn pending_count(&self) -> usize {
         let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         s.queue.len() + s.in_flight.len()
+    }
+
+    /// Returns `true` when `chunk` is queued/in-flight for `.mca` decoding or is known to
+    /// exist in a cached `.mca` region header while not yet shown on the map.
+    pub fn is_chunk_loading(&self, dimension: Dimension, layer: Layer, chunk: [i32; 2]) -> bool {
+        let now = Instant::now();
+        let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (dimension, layer, chunk);
+        if s.in_flight.contains(&key)
+            || s.submitted_until
+                .get(&key)
+                .is_some_and(|until| *until > now)
+        {
+            return true;
+        }
+        let Some((_, ref region_dir, scope_dim, _, _)) = self.last_scope else {
+            return false;
+        };
+        if scope_dim != dimension {
+            return false;
+        }
+        let rx = chunk[0].div_euclid(32);
+        let rz = chunk[1].div_euclid(32);
+        let lx = chunk[0].rem_euclid(32) as usize;
+        let lz = chunk[1].rem_euclid(32) as usize;
+        let path = region_dir.join(format!("r.{rx}.{rz}.mca"));
+        s.headers
+            .lookup(&path, lx, lz, now)
+            .flatten()
+            .is_some_and(|entry| entry != 0)
     }
 
     /// Queue missing visible chunks for targeted `.mca` sector decoding while zoomed in.
@@ -301,7 +364,7 @@ impl LocalChunkLoader {
                 old.0 != session || old.1 != region_dir || old.4 != palette_version
             }) {
                 s.absent_until.clear();
-                s.submitted.clear();
+                s.submitted_until.clear();
                 s.headers.clear();
             }
             self.last_scope = Some(scope);
@@ -312,57 +375,67 @@ impl LocalChunkLoader {
         let mut candidates: Vec<(i64, [i32; 2])> = Vec::new();
         {
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            // Prune off-screen queued chunks immediately so workers always track the camera.
-            let mut retained = VecDeque::with_capacity(s.queue.len());
-            while let Some(item) = s.queue.pop_front() {
-                let c = item.chunk;
-                if c[0] >= min_cx && c[0] <= max_cx && c[1] >= min_cz && c[1] <= max_cz {
-                    retained.push_back(item);
-                } else {
-                    s.in_flight.remove(&(item.dimension, item.layer, c));
-                }
-            }
-            s.queue = retained;
-
-            if s.submitted.len() > MAX_SEEN_ENTRIES {
-                s.submitted.clear();
-            }
-            if s.absent_until.len() > MAX_SEEN_ENTRIES {
-                s.absent_until.retain(|_, until| *until > now);
-            }
-
-            for cz in min_cz..=max_cz {
-                for cx in min_cx..=max_cx {
-                    let chunk = [cx, cz];
-                    let key = (dimension, layer, chunk);
-                    if loaded.contains(&chunk)
-                        || maps.contains(dimension, layer, chunk)
-                        || s.in_flight.contains(&key)
-                        || s.submitted.contains(&key)
-                        || s.absent_until.get(&key).is_some_and(|until| *until > now)
-                    {
-                        continue;
+            let same_bounds = self.last_scan.is_some_and(|(at, b)| {
+                b == visible_bounds && now.duration_since(at) < Duration::from_millis(50)
+            });
+            if same_bounds && s.queue.len() >= MAX_QUEUED_CHUNKS / 2 {
+                // Workers are already busy with this exact viewport; avoid rescanning the grid on the UI thread.
+            } else {
+                self.last_scan = Some((now, visible_bounds));
+                // Prune off-screen queued chunks immediately so workers always track the camera.
+                let mut retained = VecDeque::with_capacity(s.queue.len());
+                while let Some(item) = s.queue.pop_front() {
+                    let c = item.chunk;
+                    if c[0] >= min_cx && c[0] <= max_cx && c[1] >= min_cz && c[1] <= max_cz {
+                        retained.push_back(item);
+                    } else {
+                        s.in_flight.remove(&(item.dimension, item.layer, c));
                     }
-                    let dx = i64::from(cx - focus_chunk[0]);
-                    let dz = i64::from(cz - focus_chunk[1]);
-                    candidates.push((dx * dx + dz * dz, chunk));
                 }
-            }
-            if candidates.is_empty() && s.queue.is_empty() {
-                return;
-            }
-            candidates.sort_unstable_by_key(|c| c.0);
-            let room = MAX_QUEUED_CHUNKS.saturating_sub(s.queue.len());
-            for (_, chunk) in candidates.into_iter().take(room) {
-                let key = (dimension, layer, chunk);
-                if s.in_flight.insert(key) {
-                    s.queue.push_back(WorkItem {
-                        chunk,
-                        region_dir: region_dir.clone(),
-                        dimension,
-                        layer,
-                        min_y,
-                    });
+                s.queue = retained;
+
+                if s.submitted_until.len() > MAX_SEEN_ENTRIES {
+                    s.submitted_until.retain(|_, until| *until > now);
+                }
+                if s.absent_until.len() > MAX_SEEN_ENTRIES {
+                    s.absent_until.retain(|_, until| *until > now);
+                }
+
+                for cz in min_cz..=max_cz {
+                    for cx in min_cx..=max_cx {
+                        let chunk = [cx, cz];
+                        let key = (dimension, layer, chunk);
+                        if loaded.contains(&chunk)
+                            || maps.contains(dimension, layer, chunk)
+                            || s.in_flight.contains(&key)
+                            || s.submitted_until
+                                .get(&key)
+                                .is_some_and(|until| *until > now)
+                            || s.absent_until.get(&key).is_some_and(|until| *until > now)
+                        {
+                            continue;
+                        }
+                        let dx = i64::from(cx - focus_chunk[0]);
+                        let dz = i64::from(cz - focus_chunk[1]);
+                        candidates.push((dx * dx + dz * dz, chunk));
+                    }
+                }
+                if candidates.is_empty() && s.queue.is_empty() {
+                    return;
+                }
+                candidates.sort_unstable_by_key(|c| c.0);
+                let room = MAX_QUEUED_CHUNKS.saturating_sub(s.queue.len());
+                for (_, chunk) in candidates.into_iter().take(room) {
+                    let key = (dimension, layer, chunk);
+                    if s.in_flight.insert(key) {
+                        s.queue.push_back(WorkItem {
+                            chunk,
+                            region_dir: region_dir.clone(),
+                            dimension,
+                            layer,
+                            min_y,
+                        });
+                    }
                 }
             }
         }
@@ -413,7 +486,8 @@ impl LocalChunkLoader {
                         if maps.contains(item.dimension, item.layer, item.chunk) {
                             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                             s.in_flight.remove(&key);
-                            s.submitted.insert(key);
+                            s.submitted_until
+                                .insert(key, Instant::now() + SUBMIT_COOLDOWN);
                             continue;
                         }
 
@@ -422,9 +496,37 @@ impl LocalChunkLoader {
                         let lx = item.chunk[0].rem_euclid(32) as usize;
                         let lz = item.chunk[1].rem_euclid(32) as usize;
                         let path = item.region_dir.join(format!("r.{rx}.{rz}.mca"));
-                        let loc = {
-                            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                            s.headers.location(&path, lx, lz)
+                        let now = Instant::now();
+                        let cached = {
+                            let s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            (
+                                s.headers.lookup(&path, lx, lz, now),
+                                s.headers.cached_mtime(&path),
+                            )
+                        };
+                        let loc = match cached {
+                            (Some(loc), _) => loc,
+                            (None, prev) => {
+                                // Perform stat + 4 KiB header read outside the shared mutex so
+                                // sibling workers and the UI thread never stall on disk I/O.
+                                let meta_mtime = std::fs::metadata(&path)
+                                    .ok()
+                                    .and_then(|m| m.modified().ok());
+                                let locations = match prev {
+                                    Some((prev_mtime, Some(prev_locs)))
+                                        if prev_mtime == meta_mtime =>
+                                    {
+                                        Some(prev_locs)
+                                    }
+                                    _ => read_location_header(&path),
+                                };
+                                shared
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .headers
+                                    .store(&path, meta_mtime, locations, Instant::now());
+                                locations.map(|locs| locs[lz * 32 + lx])
+                            }
                         };
                         let tile = loc
                             .filter(|&entry| entry != 0)
@@ -454,8 +556,8 @@ impl LocalChunkLoader {
                                 shared
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .submitted
-                                    .insert(key);
+                                    .submitted_until
+                                    .insert(key, Instant::now() + SUBMIT_COOLDOWN);
                             }
                         } else {
                             s.absent_until

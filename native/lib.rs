@@ -28,6 +28,7 @@ static INSTANCE_DIR: OnceLock<PathBuf> = OnceLock::new();
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static MIRROR: OnceLock<Mutex<Settings>> = OnceLock::new();
 static OPEN_CACHES: AtomicBool = AtomicBool::new(false);
+static OPEN_SETTINGS: AtomicBool = AtomicBool::new(false);
 
 fn screen_scope(host: &dyn ClientHost, screen: &ScreenView<'_>) -> Option<bool> {
     if !host.on(runtime::MOD_ID) {
@@ -35,7 +36,7 @@ fn screen_scope(host: &dyn ClientHost, screen: &ScreenView<'_>) -> Option<bool> 
     }
     if host.mod_screen() == Some(runtime::MOD_ID) {
         Some(false)
-    } else if screen.id == "title" {
+    } else if screen.id == "title" || frontend::title_overlay_active() {
         Some(true)
     } else {
         None
@@ -125,10 +126,17 @@ impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
         if let Some(root) = cx.instance_dir().ok().and_then(native_path) {
             let _ = INSTANCE_DIR.set(root.clone());
-            let _ = DATA_DIR.set(
-                root.join("horizon-mods/.horizon-mod-data")
-                    .join(runtime::MOD_ID),
-            );
+            let data_dir = root
+                .join("horizon-mods/.horizon-mod-data")
+                .join(runtime::MOD_ID);
+            let _ = DATA_DIR.set(data_dir.clone());
+            // Remove legacy `.mwwr` disk caches for local saves off-thread; server caches stay intact.
+            let cache_dir = data_dir.join("cache");
+            let _ = std::thread::Builder::new()
+                .name("mwwr-local-cache-cleanup".into())
+                .spawn(move || {
+                    let _ = runtime::cache_manager::cleanup_local_world_caches(&cache_dir);
+                });
         }
         let mut preferences = legacy_preferences();
         for (key, button) in runtime::SDK_SETTING_ROWS {
@@ -153,6 +161,13 @@ impl Hooks for Mod {
                 KeyRegistration::new(id, default).label(&format!("mwwr.key.{id}")),
             );
         }
+        r.register_setting(SettingSpec::choice(
+            "open_settings",
+            "mwwr.setting.open_settings",
+            ["mwwr.action.open_settings", "mwwr.action.open_settings"],
+            0,
+        ))
+        .expect("valid open_settings action");
         for (key, button) in runtime::SDK_SETTING_ROWS {
             let options = runtime::minimap::Settings::options(button)
                 .iter()
@@ -203,6 +218,10 @@ impl Hooks for Mod {
 
     fn setting_changed(&self, host: &mut dyn ClientHost, event: &mut SettingChangedEvent<'_>) {
         if !host.on(runtime::MOD_ID) || event.mod_id != runtime::MOD_ID {
+            return;
+        }
+        if event.key == "open_settings" {
+            OPEN_SETTINGS.store(true, Ordering::Release);
             return;
         }
         if event.key == "cache_manager" {
@@ -336,6 +355,9 @@ impl Hooks for Mod {
         }
         if let Some(controller) = controller() {
             persist_preferences(host, controller, false);
+            if OPEN_SETTINGS.swap(false, Ordering::AcqRel) {
+                frontend::open_settings_from_options(host, controller);
+            }
             if OPEN_CACHES.swap(false, Ordering::AcqRel) {
                 frontend::open_cache_manager_from_settings(host, controller);
             }
@@ -422,7 +444,8 @@ impl Hooks for Mod {
         event: &mut ScreenMouseDraggedPreEvent<'_>,
     ) -> Flow {
         if let Some(title) = screen_scope(host, event.screen)
-            && frontend::drag(event.screen, title, event.button, event.delta)
+            && let Some(controller) = controller()
+            && frontend::drag(controller, event.screen, title, event.button, event.delta)
         {
             Flow::Cancel
         } else {
