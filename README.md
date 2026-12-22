@@ -1,12 +1,16 @@
 # Minimap, Worldmap and waypoints reworked
 
 A native Horizon mod by daniliammo, continued as [Gurov08ruS](https://github.com/Gurov08ruS).
-Version **0.8.0** runs **100% on Horizon's official `api = "0.2"` native SDK** (zero engine modules, zero mixin injections) in the modern flat **`.hmod`** format with `uses.json` for cross-version compatibility across Nightly updates. It delivers fast batched chunk/region loading, complete multi-level LOD coverage, seam-free rendering with accurate resource-pack colours, the cache manager, vanilla Minecraft UI styling, and configurable two-letter waypoint markers. Earlier **0.6.1** packages use the legacy `.hnmod` format for the older game.
+Version **0.8.1** runs **100% on Horizon's official `api = "0.2"` native SDK** (zero engine modules, zero mixin injections) in the modern flat **`.hmod`** format with `uses.json` for cross-version compatibility across Nightly updates, targeting signed Horizon Nightly **2026-12-20 · `c666da0`**. It delivers fast batched chunk/region loading, complete multi-level LOD coverage, seam-free rendering with accurate resource-pack colours, the cache manager, vanilla Minecraft UI styling, and configurable two-letter waypoint markers. Earlier **0.6.1** packages use the legacy `.hnmod` format for the older game.
 Use the current `.hmod` source package with the current launcher. See [CHANGELOG.md](CHANGELOG.md).
 
 <p align="center">
   <img src="assets/icon.png" width="128" alt="Minimap, Worldmap and waypoints reworked mod icon">
 </p>
+
+## New in 0.8.1
+
+Updated to signed Horizon Nightly **2026-12-20 · `c666da0`** (`c666da0ce8ba97d5542e9d321d40f9df10455e29`, mixins `4b21053b491513f3991272cca1898e39889de06c`) with regenerated portable `uses.json` (858 entries) so Horizon Launcher's mod browser lists the mod under its default compatibility filter for current Nightly instances.
 
 ## New in 0.8.0
 

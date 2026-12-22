@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1 — Horizon Nightly 2026-12-20 (`c666da0`) SDK pin update
+
+- Update the signed Horizon SDK pin from Nightly `2026-12-13` (`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`) to Nightly `2026-12-20` (`c666da0ce8ba97d5542e9d321d40f9df10455e29`, mixins `4b21053b491513f3991272cca1898e39889de06c`) so the mod appears in Horizon Launcher's mod browser under the default compatibility filter for current Nightly instances.
+- Regenerate `native/uses.json` (schema 1, 858 entries, `Nightly compatibility: portable`) against the `c666da0` signed SDK and clear obsolete legacy engine-source hashes from `compatibility.json`.
+
 ## 0.8.0 — fast pure-SDK renderer, PNG atlas icons, low-RAM persistent cache, and accurate colours & relief
 
 - **Direct Horizon SDK terrain + persistent `.mwwr` cache + targeted on-demand local chunks (16–32 MiB RAM):** Replace bulk background `.mca` region streaming (`native/regions.rs`) with direct SDK reads (`client_surface_columns`, 16 chunks/call, up to 128/frame) for all loaded chunks, persistent `.mwwr` caching with pre-shaded `level 0..22` visual overviews for all worlds (local saves and servers), and a lightweight on-demand targeted `.mca` sector reader (`native/local_chunks.rs`) supporting Minecraft 26.3 (`dimensions/minecraft/{overworld,the_nether,the_end}/region`, heterogeneous `""`/`"id"` block palettes, `Status` filtering) plus legacy Anvil layouts. Triggers *only* when zoomed into detail (`bpp <= 8.0`) on already-generated local chunks outside render distance and not yet in `.mwwr`, reading only the missing visible chunk sectors (4 KiB cached headers, never whole `.mca` files) and persisting them permanently into `.mwwr` via `submit_ready_if_missing`. Deduplicate `Arc<str>` biomes per chunk and in `tile_bytes`, and scale the overview cache smoothly with `cache_ram_mib` (`8–64 MiB`).
