@@ -53,7 +53,7 @@ macro_rules! define_tests {
 
             #[test]
             fn partial_palette_upgrade_retains_old_coverage_and_accepts_later_fresh_cells() {
-                let dir=CacheDir::new("lod-partial-upgrade");let world="save:partial-colours";let d=Dimension::Overworld;let key=LodKey{x:0,z:0,level:4};let mut legacy=lod_record(d,key);legacy[2]=0;
+                let dir=CacheDir::new("lod-partial-upgrade");let world="save:partial-colours";let d=Dimension::Overworld;let key=LodKey{x:0,z:0,level:5};let mut legacy=lod_record(d,key);legacy[2]=0;
                 {let mut s=Store::open(&dir.0,world).unwrap();s.put(legacy,tile_encode(&coarse_tile([20,30,100])).unwrap()).unwrap();s.commit().unwrap();}
                 let mut cache=Cache::open(&dir.0,world,16*1024*1024).unwrap();let mut partial=coarse_tile([30,90,50]);partial.pixels[4..].fill(0);
                 assert!(cache.insert_lod(d,key,partial));let raw=cache.lod_tiles[&(d,key)].1.clone();assert_eq!(raw.pixels[7],0);cache.save(lod_record(d,key),raw).unwrap();cache.flush().unwrap();
@@ -71,10 +71,14 @@ macro_rules! define_tests {
                 for depth in [1,2,5,30] {let water=0x3a7a6a;let base=0x604830;assert_eq!(lod_water_color(Some(base),water,depth,false,0xa0a0ff),blend(base,water,water_alpha(depth)));}
                 assert_eq!(lod_water_color(None,0x3a7a6a,80,false,0xa0a0ff),0x3a7a6a);
                 assert_eq!(lod_water_color(Some(green),0x3f76e4,10,true,0xa0a0ff),0xa0a0ff);
+                // Snowy biomes: far terrain lost the snow on the trees as well.
+                assert_eq!(lod_snowy_biome_color("minecraft:spruce_leaves",green,0xffffff),blend(green,0xffffff,240));
+                assert_eq!(lod_snowy_biome_color("minecraft:grass_block",green,0xffffff),0xffffff);
+                assert_eq!(lod_snowy_biome_color("minecraft:ice",0x456789,0xffffff),0x456789);
             }
             #[test]
             fn lod_palette_upgrade_recolours_once_without_replacing_detailed_terrain() {
-                let dir=CacheDir::new("lod-colour-upgrade");let world="save:colours";let d=Dimension::Overworld;let key=LodKey{x:0,z:0,level:4};
+                let dir=CacheDir::new("lod-colour-upgrade");let world="save:colours";let d=Dimension::Overworld;let key=LodKey{x:0,z:0,level:5};
                 let mut old=lod_record(d,key);old[2]=0;
                 {let mut store=Store::open(&dir.0,world).unwrap();store.put(old,tile_encode(&coarse_tile([20,30,100])).unwrap()).unwrap();store.put(record_key(d,Layer::Surface,0,0),tile_encode(&saved_tile()).unwrap()).unwrap();store.commit().unwrap();}
                 let mut cache=Cache::open(&dir.0,world,16*1024*1024).unwrap();
@@ -213,6 +217,24 @@ macro_rules! define_tests {
                     thread::sleep(Duration::from_millis(5));
                 }
                 service.shutdown();
+            }
+            #[test]
+            fn backfill_fills_a_ram_only_cache_to_half_its_budget() {
+                let d = Dimension::Overworld;
+                let mut ram = Cache { limit: 256 * 1024, ..Cache::default() };
+                let mut x = 0;
+                while ram.backfill_room() {
+                    ram.put_tile((d, Layer::Surface, x, 0), x as u64, Arc::new(saved_tile()));
+                    x += 1;
+                }
+                assert!(x > 1 && ram.tiles_bytes >= ram.limit / 2 && ram.tiles_bytes < ram.limit);
+                // With a cache file the backfill saves the whole save into it.
+                let dir = CacheDir::new("backfill-room");
+                let mut saved = Cache::open(&dir.0, "server:room", 256 * 1024).unwrap();
+                for x in 0..x * 2 {
+                    saved.put_tile((d, Layer::Surface, x, 0), x as u64, Arc::new(saved_tile()));
+                }
+                assert!(saved.backfill_room());
             }
             #[test]
             fn offline_hover_identifies_lod_and_masks_it_with_detailed_chunks() {
@@ -356,6 +378,144 @@ macro_rules! define_tests {
                 assert_eq!(service.coverage().detailed_biome(d,Layer::Surface,[0,0]).as_deref(),Some("minecraft:forest"));
                 assert!(Arc::ptr_eq(frame.atlas.as_ref().unwrap(),service.frame().unwrap().atlas.as_ref().unwrap()));
                 service.shutdown();
+            }
+            #[test]
+            fn far_terrain_off_composes_overviews_from_explored_chunks_only() {
+                let dir=CacheDir::new("far-terrain-toggle");let d=Dimension::Overworld;let mut v=view(d);v.span=[100000.;2];
+                let key=LodKey{x:0,z:0,level:16};let node=overview_key(d,Layer::Surface,key);
+                let known=|cache:&mut Cache|cache.overview_get(node).unwrap().coverage.iter().filter(|c|**c!=0).count();
+                {
+                    let mut cache=Cache::open(&dir.0,"save:far",64*1024*1024).unwrap();
+                    cache.insert_lod(d,key,coarse_tile([30,100,80]));cache.save(lod_record(d,key),cache.lod_tiles[&(d,key)].1.clone()).unwrap();
+                    save_chunk(&mut cache,d,Layer::Surface,[0,0],saved_tile());finish_overviews(&mut cache,&v);
+                    assert!(!cache.sync_far_terrain(true));
+                    assert_eq!(known(&mut cache),256,"far terrain fills the whole node");
+                    assert!(cache.sync_far_terrain(false));finish_overviews(&mut cache,&v);
+                    assert_eq!(known(&mut cache),1,"only the pixel holding the explored chunk");
+                    assert!(!cache.sync_far_terrain(false));cache.flush().unwrap();
+                }
+                // Reopened, the cache knows its overviews hold no far terrain.
+                let mut cache=Cache::open(&dir.0,"save:far",64*1024*1024).unwrap();
+                assert!(cache.sync_far_terrain(false));assert!(cache.overviews.urgent.is_empty());
+                assert!(cache.sync_far_terrain(true));finish_overviews(&mut cache,&v);
+                assert_eq!(known(&mut cache),256);
+            }
+            #[test]
+            fn far_terrain_off_draws_no_raw_far_terrain_tiles() {
+                let mut cache=Cache::default();let d=Dimension::Overworld;let mut v=view(d);v.span=[100000.;2];let key=LodKey{x:0,z:0,level:16};
+                cache.insert_lod(d,key,coarse_tile([30,100,80]));cache.save(lod_record(d,key),cache.lod_tiles[&(d,key)].1.clone()).unwrap();
+                cache.overview_get(lod_record(d,key));
+                let shown=cache.visual_atlas(&v,&v,None);assert!(shown.coarse.iter().any(|draw|draw.key==key));
+                assert!(cache.sync_far_terrain(false));
+                let hidden=cache.visual_atlas(&v,&v,Some(&shown));assert!(hidden.coarse.is_empty());
+                finish_overviews(&mut cache,&v);assert!(cache.visual_atlas(&v,&v,None).coarse.is_empty());
+            }
+            #[test]
+            fn far_terrain_off_does_not_keep_composed_far_terrain_from_the_last_atlas() {
+                // A node that held only far terrain is empty once composed again;
+                // the atlas must not go on drawing its old image.
+                let dir=CacheDir::new("far-terrain-keep");let d=Dimension::Overworld;let mut v=view(d);v.span=[100000.;2];
+                let mut cache=Cache::open(&dir.0,"save:keep",64*1024*1024).unwrap();
+                let near=LodKey{x:0,z:0,level:16};let far=LodKey{x:-1,z:0,level:16};
+                for key in [near,far] {cache.insert_lod(d,key,coarse_tile([30,100,80]));cache.save(lod_record(d,key),cache.lod_tiles[&(d,key)].1.clone()).unwrap();}
+                save_chunk(&mut cache,d,Layer::Surface,[0,0],saved_tile());finish_overviews(&mut cache,&v);
+                let drawn=|atlas:&TerrainAtlas,key:LodKey|atlas.coarse.iter().any(|draw|draw.key==key&&!draw.fragments.is_empty());
+                let shown=cache.visual_atlas(&v,&v,None);assert!(drawn(&shown,far));
+                // The worker drops its atlas when the option changes.
+                assert!(cache.sync_far_terrain(false));
+                let mut last=cache.visual_atlas(&v,&v,None);
+                let start=Instant::now();
+                loop {
+                    cache.presentation_step(&v,&v,None).unwrap();
+                    last=cache.visual_atlas(&v,&v,Some(&last));
+                    if !cache.visual_work() {break;}
+                    assert!(start.elapsed()<Duration::from_secs(10));
+                }
+                assert!(!drawn(&last,far),"far terrain composed before the switch is still drawn");
+                // Only the explored chunk and the nodes composed from it remain.
+                assert!(last.coarse.iter().all(|draw|draw.key.x>=0&&draw.key.z>=0),"{:?}",last.coarse.iter().map(|d|d.key).collect::<Vec<_>>());
+            }
+            /// The world map at 0.0625x, as the frontend's large view builds it.
+            fn far_view(d:Dimension)->View {
+                let mut v=view(d);v.center=[8.,8.];v.span=[534.*16.,266.*16.];v.width=534;v.height=266;v
+            }
+            #[test]
+            fn coarse_overviews_are_not_drawn_past_the_explored_area() {
+                // The ancestors of one explored chunk average it into ever
+                // larger, half-transparent pixels. Where no finer overview
+                // exists they must not be drawn: that was the washed-out halo.
+                let dir=CacheDir::new("coarse-halo");let d=Dimension::Overworld;let v=far_view(d);
+                let mut cache=Cache::open(&dir.0,"save:halo",64*1024*1024).unwrap();
+                save_chunk(&mut cache,d,Layer::Surface,[0,0],saved_tile());finish_overviews(&mut cache,&v);
+                let atlas=cache.visual_atlas(&v,&v,None);
+                assert!(!atlas.coarse.is_empty());
+                for draw in &atlas.coarse {
+                    for fragment in &draw.fragments {
+                        assert!(intersects(*fragment,[0,0,16,16]),"{:?} draws {fragment:?} with nothing explored there",draw.key);
+                    }
+                }
+            }
+            #[test]
+            fn far_terrain_off_leaves_unexplored_pixels_of_a_node_empty() {
+                let dir=CacheDir::new("edge-fill");let d=Dimension::Overworld;let v=far_view(d);
+                let mut cache=Cache::open(&dir.0,"save:edge",64*1024*1024).unwrap();
+                let far=LodKey{x:0,z:0,level:16};
+                cache.insert_lod(d,far,coarse_tile([30,100,80]));cache.save(lod_record(d,far),cache.lod_tiles[&(d,far)].1.clone()).unwrap();
+                save_chunk(&mut cache,d,Layer::Surface,[0,0],saved_tile());finish_overviews(&mut cache,&v);
+                let node=LodKey{x:0,z:0,level:Cache::overview_level(&v)};
+                // The last pixel of the node holding the chunk is unexplored.
+                let corner_alpha=|atlas:&TerrainAtlas|{
+                    let draw=atlas.coarse.iter().find(|draw|draw.key==node).expect("node drawn");
+                    atlas.pixels[((draw.uv_origin[1]+15)*atlas.width+draw.uv_origin[0]+15)*4+3]
+                };
+                assert_ne!(corner_alpha(&cache.visual_atlas(&v,&v,None)),0,"far terrain fills the unexplored pixel");
+                assert!(cache.sync_far_terrain(false));finish_overviews(&mut cache,&v);
+                assert_eq!(corner_alpha(&cache.visual_atlas(&v,&v,None)),0,"without far terrain it stays empty");
+            }
+            #[test]
+            fn detailed_far_tiles_of_older_samplers_are_not_drawn() {
+                // Older samplers coloured the far tiles Horizon refines (levels
+                // 0 to 4) from a coarser tile: one square of one colour over the
+                // finer map. Those records are no longer read; an older coarse
+                // record still is, until a newer one replaces it.
+                let dir=CacheDir::new("lod-legacy-detail");let world="save:legacy-detail";let d=Dimension::Overworld;let v=far_view(d);
+                let fine=LodKey{x:0,z:0,level:4};let coarse=LodKey{x:1,z:0,level:5};
+                {let mut s=Store::open(&dir.0,world).unwrap();
+                 for revision in 0..container::LOD_PALETTE_REVISION {let mut k=lod_record(d,fine);k[2]=revision;s.put(k,tile_encode(&coarse_tile([155,189,255])).unwrap()).unwrap();}
+                 let mut k=lod_record(d,coarse);k[2]=container::LOD_PALETTE_REVISION-1;s.put(k,tile_encode(&coarse_tile([30,100,80])).unwrap()).unwrap();
+                 s.commit().unwrap();}
+                let mut cache=Cache::open(&dir.0,world,16*1024*1024).unwrap();
+                assert!(cache.coarse_at(d,fine).is_none(),"an older detailed far tile is still read");
+                assert_eq!(&cache.coarse_at(d,coarse).unwrap().pixels[..3],&[30,100,80]);
+                assert!(!cache.far_terrain_covers(d,fine));
+                assert!(cache.far_terrain_covers(d,LodKey{x:2,z:0,level:4}));
+                let keys=cache.backing.as_ref().unwrap().borrow().store.query(1,2,0,[0,0,1024,512],8);
+                assert_eq!(keys.len(),1);assert_eq!(keys[0][5],5);
+                assert!(cache.backing.as_ref().unwrap().borrow().store.query_level(1,2,0,4,[0,0,1024,512],8).is_empty());
+                finish_overviews(&mut cache,&v);
+                let drawn=|atlas:&TerrainAtlas,rect:[i64;4]|atlas.coarse.iter().any(|draw|draw.fragments.iter().any(|f|intersects(*f,rect)));
+                let atlas=cache.visual_atlas(&v,&v,None);
+                assert!(drawn(&atlas,[600,100,16,16]),"the older coarse far tile is drawn");
+                assert!(!drawn(&atlas,[100,100,16,16]),"the older detailed far tile is drawn");
+                // A tile this sampler draws there is read again.
+                assert!(cache.insert_lod(d,fine,coarse_tile([40,90,60])));
+                assert_eq!(&cache.coarse_at(d,fine).unwrap().pixels[..3],&[40,90,60]);
+            }
+            #[test]
+            fn far_terrain_is_drawn_beside_finer_overviews() {
+                // Far terrain is composed from its own level upward, so the parts
+                // of its node beside the explored chunk have no finer overview.
+                // They must still be drawn from the node: that were the black bars.
+                let dir=CacheDir::new("far-beside");let d=Dimension::Overworld;let v=far_view(d);
+                let mut cache=Cache::open(&dir.0,"save:beside",64*1024*1024).unwrap();
+                let far=LodKey{x:0,z:0,level:8};
+                cache.insert_lod(d,far,coarse_tile([30,100,80]));cache.save(lod_record(d,far),cache.lod_tiles[&(d,far)].1.clone()).unwrap();
+                save_chunk(&mut cache,d,Layer::Surface,[0,0],saved_tile());finish_overviews(&mut cache,&v);
+                let beside=[3000,1000,16,16];
+                let drawn=|atlas:&TerrainAtlas|atlas.coarse.iter().any(|draw|draw.fragments.iter().any(|f|intersects(*f,beside)));
+                assert!(drawn(&cache.visual_atlas(&v,&v,None)),"far terrain beside the explored chunk is left empty");
+                assert!(cache.sync_far_terrain(false));finish_overviews(&mut cache,&v);
+                assert!(!drawn(&cache.visual_atlas(&v,&v,None)),"without far terrain nothing is drawn there");
             }
             #[test]
             fn assembling_a_far_atlas_does_not_read_the_container() {
