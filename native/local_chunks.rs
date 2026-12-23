@@ -17,7 +17,7 @@ use crate::{
         },
     },
     sampler::{
-        BiomeColors, TintKind, biome_tint, fallback_block_color, infer_tint_from_name, is_air_name,
+        BiomeTints, TintKind, biome_tint, fallback_block_color, infer_tint_from_name, is_air_name,
         multiply_rgb, portal_kind, translucent_alpha,
     },
 };
@@ -127,12 +127,12 @@ impl PaletteEntry {
 }
 
 /// The block colours and biome colours `Sampler` works out up front
-/// (`warm_palette`, `ensure_biome_colors`), shared with the `.mca` worker
+/// (`warm_palette`, `ensure_biome_tints`), shared with the `.mca` worker
 /// threads, which have no host to ask.
 #[derive(Default)]
 pub struct SharedPalette {
     blocks: HashMap<String, PaletteEntry>,
-    biome_colors: HashMap<String, BiomeColors>,
+    biome_tints: HashMap<String, BiomeTints>,
 }
 
 impl SharedPalette {
@@ -142,13 +142,13 @@ impl SharedPalette {
         self.blocks.entry(name).or_insert(entry);
     }
 
-    pub(crate) fn set_biome_colors(&mut self, colors: HashMap<String, BiomeColors>) {
-        self.biome_colors = colors;
+    pub(crate) fn set_biome_tints(&mut self, colors: HashMap<String, BiomeTints>) {
+        self.biome_tints = colors;
     }
 
     pub fn clear(&mut self) {
         self.blocks.clear();
-        self.biome_colors.clear();
+        self.biome_tints.clear();
     }
 
     fn resolve(&self, name: &str) -> PaletteEntry {
@@ -174,14 +174,14 @@ impl SharedPalette {
     fn tinted_rgb(&self, entry: &PaletteEntry, biome: Option<&str>, at: [i32; 2]) -> u32 {
         let biome_name = biome.unwrap_or("minecraft:plains");
         if entry.water {
-            return biome_tint(&self.biome_colors, TintKind::Water, biome_name, at);
+            return biome_tint(&self.biome_tints, TintKind::Water, biome_name, at);
         }
         match entry.tint {
             TintKind::None => entry.rgb,
             TintKind::Fixed(fixed) => multiply_rgb(entry.rgb, fixed),
             kind => multiply_rgb(
                 entry.rgb,
-                biome_tint(&self.biome_colors, kind, biome_name, at),
+                biome_tint(&self.biome_tints, kind, biome_name, at),
             ),
         }
     }
