@@ -178,6 +178,24 @@ macro_rules! define_tests {
                 service.shutdown();
             }
             #[test]
+            fn backfill_fills_a_ram_only_cache_to_half_its_budget() {
+                let d = Dimension::Overworld;
+                let mut ram = Cache { limit: 256 * 1024, ..Cache::default() };
+                let mut x = 0;
+                while ram.backfill_room() {
+                    ram.put_tile((d, Layer::Surface, x, 0), x as u64, Arc::new(saved_tile()));
+                    x += 1;
+                }
+                assert!(x > 1 && ram.tiles_bytes >= ram.limit / 2 && ram.tiles_bytes < ram.limit);
+                // With a cache file the backfill saves the whole save into it.
+                let dir = CacheDir::new("backfill-room");
+                let mut saved = Cache::open(&dir.0, "server:room", 256 * 1024).unwrap();
+                for x in 0..x * 2 {
+                    saved.put_tile((d, Layer::Surface, x, 0), x as u64, Arc::new(saved_tile()));
+                }
+                assert!(saved.backfill_room());
+            }
+            #[test]
             fn offline_hover_identifies_lod_and_masks_it_with_detailed_chunks() {
                 let dir = CacheDir::new("offline-lod-hover");
                 let world = "save:offline-lod";

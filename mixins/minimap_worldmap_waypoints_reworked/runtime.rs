@@ -7460,6 +7460,12 @@ pub mod maps {
         fn take_known_visible(&mut self) -> Vec<Key> {
             std::mem::take(&mut self.known_visible)
         }
+        /// Whether the save backfill may add tiles. Without a cache file (local
+        /// worlds keep their map in RAM only) it fills at most half the budget,
+        /// so it never pushes out the loaded chunks and far terrain on the map.
+        fn backfill_room(&self) -> bool {
+            self.backing.is_some() || self.limit == 0 || self.tiles_bytes < self.limit / 2
+        }
         fn has_detailed(&self, dimension: Dimension, layer: Layer, chunk: [i32; 2]) -> bool {
             let key = (dimension, layer, chunk[0], chunk[1]);
             self.tiles.contains_key(&key)
@@ -9424,6 +9430,14 @@ pub mod maps {
             only_if_missing: bool,
             sample: Box<dyn FnOnce() -> Tile + Send>,
         },
+        /// Which of these chunks have no tile in the cache yet.
+        Missing {
+            session: u64,
+            dimension: Dimension,
+            layer: Layer,
+            chunks: Vec<[i32; 2]>,
+            reply: mpsc::SyncSender<Vec<[i32; 2]>>,
+        },
         Wake,
     }
     type PortalKey = (Dimension, i32, i32, Portal);
@@ -9810,6 +9824,22 @@ pub mod maps {
                                         *errors.lock().unwrap_or_else(|e|e.into_inner()) = result.as_ref().err().cloned();
                                     }
                                     let _ = reply.try_send(result);
+                                    continue;
+                                }
+                                Job::Missing { session, dimension, layer, chunks, reply } => {
+                                    if session == current
+                                        && session == active.load(Ordering::Acquire)
+                                    {
+                                        let missing = if cache.backfill_room() {
+                                            chunks
+                                                .into_iter()
+                                                .filter(|c| !cache.has_detailed(dimension, layer, *c))
+                                                .collect()
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        let _ = reply.try_send(missing);
+                                    }
                                     continue;
                                 }
                                 other => other,
@@ -10370,6 +10400,34 @@ pub mod maps {
             tile: Tile,
         ) -> bool {
             self.submit_ready_inner(session, dimension, layer, chunk, tile, false)
+        }
+        /// Asks the cache worker which of `chunks` have no tile yet, persisted
+        /// or in memory. The answer arrives on the returned channel; it is
+        /// dropped unanswered when the session changes first.
+        pub fn missing_chunks(
+            &self,
+            session: u64,
+            dimension: Dimension,
+            layer: Layer,
+            chunks: Vec<[i32; 2]>,
+        ) -> Option<mpsc::Receiver<Vec<[i32; 2]>>> {
+            if self.paused.load(Ordering::Acquire)
+                || session != self.session.load(Ordering::Acquire)
+            {
+                return None;
+            }
+            let (reply, rx) = mpsc::sync_channel(1);
+            let wake = self.wake.lock().unwrap_or_else(|e| e.into_inner());
+            wake.as_ref()?
+                .try_send(Job::Missing {
+                    session,
+                    dimension,
+                    layer,
+                    chunks,
+                    reply,
+                })
+                .ok()?;
+            Some(rx)
         }
         pub fn submit_ready_if_missing(
             &self,

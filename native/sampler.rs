@@ -747,53 +747,56 @@ impl Sampler {
             self.poll_lod(host, maps, session, dimension, player_pos, view);
         }
 
-        // Local singleplayer saves: when zoomed into detail on already-generated chunks
-        // outside Horizon's client render distance and not yet persisted in `.mwwr`,
-        // seek only those missing visible chunk sectors on demand and persist into `.mwwr`.
+        // Local singleplayer saves: already-generated chunks outside Horizon's client
+        // render distance and not yet persisted in `.mwwr` are read from the save and
+        // persisted: the visible ones first while zoomed into detail, the rest of the
+        // save in the background at a bounded rate. Far terrain off reads only the
+        // chunks the player had loaded, so the map ends at the explored edge.
         if self.palette_warmed
-            && let Some(v) = view
+            && let Some(save_dir) = crate::local_save_dir(host)
         {
-            let bpp = (v.span[0] / v.width.max(1) as f64).max(v.span[1] / v.height.max(1) as f64);
-            if bpp <= 8.0
-                && let Some(save_dir) = crate::local_save_dir(host)
-            {
-                let half_x = (v.span[0] * 0.5).max(16.0);
-                let half_z = (v.span[1] * 0.5).max(16.0);
-                let min_cx =
-                    (((v.center[0] - half_x) / 16.0).floor() as i32).max(focus_chunk[0] - 32);
-                let max_cx =
-                    (((v.center[0] + half_x) / 16.0).floor() as i32).min(focus_chunk[0] + 32);
-                let min_cz =
-                    (((v.center[1] - half_z) / 16.0).floor() as i32).max(focus_chunk[1] - 32);
-                let max_cz =
-                    (((v.center[1] + half_z) / 16.0).floor() as i32).min(focus_chunk[1] + 32);
-                let empty_loaded = BTreeSet::new();
-                let loaded_for_dim = if v.dimension == dimension {
-                    &self.loaded
-                } else {
-                    &empty_loaded
-                };
-                let target_min_y = if v.dimension == dimension {
-                    min_y
-                } else if v.dimension == Dimension::Overworld {
-                    -64
-                } else {
-                    0
-                };
-                self.local_chunks.tick(
-                    maps,
-                    session,
-                    Some(&save_dir),
-                    v.dimension,
-                    v.layer,
-                    version,
-                    target_min_y,
-                    [min_cx, max_cx, min_cz, max_cz],
-                    focus_chunk,
-                    loaded_for_dim,
-                    SaveChunks::for_far_terrain(maps.far_terrain()),
-                );
-            }
+            let (target_dimension, target_layer) =
+                view.map_or((dimension, layer), |v| (v.dimension, v.layer));
+            let visible = view.and_then(|v| {
+                let bpp =
+                    (v.span[0] / v.width.max(1) as f64).max(v.span[1] / v.height.max(1) as f64);
+                (bpp <= 8.0).then(|| {
+                    let half_x = (v.span[0] * 0.5).max(16.0);
+                    let half_z = (v.span[1] * 0.5).max(16.0);
+                    [
+                        (((v.center[0] - half_x) / 16.0).floor() as i32).max(focus_chunk[0] - 32),
+                        (((v.center[0] + half_x) / 16.0).floor() as i32).min(focus_chunk[0] + 32),
+                        (((v.center[1] - half_z) / 16.0).floor() as i32).max(focus_chunk[1] - 32),
+                        (((v.center[1] + half_z) / 16.0).floor() as i32).min(focus_chunk[1] + 32),
+                    ]
+                })
+            });
+            let empty_loaded = BTreeSet::new();
+            let loaded_for_dim = if target_dimension == dimension {
+                &self.loaded
+            } else {
+                &empty_loaded
+            };
+            let target_min_y = if target_dimension == dimension {
+                min_y
+            } else if target_dimension == Dimension::Overworld {
+                -64
+            } else {
+                0
+            };
+            self.local_chunks.tick(
+                maps,
+                session,
+                Some(&save_dir),
+                target_dimension,
+                target_layer,
+                version,
+                target_min_y,
+                visible,
+                focus_chunk,
+                loaded_for_dim,
+                SaveChunks::for_far_terrain(maps.far_terrain()),
+            );
         }
     }
 

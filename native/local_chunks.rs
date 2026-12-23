@@ -30,6 +30,7 @@ use std::{
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -43,6 +44,11 @@ const MAX_CACHED_HEADERS: usize = 32;
 const ABSENT_RECHECK_COOLDOWN: Duration = Duration::from_secs(10);
 const SUBMIT_COOLDOWN: Duration = Duration::from_secs(2);
 const MAX_SEEN_ENTRIES: usize = 32768;
+/// Save chunks read per second in the background ([`Backfill`]), and how many
+/// may queue at once: well below one core, so playing stays smooth.
+const BACKFILL_RATE: f64 = 256.0;
+const BACKFILL_BURST: f64 = 64.0;
+const BACKFILL_QUEUE: usize = 32;
 
 /// How far the server got with a chunk, from its save `Status`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +290,141 @@ struct WorkItem {
     layer: Layer,
     min_y: i32,
     policy: SaveChunks,
+    /// Queued by [`Backfill`], not for the viewport: kept when the view moves.
+    backfill: bool,
+}
+
+/// Reads, nearest region first, every chunk of the save that the cache lacks,
+/// so the map holds all land ever explored, not only what was in view while
+/// zoomed in. A cache made again after a Delete fills up this way too.
+struct Backfill {
+    /// Region files not visited yet, the nearest last.
+    regions: Vec<[i32; 2]>,
+    /// The region being visited and the cache worker's answer for it.
+    asked: Option<([i32; 2], mpsc::Receiver<Vec<[i32; 2]>>)>,
+    /// Chunks of that region that the cache lacks, the nearest last.
+    missing: Vec<[i32; 2]>,
+    budget: f64,
+    last: Instant,
+}
+
+impl Backfill {
+    fn new(region_dir: &Path, focus: [i32; 2]) -> Self {
+        let mut regions: Vec<[i32; 2]> = std::fs::read_dir(region_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| region_coords(entry.file_name().to_str()?))
+            .collect();
+        let focus = [focus[0].div_euclid(32), focus[1].div_euclid(32)];
+        regions.sort_unstable_by_key(|r| std::cmp::Reverse(distance2(*r, focus)));
+        Self {
+            regions,
+            asked: None,
+            missing: Vec::new(),
+            budget: 0.0,
+            last: Instant::now(),
+        }
+    }
+
+    /// Queues up to the rate budget, when the viewport has nothing to read.
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        &mut self,
+        s: &mut SharedState,
+        maps: &MapService,
+        session: u64,
+        item: &WorkItem,
+        focus: [i32; 2],
+        loaded: &BTreeSet<[i32; 2]>,
+        now: Instant,
+    ) {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.budget = (self.budget + elapsed * BACKFILL_RATE).min(BACKFILL_BURST);
+        while self.budget >= 1.0 && s.queue.len() < BACKFILL_QUEUE {
+            if let Some(chunk) = self.missing.pop() {
+                let key = (item.dimension, item.layer, chunk);
+                if loaded.contains(&chunk)
+                    || s.in_flight.contains(&key)
+                    || s.submitted_until
+                        .get(&key)
+                        .is_some_and(|until| *until > now)
+                    || s.absent_until.get(&key).is_some_and(|until| *until > now)
+                {
+                    continue;
+                }
+                s.in_flight.insert(key);
+                s.queue.push_back(WorkItem {
+                    chunk,
+                    backfill: true,
+                    ..item.clone()
+                });
+                self.budget -= 1.0;
+                continue;
+            }
+            if let Some((region, asked)) = &self.asked {
+                let region = *region;
+                match asked.try_recv() {
+                    Ok(mut missing) => {
+                        self.asked = None;
+                        missing.sort_unstable_by_key(|c| std::cmp::Reverse(distance2(*c, focus)));
+                        self.missing = missing;
+                        continue;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => return,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        // Dropped unanswered between sessions: ask again later.
+                        self.asked = None;
+                        self.regions.push(region);
+                        return;
+                    }
+                }
+            }
+            let Some(region) = self.regions.pop() else {
+                return;
+            };
+            let path = item
+                .region_dir
+                .join(format!("r.{}.{}.mca", region[0], region[1]));
+            let Some(locations) = read_location_header(&path) else {
+                continue;
+            };
+            let chunks: Vec<[i32; 2]> = (0..1024)
+                .filter(|&i| locations[i] != 0)
+                .map(|i| {
+                    [
+                        region[0] * 32 + (i % 32) as i32,
+                        region[1] * 32 + (i / 32) as i32,
+                    ]
+                })
+                .collect();
+            if chunks.is_empty() {
+                continue;
+            }
+            match maps.missing_chunks(session, item.dimension, item.layer, chunks) {
+                Some(asked) => self.asked = Some((region, asked)),
+                None => {
+                    // The cache worker is busy or between sessions: ask again later.
+                    self.regions.push(region);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn region_coords(name: &str) -> Option<[i32; 2]> {
+    let mut parts = name.strip_prefix("r.")?.strip_suffix(".mca")?.split('.');
+    let x = parts.next()?.parse().ok()?;
+    let z = parts.next()?.parse().ok()?;
+    parts.next().is_none().then_some([x, z])
+}
+
+fn distance2(a: [i32; 2], b: [i32; 2]) -> i64 {
+    let dx = i64::from(a[0]) - i64::from(b[0]);
+    let dz = i64::from(a[1]) - i64::from(b[1]);
+    dx * dx + dz * dz
 }
 
 #[derive(Default)]
@@ -302,7 +443,8 @@ pub struct LocalChunkLoader {
     generation: Arc<AtomicU64>,
     active_workers: Arc<AtomicUsize>,
     last_scope: Option<(u64, PathBuf, Dimension, Layer, u64, SaveChunks)>,
-    last_scan: Option<(Instant, [i32; 4])>,
+    last_scan: Option<(Instant, Option<[i32; 4]>)>,
+    backfill: Option<Backfill>,
 }
 
 impl Default for LocalChunkLoader {
@@ -320,6 +462,7 @@ impl LocalChunkLoader {
             active_workers: Arc::new(AtomicUsize::new(0)),
             last_scope: None,
             last_scan: None,
+            backfill: None,
         }
     }
 
@@ -331,6 +474,7 @@ impl LocalChunkLoader {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.last_scope = None;
         self.last_scan = None;
+        self.backfill = None;
         let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         s.queue.clear();
         s.in_flight.clear();
@@ -374,7 +518,9 @@ impl LocalChunkLoader {
             .is_some_and(|entry| entry != 0)
     }
 
-    /// Queue missing visible chunks for targeted `.mca` sector decoding while zoomed in.
+    /// Queue missing visible chunks (`visible_bounds`, while zoomed in) for
+    /// targeted `.mca` sector decoding, and in the background, at a bounded
+    /// rate, every other chunk of the save that the cache lacks ([`Backfill`]).
     #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
@@ -385,7 +531,7 @@ impl LocalChunkLoader {
         layer: Layer,
         palette_version: u64,
         min_y: i32,
-        visible_bounds: [i32; 4],
+        visible_bounds: Option<[i32; 4]>,
         focus_chunk: [i32; 2],
         loaded: &std::collections::BTreeSet<[i32; 2]>,
         policy: SaveChunks,
@@ -406,6 +552,7 @@ impl LocalChunkLoader {
         );
         if self.last_scope.as_ref() != Some(&scope) {
             self.generation.fetch_add(1, Ordering::AcqRel);
+            self.backfill = None;
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             s.queue.clear();
             s.in_flight.clear();
@@ -423,8 +570,16 @@ impl LocalChunkLoader {
             self.last_scope = Some(scope);
         }
 
-        let [min_cx, max_cx, min_cz, max_cz] = visible_bounds;
         let now = Instant::now();
+        let item = WorkItem {
+            chunk: [0, 0],
+            region_dir: region_dir.clone(),
+            dimension,
+            layer,
+            min_y,
+            policy,
+            backfill: false,
+        };
         let mut candidates: Vec<(i64, [i32; 2])> = Vec::new();
         {
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -435,14 +590,19 @@ impl LocalChunkLoader {
                 // Workers are already busy with this exact viewport; avoid rescanning the grid on the UI thread.
             } else {
                 self.last_scan = Some((now, visible_bounds));
+                let visible = |c: [i32; 2]| {
+                    visible_bounds.is_some_and(|[min_cx, max_cx, min_cz, max_cz]| {
+                        c[0] >= min_cx && c[0] <= max_cx && c[1] >= min_cz && c[1] <= max_cz
+                    })
+                };
                 // Prune off-screen queued chunks immediately so workers always track the camera.
                 let mut retained = VecDeque::with_capacity(s.queue.len());
                 while let Some(item) = s.queue.pop_front() {
-                    let c = item.chunk;
-                    if c[0] >= min_cx && c[0] <= max_cx && c[1] >= min_cz && c[1] <= max_cz {
+                    if item.backfill || visible(item.chunk) {
                         retained.push_back(item);
                     } else {
-                        s.in_flight.remove(&(item.dimension, item.layer, c));
+                        s.in_flight
+                            .remove(&(item.dimension, item.layer, item.chunk));
                     }
                 }
                 s.queue = retained;
@@ -454,24 +614,30 @@ impl LocalChunkLoader {
                     s.absent_until.retain(|_, until| *until > now);
                 }
 
-                for cz in min_cz..=max_cz {
-                    for cx in min_cx..=max_cx {
-                        let chunk = [cx, cz];
-                        let key = (dimension, layer, chunk);
-                        if loaded.contains(&chunk)
-                            || maps.contains(dimension, layer, chunk)
-                            || s.in_flight.contains(&key)
-                            || s.submitted_until
-                                .get(&key)
-                                .is_some_and(|until| *until > now)
-                            || s.absent_until.get(&key).is_some_and(|until| *until > now)
-                        {
-                            continue;
+                if let Some([min_cx, max_cx, min_cz, max_cz]) = visible_bounds {
+                    for cz in min_cz..=max_cz {
+                        for cx in min_cx..=max_cx {
+                            let chunk = [cx, cz];
+                            let key = (dimension, layer, chunk);
+                            if loaded.contains(&chunk)
+                                || maps.contains(dimension, layer, chunk)
+                                || s.in_flight.contains(&key)
+                                || s.submitted_until
+                                    .get(&key)
+                                    .is_some_and(|until| *until > now)
+                                || s.absent_until.get(&key).is_some_and(|until| *until > now)
+                            {
+                                continue;
+                            }
+                            candidates.push((distance2(chunk, focus_chunk), chunk));
                         }
-                        let dx = i64::from(cx - focus_chunk[0]);
-                        let dz = i64::from(cz - focus_chunk[1]);
-                        candidates.push((dx * dx + dz * dz, chunk));
                     }
+                }
+                if candidates.is_empty() {
+                    let backfill = self
+                        .backfill
+                        .get_or_insert_with(|| Backfill::new(&region_dir, focus_chunk));
+                    backfill.step(&mut s, maps, session, &item, focus_chunk, loaded, now);
                 }
                 if candidates.is_empty() && s.queue.is_empty() {
                     return;
@@ -483,11 +649,7 @@ impl LocalChunkLoader {
                     if s.in_flight.insert(key) {
                         s.queue.push_back(WorkItem {
                             chunk,
-                            region_dir: region_dir.clone(),
-                            dimension,
-                            layer,
-                            min_y,
-                            policy,
+                            ..item.clone()
                         });
                     }
                 }
@@ -1327,6 +1489,130 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backfill_reads_the_chunks_the_cache_lacks_as_the_option_allows() {
+        let root = std::env::temp_dir().join(format!(
+            "mwwr-backfill-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let save = root.join("save");
+        std::fs::create_dir_all(save.join("region")).unwrap();
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        // Far from the focus and never in view: only the backfill reads them.
+        let (finished, decorated, bare) = ([33, 34], [34, 34], [35, 34]);
+        let mut region = vec![0u8; SECTOR_BYTES * 5];
+        for (i, (chunk, status)) in [
+            (finished, "minecraft:full"),
+            (decorated, "minecraft:features"),
+            (bare, "minecraft:terrain"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut nbt = vec![10];
+            put_str(&mut nbt, "");
+            nbt.push(8);
+            put_str(&mut nbt, "Status");
+            put_str(&mut nbt, status);
+            nbt.extend_from_slice(
+                &build_sample_chunk_nbt("minecraft:grass_block", "minecraft:plains")[3..],
+            );
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+            enc.write_all(&nbt).unwrap();
+            let compressed = enc.finish().unwrap();
+            let sector = 2 + i;
+            let header = ((chunk[1] - 32) as usize * 32 + (chunk[0] - 32) as usize) * 4;
+            region[header..header + 4].copy_from_slice(&(((sector as u32) << 8) | 1).to_be_bytes());
+            let off = SECTOR_BYTES * sector;
+            region[off..off + 4].copy_from_slice(&((compressed.len() + 1) as u32).to_be_bytes());
+            region[off + 4] = 2;
+            region[off + 5..off + 5 + compressed.len()].copy_from_slice(&compressed);
+        }
+        std::fs::write(save.join("region").join("r.1.1.mca"), &region).unwrap();
+
+        let maps: &'static MapService = Box::leak(Box::new(MapService::with_directory(Some(
+            root.join("cache"),
+        ))));
+        let session = 7;
+        maps.reset(session);
+        maps.configure(session, "save:backfill", Dimension::Overworld, 64);
+        let mut loader = LocalChunkLoader::new();
+        let shared = Arc::clone(&loader.shared);
+        let loaded = BTreeSet::new();
+        let mut run = |policy: SaveChunks, until: &dyn Fn() -> bool, ticks: usize| {
+            for _ in 0..ticks {
+                loader.tick(
+                    maps,
+                    session,
+                    Some(&save),
+                    Dimension::Overworld,
+                    Layer::Surface,
+                    1,
+                    -64,
+                    None,
+                    [0, 0],
+                    &loaded,
+                    policy,
+                );
+                if until() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        let has = |chunk: [i32; 2]| maps.contains(Dimension::Overworld, Layer::Surface, chunk);
+        // Never handed over in any way: the far terrain draws there.
+        let bare_taken = || {
+            has(bare)
+                || shared.lock().unwrap().submitted_until.contains_key(&(
+                    Dimension::Overworld,
+                    Layer::Surface,
+                    bare,
+                ))
+        };
+        assert!(
+            run(SaveChunks::Finished, &|| has(finished), 500),
+            "finished chunk not read"
+        );
+        // Far terrain off: only the finished chunk.
+        assert!(!run(
+            SaveChunks::Finished,
+            &|| has(decorated) || bare_taken(),
+            30
+        ));
+        // On, the decorated one too, but never the bare ring.
+        assert!(
+            run(SaveChunks::Generated, &|| has(decorated), 500),
+            "decorated chunk not read"
+        );
+        assert!(
+            !run(SaveChunks::Generated, &bare_taken, 30),
+            "bare chunk drawn"
+        );
+        maps.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn region_files_are_found_by_name() {
+        assert_eq!(region_coords("r.0.0.mca"), Some([0, 0]));
+        assert_eq!(region_coords("r.-3.12.mca"), Some([-3, 12]));
+        for name in [
+            "r.0.mca",
+            "r.0.0.0.mca",
+            "r.a.0.mca",
+            "r.0.0.mcc",
+            "c.0.0.mca",
+        ] {
+            assert_eq!(region_coords(name), None, "{name}");
+        }
     }
 
     #[test]
