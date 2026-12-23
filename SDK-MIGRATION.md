@@ -11,7 +11,7 @@ The remaining source files inside `native/` are:
 - `native/lib.rs` — public SDK hooks and lifecycle.
 - `native/appearance.rs` — stitched GUI atlas icons (`map_icons.json` directory sources for 68 biome PNGs, skull PNG, 16 button icon PNGs, plus portal sprites, rotated player markers, and button-themed minimap frames).
 - `native/textures.rs` — bounded dynamic GUI texture manager (`create_dynamic_texture` / `update_dynamic_texture` / `free_dynamic_texture`, capped at 12 `1024×64` atlas pages + `256×256` minimap + 16 thumbnails within Horizon's 4 MiB / 1056×1056 half-page budget).
-- `native/sampler.rs` — pure direct-SDK chunk/surface/LOD/tint sampler (`level_chunk_deltas`, `client_surface_columns`, `block_state`, `block_sprites`, `resource(ClientResources, …)`, `block_states().map_color()`, `block_tint_color`, `client_lod_columns`, `client_far_surface`, `world_border`).
+- `native/sampler.rs` — pure direct-SDK chunk/surface/LOD/tint sampler (`level_chunk_deltas`, `client_surface_columns`, `block_state`, `block_sprites`, `resource(ClientResources, …)`, `block_states().map_color()`, `block_tint_color` for state tints, `LevelRef::biome_properties` and `biome_effects` with the pack's colormaps for biome tints, `client_lod_columns`, `client_far_surface`, `world_border`).
 - `native/local_chunks.rs` — lightweight, viewport-only, targeted `.mca` sector reader for already-generated local chunks outside client render distance and not yet cached in `.mwwr`, using the live resource-pack palette and `submit_ready_if_missing`.
 - `native/frontend.rs` — pure `ClientHost` + `DrawContext` minimap, world map, waypoints, dialogs, performance overlay, and cache manager with vanilla Minecraft sprites.
 
@@ -40,7 +40,7 @@ Accepted pure-SDK trade-offs & verified upstream Horizon `7ec3f5b` API gaps:
 | Known biome | `PlayerRef::level`, `LevelRef::client_biome` | Private biome-zoom calculation for point reads |
 | Remote chunk adoption | `Hooks::client_chunk_load` | Remote chunk reads from private packet variants |
 | Death waypoints in saves and ordinary servers | `Hooks::client_packet`, `local_player`, `EntityRef::position`, `LevelRef::client_biome` | Private death packet handling for ordinary world keys |
-| Terrain texture colours | `block_state_id`, `block_sprites`, `block_sprites_version`, `resource(ClientResources, …)`, `graphics_options`, `client_surface_heights`, `block_tint_color` | Private sprite lookup and texture-file reader. Visible loaded surfaces use the game's positional tint |
+| Terrain texture colours | `block_state_id`, `block_sprites`, `block_sprites_version`, `resource(ClientResources, …)`, `graphics_options`, `client_surface_heights`, `block_tint_color`, `LevelRef::biome_properties`, `LevelRef::biome_effects` | Private sprite lookup and texture-file reader. Biome tints follow the biome table and the pack's colormaps (see contract 6) |
 | Vanilla button sprites | `DrawContext::gui_nine_slice` | Custom button fills. The native screen adapter supplies the draw context |
 | 3D waypoints | `gui_layer_post`, `Camera`, `DrawContext`, `local_player` | `map-gui-post` and private camera reconstruction |
 | Screen keyboard, text and pointer movement | `screen_key_pressed_pre`, `screen_char_typed_pre`, `screen_mouse_dragged_pre`, `screen_mouse_scrolled_pre` | Four input injections. The existing frontend state is shared with the remaining click and gamepad adapters |
@@ -193,17 +193,45 @@ the original PNG from the winning resource pack. Nightly `2b77287` adds public
 `sprite_pixels` for the initial frame in the resolved block atlas. The terrain
 palette still reads PNGs in bounded batches. Per-position connected textures
 and a worker-safe equivalent of `block_tint_color` remain gaps.
-Visible, loaded surface tiles query the game's positional tint through bounded
-calls to `block_tint_color`. Cave layers and LOD use the available biome samples.
 When a sprite has no corresponding PNG in the resource stack, the map uses its
 fallback map colours.
+
+Biome tints (grass, foliage, dry foliage, water) come from static data: each
+biome's temperature and downfall (`LevelRef::biome_properties`) looked up in
+the winning pack's colormaps, its water colour (`LevelRef::biome_effects`),
+vanilla's swamp noise and dark-forest modifier, and the colours vanilla's biome
+files set over the colormaps, which are built in. Loaded chunks, saved chunks
+and far terrain share them, so a biome has one colour on both sides of the
+explored edge and no colour depends on which column was sampled first.
+`block_tint_color` still supplies the tints a block's own state gives (a stem
+by its age), once per state. Three differences from the rendered world remain:
+
+- No blend across biome borders. The game averages over its Biome Blend radius
+  (5×5 blocks at the default 2); the map changes colour in one step, which
+  shows only at about one block per map pixel.
+- `biome_effects` carries no grass, foliage or dry-foliage colour and no grass
+  modifier, so a data-pack or server biome that sets its own
+  (`effects.grass_color` and the rest) is drawn with its colormap colours.
+- The colours in use after `biome_colors` (a season mod) cannot be read, so the
+  map keeps the unchanged ones.
+
+`block_tint_color` at every position would follow all three for loaded chunks,
+but only on the game's thread (up to 256 calls per loaded chunk), and saved
+chunks and far terrain could still not follow, leaving a seam at the explored
+edge. `BlockAndTintGetter::block_tint` blends any resolver, but only while a
+section is meshed.
 
 Provide a resource-revisioned snapshot of sprite colours or texels and
 position-dependent tints with terrain snapshots. Live calls to
 `block_tint_color` require a host on the game's thread. Offline caches contain
 already shaded map samples and need terrain to be observed again to recolour.
 The screenshot API can capture a visible frame, which depends on the camera
-and screen state. Maps need a surface colour keyed by world position.
+and screen state. Maps need a surface colour keyed by world position. Short of
+that, a worker-safe read of each biome's colours in use (`BiomeColors` after
+`biome_colors`, the biome file's effects included) with a revision that changes
+on `refresh_biome_colors` and on a registry sync would let the map follow
+season mods and server biomes; with the Biome Blend radius from
+`graphics_options` it can blend them itself.
 
 Acceptance: resource packs and biome colours match current maps, palette rebuilds
 occur once per revision, and no GPU/engine object crosses the SDK boundary.
