@@ -718,10 +718,46 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
     st.perf_update_ms = st.perf_update_ms * 0.85 + elapsed_ms * 0.15;
 }
 
+/// The catalog entry of the world being played, filled in where the catalog
+/// couldn't read it. On Windows the cache lease is a mandatory lock: even this
+/// client's own catalog can't read the header through a second handle, so the
+/// cache in use was listed as unsupported and without a world, and could be
+/// neither rebuilt nor deleted. The cache worker opened that file for this
+/// world, so it is this world's cache and of the current format.
+fn with_own_cache(
+    snapshot: Arc<runtime::cache_manager::Snapshot>,
+    world: &str,
+) -> Arc<runtime::cache_manager::Snapshot> {
+    let path = runtime::container::world_path(std::path::Path::new(""), world);
+    let Some(file) = path.file_name().and_then(|f| f.to_str()) else {
+        return snapshot;
+    };
+    let own = |e: &runtime::cache_manager::Entry| e.file == file && e.world.is_none();
+    if world.is_empty() || !snapshot.entries.iter().any(&own) {
+        return snapshot;
+    }
+    let mut patched = (*snapshot).clone();
+    for entry in patched.entries.iter_mut().filter(|e| own(&**e)) {
+        entry.world = Some(world.to_owned());
+        entry.name = world
+            .split_once(':')
+            .map_or_else(|| world.to_owned(), |(_, name)| name.to_owned());
+        entry.compatibility = Compatibility::Current;
+    }
+    patched.entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.file.cmp(&b.file))
+    });
+    Arc::new(patched)
+}
+
 fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing: bool) {
     let snapshot = controller.caches.snapshot();
     if st.caches.catalog_revision != snapshot.revision {
         st.caches.catalog_revision = snapshot.revision;
+        let snapshot = with_own_cache(snapshot, &st.world);
         st.caches.displayed = Some(snapshot.clone());
         let file = runtime::container::world_path(std::path::Path::new(""), &st.world);
         st.caches.attention = snapshot.entries.iter().any(|e| {
@@ -743,6 +779,18 @@ fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing:
         match rx.try_recv() {
             Ok(result) => {
                 st.caches.operation = None;
+                // The cache of the world being played was rebuilt, or deleted and
+                // started anew: sample the loaded chunks and the far terrain in
+                // view into it again, so the map around the player shows how
+                // this version draws it.
+                let own_file = runtime::container::world_path(std::path::Path::new(""), &st.world);
+                if result.is_ok()
+                    && !st.world.is_empty()
+                    && own_file.file_name().and_then(|f| f.to_str())
+                        == st.caches.selected.as_deref()
+                {
+                    st.sampler.clear_palette();
+                }
                 st.caches.message = Some(match result {
                     Ok(()) if st.caches.deleting => tr(
                         "Cache deleted",
@@ -3128,9 +3176,9 @@ fn draw_cache_catalog(draw: &mut dyn DrawContext, st: &State, mouse: [f32; 2], i
     let can_view = can_rebuild
         && in_world
         && selected.is_some_and(|e| e.world.as_deref() != Some(st.world.as_str()));
-    let can_delete = !busy
-        && selected
-            .is_some_and(|e| e.deletion.is_some() && e.world.as_deref() != Some(st.world.as_str()));
+    // The cache of the world being played can be deleted too: the cache
+    // worker lets its lease go and starts the file anew.
+    let can_delete = !busy && selected.is_some_and(|e| e.deletion.is_some());
     draw_button(
         draw,
         ButtonIcon::Refresh,

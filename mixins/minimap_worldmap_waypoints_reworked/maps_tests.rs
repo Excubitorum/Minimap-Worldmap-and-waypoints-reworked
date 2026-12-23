@@ -178,6 +178,43 @@ macro_rules! define_tests {
                 service.shutdown();
             }
             #[test]
+            fn deleting_the_cache_in_use_releases_it_and_starts_a_new_file() {
+                let dir = CacheDir::new("delete-own-cache");
+                let world = "save:own";
+                let service = Service::with_directory(Some(dir.0.clone()));
+                service.reset(1);
+                service.configure(1, world, Dimension::Overworld, 16);
+                let path = container::world_path(&dir.0, world);
+                let file = path.file_name().unwrap().to_str().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !path.exists() {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let old = container::DeleteSelection::read(&dir.0, file).unwrap();
+                // The worker goes on writing to its cache after the list was read:
+                // the listed time is stale by the time Delete is pressed.
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+                    .unwrap();
+                let deleted = service
+                    .delete_cache(old.clone(), world)
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                assert_eq!(deleted, Ok(()));
+                // The worker opens the world's cache again, as a new file.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while container::DeleteSelection::read(&dir.0, file).ok().is_none_or(|new| new == old) {
+                    assert!(Instant::now() < deadline, "the cache in use starts a new file");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                service.shutdown();
+            }
+            #[test]
             fn offline_hover_identifies_lod_and_masks_it_with_detailed_chunks() {
                 let dir = CacheDir::new("offline-lod-hover");
                 let world = "save:offline-lod";

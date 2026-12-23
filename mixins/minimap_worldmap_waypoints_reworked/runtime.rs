@@ -3578,6 +3578,19 @@ pub mod container {
             Ok(selection)
         }
 
+        /// The same file as now, for a cache this client wrote to until just
+        /// now: its length and time moved on since the list was read, so only
+        /// its identity is checked.
+        pub(super) fn refreshed(&self, directory: &Path) -> io::Result<Self> {
+            let parent = directory_handle(directory)?;
+            let path = super::cache_manager::selected_path(directory, &self.file)?;
+            let now = Self::from_handles(&self.file, &parent, &File::open(path)?)?;
+            if now.directory_id != self.directory_id || now.file_id != self.file_id {
+                return Err(invalid("Cache selection changed; refresh the list"));
+            }
+            Ok(now)
+        }
+
         pub(super) fn from_handles(name: &str, directory: &File, file: &File) -> io::Result<Self> {
             let metadata = file.metadata()?;
             Ok(Self {
@@ -9629,16 +9642,62 @@ pub mod maps {
                         for job in jobs {
                             let job = match job {
                                 Job::Delete { selection, active_world, reply } => {
-                                    let result = (|| {
+                                    // The cache of the world being played, whose lease
+                                    // this worker holds (no retry pending: another
+                                    // client holds it then, and deleting stays refused).
+                                    let own = !active_world.is_empty()
+                                        && lease_retry.is_none()
+                                        && configured.as_ref().is_some_and(|b| b.world == active_world && b.persist)
+                                        && directory.as_ref().is_some_and(|d| container::world_path(d, &active_world)
+                                            .file_name().is_some_and(|name| name == selection.file.as_str()));
+                                    if own {
+                                        // Let the lease go: nothing is worth flushing into a
+                                        // file about to be deleted. What the frontend samples
+                                        // next goes into a new file.
+                                        cache = Cache::default();
+                                        if let Some(binding) = &configured {
+                                            cache.limit = binding.limit;
+                                        }
+                                        residency.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                        *coverage_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                                            Arc::new(Coverage::default());
+                                        portal_points.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                        *result.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                                        atlas = None;
+                                        last_probe = None;
+                                        changed = true;
+                                    }
+                                    let deleted = (|| {
                                         let directory = directory.as_ref().ok_or("Persistent cache is unavailable")?;
-                                        if !active_world.is_empty() && container::world_path(directory, &active_world)
+                                        // The active world's file without this worker's
+                                        // lease: another client holds it, or opening it
+                                        // is still pending. Deleting it would race that.
+                                        if !own && !active_world.is_empty() && container::world_path(directory, &active_world)
                                             .file_name().is_some_and(|name| name == selection.file.as_str())
                                         {
                                             return Err("Cache is in use by another client".into());
                                         }
-                                        container::delete_selected(directory, &selection).map_err(|e| e.to_string())
+                                        // This worker wrote the file until just now, so its
+                                        // length and time changed since the list was read.
+                                        let current;
+                                        let selection = if own {
+                                            current = selection.refreshed(directory).map_err(|e| e.to_string())?;
+                                            &current
+                                        } else {
+                                            &selection
+                                        };
+                                        container::delete_selected(directory, selection).map_err(|e| e.to_string())
                                     })();
-                                    let _ = reply.try_send(result);
+                                    if own {
+                                        // Open the world's cache again: a new file, or the
+                                        // old one if deleting failed.
+                                        paused = cpu_failed.load(Ordering::Acquire);
+                                        if !paused {
+                                            *errors.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                                            lease_retry = Some(Instant::now());
+                                        }
+                                    }
+                                    let _ = reply.try_send(deleted);
                                     continue;
                                 }
                                 Job::Rebuild { world, file, reply } => {
