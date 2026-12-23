@@ -619,7 +619,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
             let mini_dim = effective_dimension(settings.mini_dimension, st.actual_dimension);
             let mini_layer = active_layer(mini_dim, st.player_pos[1]);
             let mini_bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
-            let mini_size = f64::from(minimap_inner_px(settings, st.last_gui_size));
+            let mini_size = f64::from(minimap_texels(&*host, settings, st.last_gui_size));
             let mini_view = View {
                 session: st.session,
                 dimension: mini_dim,
@@ -667,7 +667,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
                 textures::queue_atlas(atlas.clone());
             }
             if settings.enabled && !st.world_map_open {
-                let tex_size = minimap_inner_px(settings, st.last_gui_size);
+                let tex_size = minimap_texels(&*host, settings, st.last_gui_size);
                 let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
                 let key = (
                     tex_size,
@@ -858,17 +858,75 @@ fn update_cache_state(controller: &runtime::Controller, st: &mut State, playing:
 // Minimap HUD (called from render_gui_post)
 // ---------------------------------------------------------------------------
 
-fn minimap_outer_size(settings: Settings, gui_size: [f32; 2]) -> f32 {
-    let max_size = (gui_size[0].min(gui_size[1]) - 16.0).max(64.0).floor();
-    f32::from(settings.size_px.clamp(64, 256))
-        .min(max_size)
-        .round()
+/// Xaero's automatic minimap scale (`GuiUtils.getAutoUIScale` in Xaero's
+/// Minimap): screen pixels a minimap pixel, 2 while the window's shorter side is
+/// under 1500 pixels, else that side / 500 (3 from 1500, 4 from 2000...).
+pub(crate) fn minimap_ui_scale(screen_px: [f32; 2]) -> u32 {
+    let short = screen_px[0].min(screen_px[1]).max(0.0) as u32;
+    if short >= 1500 { short / 500 } else { 2 }
 }
 
-fn minimap_inner_px(settings: Settings, gui_size: [f32; 2]) -> u32 {
-    (minimap_outer_size(settings, gui_size) as u32)
-        .saturating_sub(4)
-        .clamp(16, 256)
+/// Where the minimap goes and how large it is, sized like Xaero's Minimap.
+/// `size_px` counts minimap pixels, and a minimap pixel is `minimap_ui_scale`
+/// screen pixels whatever the GUI scale, so "128" is as large as Xaero's 128 on
+/// the same window. Before, it counted GUI pixels: at GUI scale 4 the map was
+/// twice Xaero's size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MinimapGeometry {
+    /// The frame's outer rectangle (GUI coordinates).
+    pub outer: [f32; 4],
+    /// The map square inside the frame, on whole screen pixels (GUI coordinates).
+    pub inner: [f32; 4],
+    /// The map square's side in minimap pixels: one texel each in the composed
+    /// texture (at most 256, the texture budget), `blocks_per_pixel` blocks each.
+    pub texels: u32,
+}
+
+/// The minimap's place on a GUI of `gui` GUI pixels at `gui_scale`. `top_right_y`
+/// is the lowest top edge in the top right corner (below the status effects).
+pub(crate) fn minimap_geometry(
+    settings: Settings,
+    gui: [f32; 2],
+    gui_scale: u32,
+    top_right_y: f32,
+) -> MinimapGeometry {
+    let scale = gui_scale.clamp(1, 8);
+    let scale_f = scale as f32;
+    let [sw, sh] = gui;
+    // As before, the frame never takes more than the window's shorter side less 16.
+    let max_outer = (sw.min(sh) - 16.0).max(64.0).floor();
+    let max_pixels = (((max_outer - 4.0) * scale_f).floor() as u32).max(16);
+    let mut texels = u32::from(settings.size_px.clamp(64, 256));
+    // Whole screen pixels a texel, so the GPU scales the texture without
+    // filtering; a smaller window takes fewer before it takes fewer texels.
+    let mut per = minimap_ui_scale([sw * scale_f, sh * scale_f]).max(1);
+    while per > 1 && texels * per > max_pixels {
+        per -= 1;
+    }
+    texels = texels.min(max_pixels);
+    let side = (texels * per) as f32 / scale_f;
+    let outer = side + 4.0;
+    let margin = 6.0;
+    let (x, y) = match settings.corner {
+        Corner::TopLeft => (margin, margin),
+        Corner::TopRight => (sw - outer - margin, margin.max(top_right_y)),
+        Corner::BottomLeft => (margin, sh - outer - margin),
+        Corner::BottomRight => (sw - outer - margin, sh - outer - margin),
+    };
+    // On whole screen pixels, so each texel covers whole pixels: a square
+    // between pixels is filtered and looks soft.
+    let ix = ((x + 2.0) * scale_f).round() / scale_f;
+    let iy = ((y + 2.0) * scale_f).round() / scale_f;
+    MinimapGeometry {
+        outer: [ix - 2.0, iy - 2.0, outer, outer],
+        inner: [ix, iy, side, side],
+        texels,
+    }
+}
+
+/// The side of the composed minimap texture, in texels (minimap pixels).
+fn minimap_texels(host: &dyn ClientHost, settings: Settings, gui: [f32; 2]) -> u32 {
+    minimap_geometry(settings, gui, host.gui_scale().unwrap_or(1), 0.0).texels
 }
 
 pub fn draw_minimap(
@@ -884,29 +942,27 @@ pub fn draw_minimap(
     if !settings.enabled {
         return;
     }
-    let size = minimap_outer_size(settings, [sw, sh]);
-    let margin = 6.0;
     let effects_bottom = if settings.corner == Corner::TopRight {
         host.hud_layer_bounds("minecraft:effects")
             .map_or(0.0, |b| b[1] + b[3] + 4.0)
     } else {
         0.0
     };
-    let (raw_x, raw_y) = match settings.corner {
-        Corner::TopLeft => (margin, margin),
-        Corner::TopRight => (sw - size - margin, margin.max(effects_bottom)),
-        Corner::BottomLeft => (margin, sh - size - margin),
-        Corner::BottomRight => (sw - size - margin, sh - size - margin),
-    };
-    let (x, y) = (raw_x.round(), raw_y.round());
-    let rect = [x, y, size, size];
+    let geometry = minimap_geometry(
+        settings,
+        [sw, sh],
+        host.gui_scale().unwrap_or(1),
+        effects_bottom,
+    );
+    let rect = geometry.outer;
+    let [x, y, size, _] = rect;
     {
         let mut st = state();
         st.minimap_rect = rect;
         st.last_gui_size = [sw, sh];
     }
     appearance::minimap_frame(draw, rect, settings.round);
-    let inner = [x + 2.0, y + 2.0, size - 4.0, size - 4.0];
+    let inner = geometry.inner;
     if !settings.round {
         draw.fill(inner, 0xff181b20);
     }
@@ -919,10 +975,15 @@ pub fn draw_minimap(
     }
 
     let st = state();
-    let center = [x + size * 0.5, y + size * 0.5];
-    let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
+    let center = [inner[0] + inner[2] * 0.5, inner[1] + inner[3] * 0.5];
+    // Blocks a GUI pixel: the square shows `texels * blocks_per_pixel` blocks
+    // across its side.
+    let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0) * f64::from(geometry.texels)
+        / f64::from(inner[2]).max(1.0);
+    // The same rotation as `textures::compose_minimap`, so waypoints, render
+    // borders and the direction labels turn with the composed terrain.
     let angle = if settings.rotate_with_player {
-        -(st.player_yaw as f64 + 180.0).to_radians()
+        (st.player_yaw as f64 + 180.0).to_radians()
     } else {
         0.0
     };
@@ -995,8 +1056,15 @@ pub fn draw_minimap(
         }
     }
 
-    // Draw compass/axis directions (square-edge projection when not round).
-    draw_directions(draw, rect, angle, settings.round, false, &settings);
+    // Draw the direction letters where their directions meet the map's edge.
+    draw_minimap_directions(
+        draw,
+        inner,
+        geometry.texels,
+        [sin, cos],
+        host.gui_scale().unwrap_or(1),
+        &settings,
+    );
 
     // Draw player marker at the center.
     let forward = if settings.rotate_with_player {
@@ -1005,8 +1073,19 @@ pub fn draw_minimap(
         let rad = (st.player_yaw as f64 + 180.0).to_radians();
         [rad.sin() as f32, -rad.cos() as f32]
     };
-    if !appearance::player_marker(draw, &settings, center, forward, 10.0, MarkerShade::Normal) {
-        draw_classic_arrow(draw, center, forward, 0xffffffff);
+    // The marker scales with the minimap's own pixels, like Xaero's arrow
+    // (about 19 screen pixels at its auto scale 2 and arrow scale 1.5), not
+    // with the GUI scale, where it covered a large part of the map.
+    let marker = minimap_marker_length(inner[2], geometry.texels);
+    if !appearance::player_marker(
+        draw,
+        &settings,
+        center,
+        forward,
+        marker * 10.0 / 9.0,
+        MarkerShade::Normal,
+    ) {
+        draw_classic_arrow_sized(draw, center, forward, 0xffffffff, marker);
     }
 
     // Draw Overworld/Nether coordinate lines below the minimap.
@@ -1639,18 +1718,46 @@ fn draw_skull_icon(draw: &mut dyn DrawContext, center: [f32; 2], size: f32) {
     }
 }
 
+/// Xaero's player arrow, tip to tail, in minimap pixels: about 19 screen
+/// pixels on a minimap at auto scale 2 with arrow scale 1.5.
+const MINIMAP_MARKER_UNITS: f64 = 9.5;
+
+/// The minimap marker's length in GUI pixels for a map square `side` GUI pixels
+/// wide that shows `texels` minimap pixels: it follows the minimap's own scale.
+pub(crate) fn minimap_marker_length(side: f32, texels: u32) -> f32 {
+    (MINIMAP_MARKER_UNITS * f64::from(side) / f64::from(texels.max(1))) as f32
+}
+
 fn draw_classic_arrow(draw: &mut dyn DrawContext, center: [f32; 2], forward: [f32; 2], color: u32) {
+    draw_classic_arrow_sized(draw, center, forward, color, 9.0);
+}
+
+/// The classic arrow, `length` GUI pixels from tip to tail.
+fn draw_classic_arrow_sized(
+    draw: &mut dyn DrawContext,
+    center: [f32; 2],
+    forward: [f32; 2],
+    color: u32,
+    length: f32,
+) {
+    let k = length / 9.0;
     let right = [-forward[1], forward[0]];
-    let tip = [center[0] + forward[0] * 5.0, center[1] + forward[1] * 5.0];
+    let tip = [
+        center[0] + forward[0] * 5.0 * k,
+        center[1] + forward[1] * 5.0 * k,
+    ];
     let left = [
-        center[0] - forward[0] * 4.0 - right[0] * 3.5,
-        center[1] - forward[1] * 4.0 - right[1] * 3.5,
+        center[0] - forward[0] * 4.0 * k - right[0] * 3.5 * k,
+        center[1] - forward[1] * 4.0 * k - right[1] * 3.5 * k,
     ];
     let rt = [
-        center[0] - forward[0] * 4.0 + right[0] * 3.5,
-        center[1] - forward[1] * 4.0 + right[1] * 3.5,
+        center[0] - forward[0] * 4.0 * k + right[0] * 3.5 * k,
+        center[1] - forward[1] * 4.0 * k + right[1] * 3.5 * k,
     ];
-    let notch = [center[0] - forward[0] * 2.0, center[1] - forward[1] * 2.0];
+    let notch = [
+        center[0] - forward[0] * 2.0 * k,
+        center[1] - forward[1] * 2.0 * k,
+    ];
     draw.quad([tip, rt, notch, left], color);
 }
 
@@ -1695,6 +1802,114 @@ fn direction_label(style: DirectionStyle, index: usize) -> &'static str {
             7 => "X-Z-",
             _ => "",
         },
+    }
+}
+
+/// A 5 x 7 pixel letter for the minimap's direction labels, top row first,
+/// bit 4 the left column: the cardinal points in every supported language
+/// (N E S W, O for German Ost and French/Spanish Ouest/Oeste, Russian С В Ю З)
+/// and the axes style's X, Z, + and -.
+fn direction_glyph(c: char) -> Option<[u8; 7]> {
+    Some(match c {
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'E' => [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f],
+        'S' => [0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1b, 0x11],
+        'O' => [0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e],
+        'С' => [0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e],
+        'В' => [0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e],
+        'Ю' => [0x12, 0x15, 0x15, 0x1d, 0x15, 0x15, 0x12],
+        'З' => [0x0e, 0x11, 0x01, 0x06, 0x01, 0x11, 0x0e],
+        'X' => [0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11],
+        'Z' => [0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f],
+        '+' => [0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00],
+        _ => return None,
+    })
+}
+
+/// The minimap's direction labels, as Xaero's minimap shows them: the four
+/// cardinal points where their direction meets the map's edge (square or
+/// circle), turning with the map, as small pixel letters (one letter pixel a
+/// minimap pixel, so they scale like the marker) on a faint plate so they read
+/// on any terrain. North is red, like a needle. `inner` is the map square,
+/// `texels` its side in minimap pixels and `[sin, cos]` the map's rotation.
+fn draw_minimap_directions(
+    draw: &mut dyn DrawContext,
+    inner: [f32; 4],
+    texels: u32,
+    [sin, cos]: [f64; 2],
+    gui_scale: u32,
+    settings: &Settings,
+) {
+    if !settings.directions {
+        return;
+    }
+    let gui_scale = gui_scale.clamp(1, 8) as f32;
+    let center = [inner[0] + inner[2] * 0.5, inner[1] + inner[3] * 0.5];
+    // GUI pixels a minimap pixel.
+    let unit = inner[2] / texels.max(1) as f32;
+    let labels = if settings.direction_style == DirectionStyle::Axes {
+        ["Z-", "X+", "Z+", "X-"]
+    } else {
+        [
+            tr("N", "С", "N", "N", "N"),
+            tr("E", "В", "E", "E", "O"),
+            tr("S", "Ю", "S", "S", "S"),
+            tr("W", "З", "O", "O", "W"),
+        ]
+    };
+    // North, east, south and west as world (x, z).
+    const CARDINALS: [[f64; 2]; 4] = [[0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]];
+    let half = f64::from(inner[2]) * 0.5;
+    for (i, (label, [dx, dz])) in labels.iter().zip(CARDINALS).enumerate() {
+        // The same turn as the waypoints.
+        let sx = dx * cos + dz * sin;
+        let sy = -dx * sin + dz * cos;
+        // The plate: the letters (5 x 7, one column apart) and a one-pixel
+        // border, in minimap pixels.
+        let chars = label.chars().count().max(1) as f32;
+        let plate = [(6.0 * chars + 1.0) * unit, 9.0 * unit];
+        // It stays inside the map square: half its size and a pixel from the edge.
+        let inset = [
+            f64::from(plate[0] * 0.5 + unit),
+            f64::from(plate[1] * 0.5 + unit),
+        ];
+        let reach = if settings.round {
+            half - inset[0].max(inset[1])
+        } else {
+            // Where the ray from the centre meets the inset square.
+            let tx = (half - inset[0]) / sx.abs().max(1e-6);
+            let ty = (half - inset[1]) / sy.abs().max(1e-6);
+            tx.min(ty)
+        };
+        // On whole screen pixels, so every letter pixel stays crisp.
+        let snap = |v: f32| (v * gui_scale).round() / gui_scale;
+        let x0 = snap(center[0] + (sx * reach) as f32 - plate[0] * 0.5);
+        let y0 = snap(center[1] + (sy * reach) as f32 - plate[1] * 0.5);
+        draw.fill([x0, y0, plate[0], plate[1]], 0x66000000);
+        let color = if i == 0 { 0xf0ff6b6b } else { 0xe6ffffff };
+        for (n, c) in label.chars().enumerate() {
+            let Some(rows) = direction_glyph(c) else {
+                continue;
+            };
+            let gx = x0 + (1.0 + 6.0 * n as f32) * unit;
+            for (row, bits) in rows.iter().enumerate() {
+                for col in 0..5 {
+                    if bits & (0x10 >> col) != 0 {
+                        draw.fill(
+                            [
+                                gx + col as f32 * unit,
+                                y0 + (1.0 + row as f32) * unit,
+                                unit,
+                                unit,
+                            ],
+                            color,
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 

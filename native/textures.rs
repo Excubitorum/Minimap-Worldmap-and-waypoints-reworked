@@ -528,8 +528,12 @@ pub fn compose_minimap(
     let mut out = vec![0u8; size * size * 4];
     let half = size as f64 * 0.5;
     let radius = half - 0.5;
+    // Screen up is the player's forward, (-sin yaw, cos yaw) in (x, z): the
+    // rotation `(dx, dy) -> (dx cos - dy sin, dx sin + dy cos)` takes up to
+    // (sin a, -cos a), so a = yaw + 180°. The negated angle mirrored east and
+    // west: facing west, the minimap showed east at the top.
     let angle = if rotate {
-        -(yaw_degrees as f64 + 180.0).to_radians()
+        (yaw_degrees as f64 + 180.0).to_radians()
     } else {
         0.0
     };
