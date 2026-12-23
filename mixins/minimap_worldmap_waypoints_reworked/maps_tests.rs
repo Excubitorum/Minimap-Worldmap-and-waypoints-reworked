@@ -2476,7 +2476,7 @@ macro_rules! define_tests {
                     alpha: 160,
                     ..water
                 };
-                let tile = |frozen: bool| {
+                let tile = |iced: bool| {
                     sample(
                         move |_, y, _| match y {
                             40 => MapBlock {
@@ -2486,7 +2486,7 @@ macro_rules! define_tests {
                                 ..water
                             },
                             41..=61 => water,
-                            62 if frozen => ice,
+                            62 if iced => ice,
                             62 => water,
                             _ => MapBlock::default(),
                         },
