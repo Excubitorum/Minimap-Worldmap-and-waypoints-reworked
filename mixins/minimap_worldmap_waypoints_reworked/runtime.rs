@@ -3823,7 +3823,27 @@ pub mod container {
     // of revision 1. Revision 4 signals a saved-world index reference.
     pub const VISUAL_REVISION: u32 = 3;
     const SAVED_REFERENCE_REVISION: u32 = 4;
-    pub const LOD_PALETTE_REVISION: i32 = 1;
+    // Revision 2: before it, the sampler drew the far tiles Horizon refines
+    // from generated chunks (levels 0 to 4, cells up to 16 blocks wide, kept
+    // without a surface) with a much coarser tile's colours, one square of
+    // a colour per coarse cell. Older records of those levels are not read;
+    // coarser older ones still hold until a newer one replaces them.
+    pub const LOD_PALETTE_REVISION: i32 = 2;
+    pub const LEGACY_LOD_MIN_LEVEL: i32 = 5;
+    /// Whether a far tile `key` an older sampler stored (an older
+    /// `LOD_PALETTE_REVISION` in `key[2]`) may still be drawn.
+    pub fn legacy_lod_holds(key: RecordKey) -> bool {
+        key[2] == LOD_PALETTE_REVISION || key[5] >= LEGACY_LOD_MIN_LEVEL
+    }
+    /// The keys older samplers stored far tile `key` under that may still
+    /// be drawn, newest first.
+    pub fn legacy_lod_records(key: RecordKey) -> impl Iterator<Item = RecordKey> {
+        (0..LOD_PALETTE_REVISION).rev().filter_map(move |revision| {
+            let mut legacy = key;
+            legacy[2] = revision;
+            legacy_lod_holds(legacy).then_some(legacy)
+        })
+    }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum Compatibility {
@@ -4524,11 +4544,16 @@ pub mod container {
             let mut out = Vec::new();
             let mut seen = std::collections::BTreeSet::new();
             for revision in (0..=LOD_PALETTE_REVISION).rev() {
+                if revision < LOD_PALETTE_REVISION
+                    && level.is_some_and(|level| level < LEGACY_LOD_MIN_LEVEL)
+                {
+                    continue;
+                }
                 for key in self
                     .spatial
                     .query(dimension, kind, revision, rect, limit, level)
                 {
-                    if seen.insert((key[3], key[4], key[5])) {
+                    if legacy_lod_holds(key) && seen.insert((key[3], key[4], key[5])) {
                         out.push(key);
                     }
                     if out.len() == limit {
@@ -5209,6 +5234,16 @@ pub mod maps {
             return ice;
         }
         base.map_or(water, |base| blend(base, water, water_alpha(depth)))
+    }
+    /// Far terrain drops the snow layer of a snowy biome (it keeps only full
+    /// blocks), which covers its trees as well as its ground: from above, a
+    /// snowy forest is snow with a few dark needles showing.
+    pub fn lod_snowy_biome_color(name: &str, color: u32, snow: u32) -> u32 {
+        if name.ends_with("_leaves") {
+            blend(color, snow, 240)
+        } else {
+            lod_snow_color(name, color, snow, true)
+        }
     }
     /// LOD may omit thin weather layers. Only natural exposed surfaces get an
     /// approximate cover; actual snow/ice, buildings and warm/dry biomes keep
@@ -6944,6 +6979,9 @@ pub mod maps {
         }
     }
     type PresentationGoal = (u64, Dimension, Layer, [i64; 4], u8, [i64; 4], u8);
+    /// Bump to compose every overview again from its sources: 2 drops the far
+    /// tiles `container::legacy_lod_holds` no longer reads.
+    const OVERVIEW_CHECKPOINT: &[u8; 8] = b"OVC1\x02\0\0\0";
     #[derive(Default)]
     struct Overviews {
         tiles: BTreeMap<RecordKey, (u64, Arc<Overview>)>,
@@ -6978,7 +7016,7 @@ pub mod maps {
                 return out;
             };
             if bytes.len() < 48
-                || &bytes[..8] != b"OVC1\x01\0\0\0"
+                || &bytes[..8] != OVERVIEW_CHECKPOINT
                 || u64::from_le_bytes(bytes[8..16].try_into().unwrap()) != store.generation()
             {
                 return out;
@@ -7017,7 +7055,7 @@ pub mod maps {
         }
         fn checkpoint(&self, generation: u64) -> Vec<u8> {
             let restart = self.stale || self.dirty.len() > 32768;
-            let mut bytes = b"OVC1\x01\0\0\0".to_vec();
+            let mut bytes = OVERVIEW_CHECKPOINT.to_vec();
             bytes.extend_from_slice(&generation.to_le_bytes());
             bytes.extend_from_slice(&[
                 u8::from(self.done && !restart),
@@ -7501,6 +7539,7 @@ pub mod maps {
         fn overview_get(&mut self, key: RecordKey) -> Option<Arc<Overview>> {
             if self.overviews.bad.contains(&key)
                 || self.overviews.stale && key[1] != 2 && !self.overviews.fresh.contains(&key)
+                || key[1] == 2 && !container::legacy_lod_holds(key)
             {
                 return None;
             }
@@ -7519,17 +7558,18 @@ pub mod maps {
                 Ok(Some(bytes)) => {
                     if key[1] == 2 {
                         tile_decode(&bytes).ok().map(|mut tile| {
-                            if key[2] == container::LOD_PALETTE_REVISION
-                                && tile.pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 0)
-                            {
-                                let mut legacy = key;
-                                legacy[2] = 0;
-                                if let Some(old) = self
-                                    .backing
-                                    .as_ref()
-                                    .and_then(|b| b.borrow_mut().get(legacy))
-                                {
-                                    fill_lod_unknown(&mut tile, &old);
+                            if key[2] == container::LOD_PALETTE_REVISION {
+                                for legacy in container::legacy_lod_records(key) {
+                                    if !tile.pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 0) {
+                                        break;
+                                    }
+                                    if let Some(old) = self
+                                        .backing
+                                        .as_ref()
+                                        .and_then(|b| b.borrow_mut().get(legacy))
+                                    {
+                                        fill_lod_unknown(&mut tile, &old);
+                                    }
                                 }
                             }
                             Overview {
@@ -8339,13 +8379,15 @@ pub mod maps {
                             z: key.z.div_euclid(1 << shift),
                             level,
                         };
-                        let mut legacy = lod_record(view.dimension, parent);
-                        legacy[2] = 0;
+                        let record = lod_record(view.dimension, parent);
                         let tile = self
                             .overviews
                             .tiles
-                            .get(&lod_record(view.dimension, parent))
-                            .or_else(|| self.overviews.tiles.get(&legacy))
+                            .get(&record)
+                            .or_else(|| {
+                                container::legacy_lod_records(record)
+                                    .find_map(|legacy| self.overviews.tiles.get(&legacy))
+                            })
                             .or_else(|| {
                                 self.overviews.tiles.get(&overview_key(
                                     view.dimension,
@@ -8503,9 +8545,9 @@ pub mod maps {
                 if self.lod_tiles.contains_key(&(d, key))
                     || backing.as_ref().is_some_and(|b| {
                         let record = lod_record(d, key);
-                        let mut legacy = record;
-                        legacy[2] = 0;
-                        b.store.version(record).is_some() || b.store.version(legacy).is_some()
+                        std::iter::once(record)
+                            .chain(container::legacy_lod_records(record))
+                            .any(|record| b.store.version(record).is_some())
                     })
                 {
                     return true;
@@ -8529,31 +8571,32 @@ pub mod maps {
             })
         }
         fn coarse_at(&self, d: Dimension, key: LodKey) -> Option<Arc<Tile>> {
-            let tile = self
+            let record = lod_record(d, key);
+            let mut backing = self.backing.as_ref().map(|b| b.borrow_mut());
+            let mut tile = self
                 .lod_tiles
                 .get(&(d, key))
                 .map(|(_, t)| t.clone())
                 .or_else(|| {
-                    let mut backing = self.backing.as_ref()?.borrow_mut();
-                    let mut record = lod_record(d, key);
-                    backing.get(record).or_else(|| {
-                        record[2] = 0;
-                        backing.get(record)
-                    })
+                    let backing = backing.as_mut()?;
+                    std::iter::once(record)
+                        .chain(container::legacy_lod_records(record))
+                        .find_map(|record| backing.get(record))
                 });
-            let mut record = lod_record(d, key);
-            record[2] = 0;
-            if let Some(tile) = tile
-                .as_ref()
-                .filter(|t| t.pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 0))
-                && let Some(old) = self
-                    .backing
+            // Cells the newest record does not know keep what an older
+            // sampler saw there, where that still holds.
+            for legacy in container::legacy_lod_records(record) {
+                let Some(current) = tile
                     .as_ref()
-                    .and_then(|b| b.borrow_mut().get(record))
-            {
-                let mut combined = (**tile).clone();
-                fill_lod_unknown(&mut combined, &old);
-                return Some(Arc::new(combined));
+                    .filter(|t| t.pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 0))
+                else {
+                    break;
+                };
+                if let Some(old) = backing.as_mut().and_then(|b| b.get(legacy)) {
+                    let mut combined = (**current).clone();
+                    fill_lod_unknown(&mut combined, &old);
+                    tile = Some(Arc::new(combined));
+                }
             }
             tile
         }

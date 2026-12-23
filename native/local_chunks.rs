@@ -17,7 +17,7 @@ use crate::{
         },
     },
     sampler::{
-        TintKind, default_biome_tint, fallback_block_color, infer_tint_from_name, is_air_name,
+        BiomeColors, TintKind, biome_tint, fallback_block_color, infer_tint_from_name, is_air_name,
         multiply_rgb, portal_kind, translucent_alpha,
     },
 };
@@ -123,27 +123,29 @@ impl PaletteEntry {
     }
 }
 
-/// Live resource-pack color & biome tint table shared from `Sampler` to `.mca` worker threads.
+/// The block colours and biome colours `Sampler` works out up front
+/// (`warm_palette`, `ensure_biome_colors`), shared with the `.mca` worker
+/// threads, which have no host to ask.
 #[derive(Default)]
 pub struct SharedPalette {
     blocks: HashMap<String, PaletteEntry>,
-    biome_tints: HashMap<(TintKind, String), u32>,
+    biome_colors: HashMap<String, BiomeColors>,
 }
 
 impl SharedPalette {
+    /// A block's colour by name; the first one given stays (its default
+    /// state's, which the sampler names first).
     pub fn insert_block(&mut self, name: String, entry: PaletteEntry) {
-        self.blocks.insert(name, entry);
+        self.blocks.entry(name).or_insert(entry);
     }
 
-    pub fn insert_biome_tint(&mut self, kind: TintKind, biome: String, rgb: u32) {
-        if !matches!(kind, TintKind::None | TintKind::Fixed(_)) {
-            self.biome_tints.insert((kind, biome), rgb);
-        }
+    pub(crate) fn set_biome_colors(&mut self, colors: HashMap<String, BiomeColors>) {
+        self.biome_colors = colors;
     }
 
     pub fn clear(&mut self) {
         self.blocks.clear();
-        self.biome_tints.clear();
+        self.biome_colors.clear();
     }
 
     fn resolve(&self, name: &str) -> PaletteEntry {
@@ -163,26 +165,20 @@ impl SharedPalette {
         }
     }
 
-    fn tinted_rgb(&self, entry: &PaletteEntry, biome: Option<&str>) -> u32 {
+    /// A block's colour in `biome` at block column `at`, as `Sampler` gives
+    /// the loaded chunks and the far tiles theirs.
+    fn tinted_rgb(&self, entry: &PaletteEntry, biome: Option<&str>, at: [i32; 2]) -> u32 {
         let biome_name = biome.unwrap_or("minecraft:plains");
         if entry.water {
-            return self
-                .biome_tints
-                .get(&(TintKind::Water, biome_name.to_owned()))
-                .copied()
-                .unwrap_or_else(|| default_biome_tint(TintKind::Water, biome_name));
+            return biome_tint(&self.biome_colors, TintKind::Water, biome_name, at);
         }
         match entry.tint {
             TintKind::None => entry.rgb,
             TintKind::Fixed(fixed) => multiply_rgb(entry.rgb, fixed),
-            kind => {
-                let tint = self
-                    .biome_tints
-                    .get(&(kind, biome_name.to_owned()))
-                    .copied()
-                    .unwrap_or_else(|| default_biome_tint(kind, biome_name));
-                multiply_rgb(entry.rgb, tint)
-            }
+            kind => multiply_rgb(
+                entry.rgb,
+                biome_tint(&self.biome_colors, kind, biome_name, at),
+            ),
         }
     }
 }
@@ -1062,7 +1058,7 @@ fn decode_chunk_tile(
                 };
             }
             let biome = sec.biome_at(lx, ly, lz).map(Arc::as_ref);
-            let rgb = table.tinted_rgb(entry, biome);
+            let rgb = table.tinted_rgb(entry, biome, [wx, wz]);
             MapBlock {
                 rgb,
                 air: false,

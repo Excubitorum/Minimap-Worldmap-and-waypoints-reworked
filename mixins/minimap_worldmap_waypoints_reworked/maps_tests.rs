@@ -53,7 +53,7 @@ macro_rules! define_tests {
 
             #[test]
             fn partial_palette_upgrade_retains_old_coverage_and_accepts_later_fresh_cells() {
-                let dir=CacheDir::new("lod-partial-upgrade");let world="save:partial-colours";let d=Dimension::Overworld;let key=LodKey{x:0,z:0,level:4};let mut legacy=lod_record(d,key);legacy[2]=0;
+                let dir=CacheDir::new("lod-partial-upgrade");let world="save:partial-colours";let d=Dimension::Overworld;let key=LodKey{x:0,z:0,level:5};let mut legacy=lod_record(d,key);legacy[2]=0;
                 {let mut s=Store::open(&dir.0,world).unwrap();s.put(legacy,tile_encode(&coarse_tile([20,30,100])).unwrap()).unwrap();s.commit().unwrap();}
                 let mut cache=Cache::open(&dir.0,world,16*1024*1024).unwrap();let mut partial=coarse_tile([30,90,50]);partial.pixels[4..].fill(0);
                 assert!(cache.insert_lod(d,key,partial));let raw=cache.lod_tiles[&(d,key)].1.clone();assert_eq!(raw.pixels[7],0);cache.save(lod_record(d,key),raw).unwrap();cache.flush().unwrap();
@@ -71,10 +71,14 @@ macro_rules! define_tests {
                 for depth in [1,2,5,30] {let water=0x3a7a6a;let base=0x604830;assert_eq!(lod_water_color(Some(base),water,depth,false,0xa0a0ff),blend(base,water,water_alpha(depth)));}
                 assert_eq!(lod_water_color(None,0x3a7a6a,80,false,0xa0a0ff),0x3a7a6a);
                 assert_eq!(lod_water_color(Some(green),0x3f76e4,10,true,0xa0a0ff),0xa0a0ff);
+                // Snowy biomes: far terrain lost the snow on the trees as well.
+                assert_eq!(lod_snowy_biome_color("minecraft:spruce_leaves",green,0xffffff),blend(green,0xffffff,240));
+                assert_eq!(lod_snowy_biome_color("minecraft:grass_block",green,0xffffff),0xffffff);
+                assert_eq!(lod_snowy_biome_color("minecraft:ice",0x456789,0xffffff),0x456789);
             }
             #[test]
             fn lod_palette_upgrade_recolours_once_without_replacing_detailed_terrain() {
-                let dir=CacheDir::new("lod-colour-upgrade");let world="save:colours";let d=Dimension::Overworld;let key=LodKey{x:0,z:0,level:4};
+                let dir=CacheDir::new("lod-colour-upgrade");let world="save:colours";let d=Dimension::Overworld;let key=LodKey{x:0,z:0,level:5};
                 let mut old=lod_record(d,key);old[2]=0;
                 {let mut store=Store::open(&dir.0,world).unwrap();store.put(old,tile_encode(&coarse_tile([20,30,100])).unwrap()).unwrap();store.put(record_key(d,Layer::Surface,0,0),tile_encode(&saved_tile()).unwrap()).unwrap();store.commit().unwrap();}
                 let mut cache=Cache::open(&dir.0,world,16*1024*1024).unwrap();
@@ -430,6 +434,35 @@ macro_rules! define_tests {
                 assert_ne!(corner_alpha(&cache.visual_atlas(&v,&v,None)),0,"far terrain fills the unexplored pixel");
                 assert!(cache.sync_far_terrain(false));finish_overviews(&mut cache,&v);
                 assert_eq!(corner_alpha(&cache.visual_atlas(&v,&v,None)),0,"without far terrain it stays empty");
+            }
+            #[test]
+            fn detailed_far_tiles_of_older_samplers_are_not_drawn() {
+                // Older samplers coloured the far tiles Horizon refines (levels
+                // 0 to 4) from a coarser tile: one square of one colour over the
+                // finer map. Those records are no longer read; an older coarse
+                // record still is, until a newer one replaces it.
+                let dir=CacheDir::new("lod-legacy-detail");let world="save:legacy-detail";let d=Dimension::Overworld;let v=far_view(d);
+                let fine=LodKey{x:0,z:0,level:4};let coarse=LodKey{x:1,z:0,level:5};
+                {let mut s=Store::open(&dir.0,world).unwrap();
+                 for revision in 0..container::LOD_PALETTE_REVISION {let mut k=lod_record(d,fine);k[2]=revision;s.put(k,tile_encode(&coarse_tile([155,189,255])).unwrap()).unwrap();}
+                 let mut k=lod_record(d,coarse);k[2]=container::LOD_PALETTE_REVISION-1;s.put(k,tile_encode(&coarse_tile([30,100,80])).unwrap()).unwrap();
+                 s.commit().unwrap();}
+                let mut cache=Cache::open(&dir.0,world,16*1024*1024).unwrap();
+                assert!(cache.coarse_at(d,fine).is_none(),"an older detailed far tile is still read");
+                assert_eq!(&cache.coarse_at(d,coarse).unwrap().pixels[..3],&[30,100,80]);
+                assert!(!cache.far_terrain_covers(d,fine));
+                assert!(cache.far_terrain_covers(d,LodKey{x:2,z:0,level:4}));
+                let keys=cache.backing.as_ref().unwrap().borrow().store.query(1,2,0,[0,0,1024,512],8);
+                assert_eq!(keys.len(),1);assert_eq!(keys[0][5],5);
+                assert!(cache.backing.as_ref().unwrap().borrow().store.query_level(1,2,0,4,[0,0,1024,512],8).is_empty());
+                finish_overviews(&mut cache,&v);
+                let drawn=|atlas:&TerrainAtlas,rect:[i64;4]|atlas.coarse.iter().any(|draw|draw.fragments.iter().any(|f|intersects(*f,rect)));
+                let atlas=cache.visual_atlas(&v,&v,None);
+                assert!(drawn(&atlas,[600,100,16,16]),"the older coarse far tile is drawn");
+                assert!(!drawn(&atlas,[100,100,16,16]),"the older detailed far tile is drawn");
+                // A tile this sampler draws there is read again.
+                assert!(cache.insert_lod(d,fine,coarse_tile([40,90,60])));
+                assert_eq!(&cache.coarse_at(d,fine).unwrap().pixels[..3],&[40,90,60]);
             }
             #[test]
             fn far_terrain_is_drawn_beside_finer_overviews() {

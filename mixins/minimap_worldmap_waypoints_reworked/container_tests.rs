@@ -279,15 +279,18 @@ macro_rules! define_tests {
                 let mut store = Store::open(&dir.0, "save:spatial").unwrap();
                 for x in -40..40 {
                     for z in [-33, -1, 0, 31, 32, 1000] {
-                        for (d, kind, y, level) in
-                            [(1, 0, 0, 0), (1, 1, -16, 0), (2, 0, 0, 0), (1, 2, 0, 3)]
-                        {
+                        for (d, kind, y, level) in [
+                            (1, 0, 0, 0),
+                            (1, 1, -16, 0),
+                            (2, 0, 0, 0),
+                            (1, 2, 0, LEGACY_LOD_MIN_LEVEL),
+                        ] {
                             store.put([d, kind, y, x, z, level], vec![1; 8]).unwrap();
                         }
                     }
                 }
                 let check = |store: &Store| {
-                    for (kind, y, level) in [(0, 0, 0), (1, -16, 0), (2, 0, 3)] {
+                    for (kind, y, level) in [(0, 0, 0), (1, -16, 0), (2, 0, LEGACY_LOD_MIN_LEVEL)] {
                         let size = 16_i64 << level;
                         let rect = [-35 * size, -size, 70 * size, 34 * size];
                         let expected: std::collections::BTreeSet<_> = store
