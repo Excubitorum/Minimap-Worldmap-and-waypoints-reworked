@@ -2021,7 +2021,7 @@ macro_rules! define_tests {
                     }))
                 };
                 let surface = sample_with_biomes(blocks, |_, _| 64, [-1, 2], 0, Layer::Surface, names);
-                assert_eq!(surface.heights[0], 40);
+                assert_eq!(surface.heights[0], 63);
                 assert!(
                     surface
                         .biomes
@@ -2177,6 +2177,7 @@ macro_rules! define_tests {
                         water: false,
                         aquatic: None,
                         portal: None,
+                        flat: false,
                     },
                     |_, _| 128,
                     [0, 0],
@@ -2197,6 +2198,7 @@ macro_rules! define_tests {
                             water: false,
                             aquatic: None,
                             portal: None,
+                            flat: false,
                         },
                         41..=60 => MapBlock {
                             rgb: 0x0000ff,
@@ -2206,6 +2208,7 @@ macro_rules! define_tests {
                             water: false,
                             aquatic: None,
                             portal: None,
+                            flat: false,
                         },
                         _ => MapBlock::default(),
                     },
@@ -2231,6 +2234,7 @@ macro_rules! define_tests {
                                 water: false,
                                 aquatic: None,
                                 portal: None,
+                                flat: false,
                             },
                             41..=60 if y <= 40 + depth => MapBlock {
                                 rgb: 0x0000ff,
@@ -2240,6 +2244,7 @@ macro_rules! define_tests {
                                 water: true,
                                 aquatic: None,
                                 portal: None,
+                                flat: false,
                             },
                             _ => MapBlock::default(),
                         },
@@ -2251,9 +2256,68 @@ macro_rules! define_tests {
                 };
                 let shallow = tile(1);
                 let deep = tile(20);
-                assert_eq!(shallow.heights[0], 40);
-                assert_eq!(deep.heights[0], 40);
+                // Shaded at the flat water surface; depth shows as the tint.
+                assert_eq!(shallow.heights[0], 41);
+                assert_eq!(deep.heights[0], 60);
                 assert!(deep.pixels[1] < shallow.pixels[1]);
+            }
+            #[test]
+            fn ice_lies_at_the_water_surface_beside_open_water() {
+                let water = MapBlock {
+                    rgb: 0x0000ff,
+                    air: false,
+                    alpha: 128,
+                    hidden: false,
+                    water: true,
+                    aquatic: None,
+                    portal: None,
+                    flat: false,
+                };
+                let ice = MapBlock {
+                    rgb: 0xa0c0ff,
+                    water: false,
+                    alpha: 160,
+                    ..water
+                };
+                let tile = |frozen: bool| {
+                    sample(
+                        move |_, y, _| match y {
+                            40 => MapBlock {
+                                rgb: 0x806040,
+                                alpha: 0,
+                                water: false,
+                                ..water
+                            },
+                            41..=61 => water,
+                            62 if frozen => ice,
+                            62 => water,
+                            _ => MapBlock::default(),
+                        },
+                        |_, _| 64,
+                        [0, 0],
+                        0,
+                        Layer::Surface,
+                    )
+                };
+                // Ice replaces the top water block: shaded at the same height
+                // as the open water around it, not sunk one block below it.
+                assert_eq!(tile(false).heights[0], 62);
+                assert_eq!(tile(true).heights[0], 62);
+            }
+            #[test]
+            fn relief_lights_north_west_faces_and_lifts_high_ground() {
+                // Flat ground at sea level keeps the material's colour.
+                assert_eq!(super::terrain_shade(63, 63, 63, false), 1.0);
+                // A 1-block step: lighter facing the light, darker in its shadow.
+                let lit = super::terrain_shade(64, 63, 64, false);
+                let shadow = super::terrain_shade(63, 64, 63, false);
+                assert!(lit > 1.05 && lit < 1.2, "{lit}");
+                assert!(shadow > 0.7 && shadow < 0.85, "{shadow}");
+                // Tall steps saturate instead of crushing to black.
+                assert!(super::terrain_shade(63, 127, 127, false) >= 0.7);
+                // High ground is lifted a little; ground below sea level isn't darkened.
+                assert!(super::terrain_shade(150, 150, 150, false) > 1.1);
+                assert_eq!(super::terrain_shade(20, 20, 20, false), 1.0);
             }
             #[test]
             fn portals_are_recorded_with_their_block_height() {
@@ -2268,6 +2332,7 @@ macro_rules! define_tests {
                                 water: false,
                                 aquatic: None,
                                 portal: Some(Portal::Nether),
+                                flat: false,
                             }
                         } else {
                             MapBlock::default()
@@ -2292,6 +2357,7 @@ macro_rules! define_tests {
                             water: false,
                             aquatic: None,
                             portal: None,
+                            flat: false,
                         },
                         41 => MapBlock {
                             rgb: 0x0000ff,
@@ -2301,6 +2367,7 @@ macro_rules! define_tests {
                             water: false,
                             aquatic: None,
                             portal: None,
+                            flat: false,
                         },
                         42 => MapBlock {
                             rgb: 0xffffff,
@@ -2310,6 +2377,7 @@ macro_rules! define_tests {
                             water: false,
                             aquatic: None,
                             portal: None,
+                            flat: false,
                         },
                         _ => MapBlock::default(),
                     },
@@ -2341,6 +2409,7 @@ macro_rules! define_tests {
                                 water: false,
                                 aquatic: None,
                                 portal: None,
+                                flat: false,
                             }
                         } else {
                             MapBlock::default()
@@ -2376,7 +2445,7 @@ macro_rules! define_tests {
                     Layer::Surface,
                 );
                 let seabed = sample_ocean(true);
-                assert_eq!(seabed.heights[..3], [40; 3]);
+                assert_eq!(seabed.heights[..3], [56; 3]);
                 let open_water = sample_ocean(false);
                 for tile in [seabed, open_water] {
                     assert!(tile.pixels[5] > tile.pixels[9]);
@@ -2386,18 +2455,24 @@ macro_rules! define_tests {
             }
 
             #[test]
-            fn leaf_litter_reveals_ground_without_removing_tree_canopies() {
+            fn leaf_litter_stays_on_the_map_without_raising_the_relief() {
+                assert!(hidden_ground_cover("minecraft:short_grass", &[]));
+                assert!(!hidden_ground_cover("minecraft:leaf_litter", &[]));
+                assert!(flat_cover("minecraft:leaf_litter") && flat_cover("minecraft:red_tulip"));
+                assert!(!flat_cover("minecraft:grass_block") && !flat_cover("minecraft:oak_leaves"));
                 let tile = sample(
                     |x, y, _| {
                         let (name, rgb) = match y {
                             40 => ("minecraft:grass_block", 0x68a04b),
                             41 => ("minecraft:leaf_litter", 0x8a6a3a),
+                            42 => ("minecraft:short_grass", 0x79c05a),
                             45 if x == 1 => ("minecraft:oak_leaves", 0x387040),
                             _ => return MapBlock { air: true, ..MapBlock::default() },
                         };
                         MapBlock {
                             rgb,
                             hidden: hidden_ground_cover(name, &[]),
+                            flat: flat_cover(name),
                             ..MapBlock::default()
                         }
                     },
@@ -2406,7 +2481,8 @@ macro_rules! define_tests {
                     0,
                     Layer::Surface,
                 );
-                assert_eq!(&tile.pixels[..3], &[0x68, 0xa0, 0x4b]);
+                // The forest floor's brown specks show; their relief is the ground's.
+                assert_eq!(&tile.pixels[..3], &[0x8a, 0x6a, 0x3a]);
                 assert_eq!(tile.heights[0], 40);
                 assert_eq!(&tile.pixels[4..7], &[0x38, 0x70, 0x40]);
                 assert_eq!(tile.heights[1], 45);

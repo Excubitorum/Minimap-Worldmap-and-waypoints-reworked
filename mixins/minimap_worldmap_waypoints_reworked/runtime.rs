@@ -5030,6 +5030,9 @@ pub mod maps {
         pub aquatic: Option<u32>,
         /// A portal block, recorded as a point on the map.
         pub portal: Option<Portal>,
+        /// Drawn, but adds no height to the relief ([`flat_cover`]): the
+        /// relief follows the ground under it.
+        pub flat: bool,
     }
     #[derive(Clone, PartialEq, Eq)]
     pub struct Tile {
@@ -5080,7 +5083,10 @@ pub mod maps {
         )
     }
 
-    /// Thin vegetation drawn as the terrain under it on the map.
+    /// Thin vegetation drawn as the terrain under it on the map: grass and
+    /// tall ferns, as Xaero's maps leave out. Ferns, bushes, dry grass and
+    /// leaf litter (the brown specks of a forest floor) stay on the map like
+    /// flowers, without raising its relief ([`flat_cover`]).
     pub fn hidden_ground_cover(name: &str, classes: &[Arc<str>]) -> bool {
         matches!(
             name,
@@ -5088,24 +5094,84 @@ pub mod maps {
                 | "minecraft:large_fern"
                 | "minecraft:grass"
                 | "minecraft:short_grass"
-                | "minecraft:fern"
-                | "minecraft:short_dry_grass"
-                | "minecraft:tall_dry_grass"
-                | "minecraft:bush"
-                | "minecraft:firefly_bush"
-                | "minecraft:dead_bush"
-                | "minecraft:leaf_litter"
         ) || !is_aquatic_plant(name)
-            && classes.iter().any(|class| {
-                matches!(
-                    class.as_ref(),
-                    "TallGrassBlock"
-                        | "DryVegetationBlock"
-                        | "BushBlock"
-                        | "FireflyBushBlock"
-                        | "LeafLitterBlock"
-                )
-            })
+            && classes
+                .iter()
+                .any(|class| class.as_ref() == "TallGrassBlock")
+    }
+
+    /// Blocks the map draws that add no height to its relief: plants, leaf
+    /// litter, carpets, snow layers, rails and the like. As a block of their
+    /// own, every flower would get a lit edge and cast a shadow.
+    pub fn flat_cover(name: &str) -> bool {
+        let Some(id) = name.strip_prefix("minecraft:") else {
+            return false;
+        };
+        matches!(
+            id,
+            "dandelion"
+                | "poppy"
+                | "blue_orchid"
+                | "allium"
+                | "azure_bluet"
+                | "oxeye_daisy"
+                | "cornflower"
+                | "lily_of_the_valley"
+                | "wither_rose"
+                | "torchflower"
+                | "closed_eyeblossom"
+                | "open_eyeblossom"
+                | "pink_petals"
+                | "wildflowers"
+                | "cactus_flower"
+                | "sunflower"
+                | "lilac"
+                | "rose_bush"
+                | "peony"
+                | "pitcher_plant"
+                | "leaf_litter"
+                | "fern"
+                | "bush"
+                | "firefly_bush"
+                | "dead_bush"
+                | "short_dry_grass"
+                | "tall_dry_grass"
+                | "sweet_berry_bush"
+                | "wheat"
+                | "carrots"
+                | "potatoes"
+                | "beetroots"
+                | "torchflower_crop"
+                | "pitcher_crop"
+                | "melon_stem"
+                | "pumpkin_stem"
+                | "attached_melon_stem"
+                | "attached_pumpkin_stem"
+                | "nether_wart"
+                | "brown_mushroom"
+                | "red_mushroom"
+                | "crimson_fungus"
+                | "warped_fungus"
+                | "crimson_roots"
+                | "warped_roots"
+                | "nether_sprouts"
+                | "sugar_cane"
+                | "lily_pad"
+                | "snow"
+                | "rail"
+                | "powered_rail"
+                | "detector_rail"
+                | "activator_rail"
+                | "redstone_wire"
+                | "torch"
+                | "soul_torch"
+                | "redstone_torch"
+                | "glow_lichen"
+                | "mangrove_propagule"
+        ) || id.ends_with("_tulip")
+            || id.ends_with("_sapling")
+            || id.ends_with("_carpet")
+            || id.ends_with("_pressure_plate")
     }
 
     /// Whether a block's map colour needs the biome's grass tint.
@@ -5247,7 +5313,10 @@ pub mod maps {
                 let mut layer_count = 0;
                 let mut base = None;
                 let mut base_y = None;
+                let mut base_flat = false;
                 let mut water_depth = 0u32;
+                let mut water_top = None;
+                let mut drawn_top = None;
                 let mut water_layer = None;
                 let mut aquatic = None;
                 for y in (minimum..=ceiling).rev() {
@@ -5270,9 +5339,11 @@ pub mod maps {
                         if let Some(plant) = b.aquatic {
                             aquatic.get_or_insert((plant, water_depth));
                         }
+                        water_top.get_or_insert(y);
                         water_depth += 1;
                     }
                     if b.alpha > 0 && b.rgb != 0 {
+                        drawn_top.get_or_insert(y);
                         // One layer per colour in a row: consecutive water
                         // blocks are the same surface, not stacked tints.
                         let distinct = layer_count == 0
@@ -5292,8 +5363,10 @@ pub mod maps {
                     if b.rgb == 0 {
                         continue;
                     }
+                    drawn_top.get_or_insert(y);
                     base = Some(b.rgb);
                     base_y = Some(y);
+                    base_flat = b.flat;
                     break;
                 }
                 // Deep water covers the floor more than shallow water, so a
@@ -5331,10 +5404,33 @@ pub mod maps {
                         .unwrap_or_default(),
                     None => continue,
                 };
-                // Relief follows the visible floor, not a flat water surface:
-                // the seabed keeps its shape under the tinted water.
+                // Relief follows the visible floor; water is shaded at its flat
+                // surface. Its depth already shows as the tint's steps
+                // (`water_alpha`), and the seabed's contours would draw crisp
+                // relief lines across the water.
                 let visible_y = base_y.or(top_y).unwrap_or(minimum);
-                tile.heights[i] = visible_y;
+                // Flat cover such as flowers or leaf litter adds no height:
+                // the relief follows the ground it lies on.
+                let relief_y = match base_y {
+                    Some(y) if base_flat => {
+                        let mut ground = y - 1;
+                        for _ in 0..3 {
+                            let below = block(wx, ground, wz);
+                            if ground <= minimum || !(below.air || below.hidden || below.flat) {
+                                break;
+                            }
+                            ground -= 1;
+                        }
+                        ground.max(minimum)
+                    }
+                    _ => visible_y,
+                };
+                // Ice and other cover on the water lie at its surface: a frozen
+                // top is as high as the open water beside it, not one block
+                // lower on the water under it.
+                tile.heights[i] = water_top.map_or(relief_y, |water| {
+                    drawn_top.map_or(water, |t: i32| t.max(water))
+                });
                 tile.biomes[i] = biome([wx, top_y.unwrap_or(visible_y), wz]);
                 tile.walls[i] = matches!(
                     (layer, base_y.or(top_y)),
@@ -9232,20 +9328,37 @@ pub mod maps {
             }
         }
     }
-    // Keep flat and lit slopes at the material's colour (never brighter than 1.0).
-    // Give 1-block steps crisp, readable contours while rolling steep cliffs off
-    // smoothly toward 0.70 so mountains keep depth without crushing to black.
+    /// How much lighter a column facing the light gets at most.
+    const RELIEF_LIGHT: f32 = 0.18;
+    /// How much darker a column in a neighbour's shadow gets at most.
+    const RELIEF_SHADOW: f32 = 0.30;
+    /// Terrain depth: the height up to which ground keeps the material's
+    /// colour, and the brightness each block above it adds.
+    const DEPTH_LEVEL: i32 = 63;
+    const DEPTH_PER_BLOCK: f32 = 0.0015;
+    // Relief lit from the north-west, like Xaero's 3D slopes: a column higher
+    // than its north and west neighbours faces the light and gets lighter, one
+    // below them lies in their shadow and gets darker. A 1-block step already
+    // gives a crisp contour (+12 % / -20 %); tall steps such as cliffs and tree
+    // crowns saturate instead of crushing to black. Terrain depth then lifts
+    // high ground a little, so altitude reads at a glance.
     fn terrain_shade(height: i32, north: i32, west: i32, wall: bool) -> f32 {
         if wall {
             return 0.62;
         }
-        let north = north.saturating_sub(height).clamp(-64, 64) as f32;
-        let west = west.saturating_sub(height).clamp(-64, 64) as f32;
-        let slope = north * 0.09 + west * 0.055;
-        if slope <= 0.0 {
-            return 1.0;
-        }
-        (1.0 - 0.30 * (slope / (slope + 0.24))).clamp(0.70, 1.0)
+        let north = height.saturating_sub(north).clamp(-64, 64) as f32;
+        let west = height.saturating_sub(west).clamp(-64, 64) as f32;
+        let facing = north + west * 0.6;
+        let steep = facing.abs() / (facing.abs() + 0.5);
+        let relief = if facing > 0.0 {
+            1.0 + RELIEF_LIGHT * steep
+        } else {
+            1.0 - RELIEF_SHADOW * steep
+        };
+        // Only ground above sea level is lifted: water already darkens with its
+        // depth, and flat land at sea level keeps the material's colour.
+        let depth = height.saturating_sub(DEPTH_LEVEL).clamp(0, 128) as f32;
+        relief * (1.0 + depth * DEPTH_PER_BLOCK)
     }
 
     const MAX_LOD_IN_FLIGHT: usize = 32;

@@ -12,7 +12,7 @@ use crate::{
     runtime::{
         Dimension,
         maps::{
-            Layer, MapBlock, Portal, Service as MapService, Tile, hidden_ground_cover,
+            Layer, MapBlock, Portal, Service as MapService, Tile, flat_cover, hidden_ground_cover,
             is_aquatic_plant, sample_with_biomes,
         },
     },
@@ -54,6 +54,8 @@ pub struct PaletteEntry {
     pub aquatic: bool,
     pub portal: Option<Portal>,
     pub tint: TintKind,
+    /// Drawn, but adds no height to the relief ([`flat_cover`]).
+    pub flat: bool,
 }
 
 impl PaletteEntry {
@@ -67,6 +69,7 @@ impl PaletteEntry {
             aquatic: false,
             portal: None,
             tint: TintKind::None,
+            flat: false,
         }
     }
 }
@@ -108,6 +111,7 @@ impl SharedPalette {
             aquatic: is_aquatic_plant(name),
             portal: portal_kind(name),
             tint: infer_tint_from_name(name, rgb),
+            flat: flat_cover(name),
         }
     }
 
@@ -852,6 +856,7 @@ fn decode_chunk_tile(
                 hidden: entry.hidden,
                 water: entry.water,
                 aquatic: entry.aquatic.then_some(rgb),
+                flat: entry.flat,
                 portal: entry.portal,
             }
         },

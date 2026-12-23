@@ -12,7 +12,7 @@ use crate::{
     runtime::{
         Dimension,
         maps::{
-            Layer, LodKey, MapBlock, Portal, Service as MapService, Tile, View,
+            Layer, LodKey, MapBlock, Portal, Service as MapService, Tile, View, flat_cover,
             hidden_ground_cover, is_aquatic_plant, lod_snow_color, lod_water_color,
             sample_with_biomes,
         },
@@ -239,6 +239,7 @@ impl BlockInfo {
             aquatic: self.aquatic,
             portal: self.portal,
             tint: self.tint_kind(),
+            flat: flat_cover(&self.name),
         }
     }
 }
@@ -1054,6 +1055,7 @@ impl Sampler {
             water: info.water,
             aquatic: info.aquatic.then_some(rgb),
             portal: info.portal,
+            flat: flat_cover(&info.name),
         }
     }
 
@@ -1136,7 +1138,8 @@ impl Sampler {
                 && let Some(state) = surface_states[i]
             {
                 let block = self.resolve_block(host, state, [wx, start_y, wz], biome);
-                let opaque = !block.air && !block.hidden && block.alpha == 0 && !block.water;
+                let opaque =
+                    !block.air && !block.hidden && block.alpha == 0 && !block.water && !block.flat;
                 column_blocks[i].push((start_y, block));
                 if opaque {
                     continue;
@@ -1159,7 +1162,8 @@ impl Sampler {
                     break;
                 };
                 let block = self.resolve_block(host, state, [wx, y, wz], biome);
-                let opaque = !block.air && !block.hidden && block.alpha == 0 && !block.water;
+                let opaque =
+                    !block.air && !block.hidden && block.alpha == 0 && !block.water && !block.flat;
                 column_blocks[i].push((y, block));
                 if opaque {
                     break;
