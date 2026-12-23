@@ -835,10 +835,12 @@ impl Sampler {
             .or_else(|| map_color_fallback(host, state))
             .unwrap_or(0x7a7a7a);
         let mut deferred_decode = false;
+        let mut has_face = false;
         if !air
             && let Some(Some(sprites)) = host.block_sprites(&[state]).into_iter().next()
             && let Some(face) = select_top_face(&sprites)
         {
+            has_face = true;
             tint_source = face.tint;
             tint_index = face.tint_index;
             if let Some(color) = self.decode_texture_color(
@@ -857,6 +859,24 @@ impl Sampler {
                 rgb = color;
                 self.texture_cache
                     .insert((face.texture.clone(), face.sprite.cutout), color);
+            }
+        }
+        // A flower's crossed planes or a crop lie flat on no side, so the game
+        // reports no face for them and the map showed the block's vanilla map
+        // colour (plant green for every flower). Take the colour of the
+        // texture the model is named after instead, through the resource
+        // packs. Curated fallback colours keep priority.
+        if !air && !has_face && !water && !hidden && fallback_block_color(&name).is_none() {
+            for texture in plant_texture_candidates(&full) {
+                if let Some(color) = self.decode_texture_color(host, &texture, false, true) {
+                    rgb = color;
+                    break;
+                }
+                if self.png_decodes_this_frame >= MAX_PNG_DECODES_PER_FRAME {
+                    // Out of this frame's decodes: try the whole list again later.
+                    deferred_decode = true;
+                    break;
+                }
             }
         }
         let info = BlockInfo {
@@ -1076,7 +1096,12 @@ impl Sampler {
                 }
             }
         }
-        let Ok(surface) = host.client_surface_columns(&coords, Heightmap::MotionBlocking) else {
+        // Scan from the highest non-air block, as the on-demand region reader
+        // (`local_chunks`) and Xaero's map do. MotionBlocking starts below
+        // everything one walks through (flowers, crops, saplings, rails, thin
+        // snow), so the live map never showed them. Hidden ground cover on top
+        // is still skipped by the column walk below.
+        let Ok(surface) = host.client_surface_columns(&coords, Heightmap::WorldSurface) else {
             return vec![None; chunks.len()];
         };
         let mut out = Vec::with_capacity(chunks.len());
@@ -1452,6 +1477,40 @@ pub(crate) fn biome_surface_fallback(biome: &str, top_y: i32) -> &'static str {
     }
 }
 
+/// Texture names to try, in order, for a block whose model has no face on
+/// any side (`block/dandelion`, `block/wheat_stage7`, `block/sunflower_front`,
+/// `block/lilac_top`): a crop's texture by its age, a tall flower's head,
+/// then the texture named after the block.
+fn plant_texture_candidates(full: &str) -> Vec<String> {
+    let (name, state_suffix) = match full.split_once('[') {
+        Some((name, rest)) => (name, rest.trim_end_matches(']')),
+        None => (full, ""),
+    };
+    let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+    let prefix = if namespace == "minecraft" {
+        "block/".to_owned()
+    } else {
+        format!("{namespace}:block/")
+    };
+    let age = state_suffix
+        .split(',')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == "age")
+        .and_then(|(_, value)| value.parse::<u32>().ok());
+    let mut out = Vec::new();
+    if let Some(age) = age {
+        // Carrots and potatoes have four textures for eight ages: the
+        // nearest stage at or below the age is close enough for a map.
+        for stage in (0..=age.min(7)).rev() {
+            out.push(format!("{prefix}{path}_stage{stage}"));
+        }
+    }
+    for suffix in ["_front", "_top", "", "_0"] {
+        out.push(format!("{prefix}{path}{suffix}"));
+    }
+    out
+}
+
 pub(crate) fn translucent_alpha(name: &str) -> u8 {
     match name {
         "minecraft:water" | "minecraft:bubble_column" => 136,
@@ -1784,5 +1843,24 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &b));
         assert!(!Arc::ptr_eq(&a, &c));
         assert_eq!(pool.len(), 2);
+    }
+
+    #[test]
+    fn plant_texture_candidates_try_crop_stages_then_flower_heads_then_the_name() {
+        assert_eq!(
+            plant_texture_candidates("minecraft:dandelion"),
+            [
+                "block/dandelion_front",
+                "block/dandelion_top",
+                "block/dandelion",
+                "block/dandelion_0"
+            ]
+        );
+        let carrots = plant_texture_candidates("minecraft:carrots[age=5]");
+        assert_eq!(carrots[0], "block/carrots_stage5");
+        assert_eq!(carrots[5], "block/carrots_stage0");
+        assert_eq!(carrots[8], "block/carrots");
+        let modded = plant_texture_candidates("example:blue_rose[half=upper]");
+        assert_eq!(modded[0], "example:block/blue_rose_front");
     }
 }
