@@ -1,0 +1,118 @@
+# Every Monday: checks each mod against Horizon's current Nightly (tools/horizon-nightly.mjs).
+# A mod that fits the Nightly and whose registry lock agrees with the game's needs nothing: the
+# launcher carries it forward as it is. When the registry lock no longer agrees, this opens (or
+# refreshes) a pull request with the lock moved to the game's versions (horizon-nightly.json keeps
+# the pin, compatibility.json and the version: a port still goes through validation). When the API
+# the mod uses changed, the run fails and its summary lists what changed.
+name: horizon-nightly
+
+on:
+  schedule:
+    - cron: "23 6 * * 1" # Mondays 06:23 UTC; Horizon publishes the Nightly on Sundays
+  workflow_dispatch:
+    inputs:
+      horizon:
+        description: "Horizon commit (full sha); empty: the current Nightly"
+        required: false
+        default: ""
+      force:
+        description: "Move every mod, also those that fit"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: horizon-nightly
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: horizon/nightly
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Find the build
+        id: nightly
+        env:
+          HORIZON: ${{ inputs.horizon }}
+        run: node tools/horizon-nightly.mjs latest --horizon "$HORIZON" --github-output
+
+      - name: Install its Rust toolchain
+        env:
+          RUST: ${{ steps.nightly.outputs.rust }}
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown --component rust-src
+          rustup default "$RUST"
+
+      - name: Cache cargo-horizon-mod
+        id: tool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-horizon-mod
+          key: cargo-horizon-mod-${{ steps.nightly.outputs.sha }}
+
+      - name: Install cargo-horizon-mod from that build
+        if: steps.tool.outputs.cache-hit != 'true'
+        env:
+          SHA: ${{ steps.nightly.outputs.sha }}
+        run: cargo install --locked --git https://github.com/horizon-rust/horizon --rev "$SHA" cargo-horizon-mod
+
+      - name: Check the mods
+        id: status
+        env:
+          SHA: ${{ steps.nightly.outputs.sha }}
+          NAME: ${{ steps.nightly.outputs.name }}
+        run: node tools/horizon-nightly.mjs status --horizon "$SHA" --name "$NAME" --github-output --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Move the mods that need it
+        id: update
+        if: steps.status.outputs.needs != '' || inputs.force
+        continue-on-error: true
+        env:
+          SHA: ${{ steps.nightly.outputs.sha }}
+          NAME: ${{ steps.nightly.outputs.name }}
+          FORCE: ${{ inputs.force && '--force' || '' }}
+        run: node tools/horizon-nightly.mjs update --horizon "$SHA" --name "$NAME" $FORCE --report "$RUNNER_TEMP/report.md" --github-output
+
+      - name: Open or refresh the pull request
+        if: steps.update.outcome == 'success' || steps.update.outcome == 'failure'
+        env:
+          TITLE: ${{ steps.update.outputs.title }}
+          DRAFT: ${{ steps.update.outcome == 'failure' && 'true' || '' }}
+        run: |
+          if [ ! -f "$RUNNER_TEMP/report.md" ]; then echo "::error::the update wrote no report"; exit 1; fi
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$(git status --porcelain)" ]; then
+            # A mod that needs a fix but changed no file fails the run, so GitHub sends a notice.
+            if [ -n "$DRAFT" ]; then echo "::error::a mod needs a fix: see the summary"; exit 1; fi
+            echo "Nothing changed."; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git add -A
+          git commit -q -m "$TITLE" -m "Made by the horizon-nightly workflow; the pull request has the report."
+          git push --force origin "$BRANCH"
+          if [ "$(gh pr view "$BRANCH" --json state --jq .state 2>/dev/null)" = "OPEN" ]; then
+            gh pr edit "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/report.md"
+            if [ -z "$DRAFT" ]; then gh pr ready "$BRANCH" || true; fi
+          elif [ -n "$DRAFT" ]; then
+            gh pr create --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/report.md" --draft
+          else
+            gh pr create --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/report.md"
+          fi

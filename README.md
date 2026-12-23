@@ -657,6 +657,22 @@ checks the archive and native adapters, runs both runtime test suites and
 uploads source packages and logs. Its new configuration has not yet been run
 on GitHub during this local migration.
 
+### Weekly Nightly check
+
+The [`horizon-nightly` workflow](.github/workflows/horizon-nightly.yml) runs
+[`tools/horizon-nightly.mjs`](tools/horizon-nightly.mjs) every Monday against
+Horizon's current Nightly. It packs the mod with `tools/package.py`, checks that
+the package fits the Nightly (`cargo horizon-mod fits`, with the reviewed
+`native/uses.json`) and that `native/registry.Cargo.lock` agrees with the game's
+lock for the crates the mod reaches itself (`png`, `flate2` and what they pull in). When the
+lock no longer agrees, it opens a pull request with the lock resolved against the
+game's versions, in the same registry-lock form. As set in
+[`horizon-nightly.json`](horizon-nightly.json), it doesn't move the pin,
+`compatibility.json` or the version: a port to a new build still goes through the
+validation above. When the API the mod uses changed, the run fails and its
+summary lists what changed. Locally: `node tools/horizon-nightly.mjs status`
+(Node 18+, Python 3.12+, `cargo` and `cargo-horizon-mod` on `PATH`).
+
 ## License and attribution
 
 [GPL-3.0-only](LICENSE). The MIT-licensed Horizon native mod template and its

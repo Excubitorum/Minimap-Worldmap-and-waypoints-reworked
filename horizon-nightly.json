@@ -1,0 +1,16 @@
+{
+  "mods": [
+    {
+      "dir": ".",
+      "project": "target/native-project",
+      "assemble": ["python3", "tools/package.py", "--project", "target/native-project"],
+      "cargoToml": "native/Cargo.toml.in",
+      "lock": "native/registry.Cargo.lock",
+      "versionFiles": ["Cargo.toml", "Cargo.lock"],
+      "package": { "run": ["python3", "tools/package.py"], "file": "target/{id}-{version}.hmod" },
+      "repin": false,
+      "bump": false,
+      "release": false
+    }
+  ]
+}
