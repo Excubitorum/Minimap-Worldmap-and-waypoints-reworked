@@ -7,7 +7,7 @@
 //! block PNGs through `block_sprites` + `resource(ClientResources, ...)` and
 //! live biome tints through `block_tint_color`.
 use crate::{
-    local_chunks::{LocalChunkLoader, PaletteEntry},
+    local_chunks::{LocalChunkLoader, PaletteEntry, SaveChunks},
     palette,
     runtime::{
         Dimension,
@@ -791,6 +791,7 @@ impl Sampler {
                     [min_cx, max_cx, min_cz, max_cz],
                     focus_chunk,
                     loaded_for_dim,
+                    SaveChunks::for_far_terrain(maps.far_terrain()),
                 );
             }
         }
@@ -1116,6 +1117,13 @@ impl Sampler {
                 column_biomes[i] = Some(intern_biome(&mut interned_biomes, c.biome.as_str()));
                 present[i] = true;
             }
+        }
+        // A chunk without a single block has no data yet (or no longer, while
+        // it unloads): no tile, as `local_chunks` reads none for such a chunk.
+        // Stored empty, it counted as known void, cut the far terrain out and
+        // left a black square at the edge of the loaded area.
+        if !(0..256).any(|i| present[i] && heights[i] > min_y) {
+            return None;
         }
 
         let mut column_blocks: Vec<Vec<(i32, MapBlock)>> = vec![Vec::new(); 256];

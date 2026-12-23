@@ -162,7 +162,7 @@ macro_rules! define_tests {
                         let before=selected;assert!(!selected.select_option(button,options.len()));assert_eq!(selected,before);
                     }
                 }
-                for action in [6,18,19,31,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
+                for action in [6,18,19,32,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
             }
             #[test]
             fn changing_marker_variants_activates_the_shape_and_preserves_saved_choices() {
@@ -620,6 +620,26 @@ macro_rules! define_tests {
                 let mask = minimap::apply(&mut settings, 6);
                 assert_ne!(mask & (1 << 25), 0);
                 assert!(!settings.render_borders);
+            }
+
+            #[test]
+            fn far_terrain_setting_defaults_on_roundtrips_toggle_and_reset() {
+                let mut settings = Settings::default();
+                assert!(settings.far_terrain);
+                assert_eq!(minimap::apply(&mut settings, 31), 1 << 31);
+                assert!(!settings.far_terrain);
+                assert_eq!(settings.option_index(31), Some(1));
+                assert!(settings.select_option(31, 0));
+                assert!(settings.far_terrain);
+                assert!(!Settings::decode("far_terrain=false").far_terrain);
+                assert!(Settings::decode("far_terrain=false").encode().contains("far_terrain=false"));
+                // Files written before the option existed keep far terrain.
+                assert!(Settings::decode("render_borders=true").far_terrain);
+                let _ = minimap::apply(&mut settings, 31);
+                assert!(!settings.far_terrain);
+                let mask = minimap::apply(&mut settings, 6);
+                assert_ne!(mask & (1 << 31), 0);
+                assert!(settings.far_terrain);
             }
 
             #[test]

@@ -635,6 +635,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
             controller.maps.request(mini_view);
         }
 
+        controller.maps.set_far_terrain(settings.far_terrain);
         // Tick the public-SDK terrain & LOD sampler.
         if !st.world.is_empty() && st.actual_dimension != Dimension::Player {
             let session = st.session;
@@ -5166,7 +5167,7 @@ fn settings_layout(sw: f32, scroll_px: f32) -> SettingsLayout {
     let col_w = ((content_w - col_gap) * 0.5).floor();
 
     let mut sections = Vec::with_capacity(4);
-    let mut buttons = Vec::with_capacity(26);
+    let mut buttons = Vec::with_capacity(27);
     let mut colors = Vec::with_capacity(3);
 
     let mut y = 8.0_f32;
@@ -5277,7 +5278,7 @@ fn settings_layout(sw: f32, scroll_px: f32) -> SettingsLayout {
             "Mapa del mundo y rendimiento",
             "Weltkarte & Leistung",
         ),
-        &[8, 9, 10, 24, 25],
+        &[8, 9, 10, 24, 25, 31],
         &mut sections,
         &mut buttons,
         &mut y,
@@ -5387,6 +5388,13 @@ fn settings_button_text(
             "Noms des entités",
             "Nombres de entidades",
             "Kreaturnamen",
+        ),
+        31 => tr(
+            "Far terrain",
+            "Дальний рельеф",
+            "Terrain lointain",
+            "Terreno lejano",
+            "Fern-Gelände",
         ),
         _ => "",
     };
@@ -5936,7 +5944,7 @@ mod tests {
         let layout = settings_layout(640.0, 0.0);
         assert_eq!(layout.sections.len(), 4);
         assert_eq!(layout.colors.len(), 3);
-        assert_eq!(layout.buttons.len(), 25);
+        assert_eq!(layout.buttons.len(), 26);
         for (i, a) in layout.buttons.iter().enumerate() {
             for b in layout.buttons.iter().skip(i + 1) {
                 let overlap_x =

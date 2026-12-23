@@ -44,6 +44,52 @@ const ABSENT_RECHECK_COOLDOWN: Duration = Duration::from_secs(10);
 const SUBMIT_COOLDOWN: Duration = Duration::from_secs(2);
 const MAX_SEEN_ENTRIES: usize = 32768;
 
+/// How far the server got with a chunk, from its save `Status`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// `full`: finished, so the player had it loaded.
+    Full,
+    /// Decorated (trees, snow layer) but never made `full`.
+    Decorated,
+}
+
+/// A chunk the map draws, by its save `Status`. An earlier one is never read:
+/// `terrain` (MC 26.3: noise, surface and carvers), the outermost ring of a
+/// save, has no trees and no snow layer yet, so the far terrain draws there.
+fn chunk_stage(status: &str) -> Option<Stage> {
+    match status.strip_prefix("minecraft:").unwrap_or(status) {
+        "full" => Some(Stage::Full),
+        "spawn" | "light" | "initialize_light" | "features" | "postprocessed" => {
+            Some(Stage::Decorated)
+        }
+        _ => None,
+    }
+}
+
+/// Which chunks of the save the reader draws; follows the far-terrain option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SaveChunks {
+    /// Far terrain off: only `full` chunks, those the player had loaded, so
+    /// the map ends at the explored edge, as Xaero's world map does.
+    Finished,
+    /// Far terrain on: every decorated chunk too, those with their trees and
+    /// snow that the player never had loaded.
+    Generated,
+}
+
+impl SaveChunks {
+    pub fn for_far_terrain(on: bool) -> Self {
+        if on { Self::Generated } else { Self::Finished }
+    }
+
+    fn accepts(self, stage: Stage) -> bool {
+        match stage {
+            Stage::Full => true,
+            Stage::Decorated => self == Self::Generated,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PaletteEntry {
     pub rgb: u32,
@@ -237,6 +283,7 @@ struct WorkItem {
     dimension: Dimension,
     layer: Layer,
     min_y: i32,
+    policy: SaveChunks,
 }
 
 #[derive(Default)]
@@ -254,7 +301,7 @@ pub struct LocalChunkLoader {
     shared: Arc<Mutex<SharedState>>,
     generation: Arc<AtomicU64>,
     active_workers: Arc<AtomicUsize>,
-    last_scope: Option<(u64, PathBuf, Dimension, Layer, u64)>,
+    last_scope: Option<(u64, PathBuf, Dimension, Layer, u64, SaveChunks)>,
     last_scan: Option<(Instant, [i32; 4])>,
 }
 
@@ -310,7 +357,7 @@ impl LocalChunkLoader {
         {
             return true;
         }
-        let Some((_, ref region_dir, scope_dim, _, _)) = self.last_scope else {
+        let Some((_, ref region_dir, scope_dim, _, _, _)) = self.last_scope else {
             return false;
         };
         if scope_dim != dimension {
@@ -341,6 +388,7 @@ impl LocalChunkLoader {
         visible_bounds: [i32; 4],
         focus_chunk: [i32; 2],
         loaded: &std::collections::BTreeSet<[i32; 2]>,
+        policy: SaveChunks,
     ) {
         let Some(save_dir) = save_dir else {
             return;
@@ -354,14 +402,19 @@ impl LocalChunkLoader {
             dimension,
             layer,
             palette_version,
+            policy,
         );
         if self.last_scope.as_ref() != Some(&scope) {
             self.generation.fetch_add(1, Ordering::AcqRel);
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             s.queue.clear();
             s.in_flight.clear();
+            // Another policy accepts chunks the last one refused.
             if self.last_scope.as_ref().is_none_or(|old| {
-                old.0 != session || old.1 != region_dir || old.4 != palette_version
+                old.0 != session
+                    || old.1 != region_dir
+                    || old.4 != palette_version
+                    || old.5 != policy
             }) {
                 s.absent_until.clear();
                 s.submitted_until.clear();
@@ -434,6 +487,7 @@ impl LocalChunkLoader {
                             dimension,
                             layer,
                             min_y,
+                            policy,
                         });
                     }
                 }
@@ -532,6 +586,7 @@ impl LocalChunkLoader {
                             .filter(|&entry| entry != 0)
                             .and_then(|entry| read_single_chunk_bytes(&path, entry))
                             .and_then(|raw| parse_chunk_nbt(&raw))
+                            .filter(|nbt| item.policy.accepts(nbt.stage))
                             .and_then(|nbt| {
                                 decode_chunk_tile(
                                     &nbt, item.chunk, item.min_y, item.layer, &palette,
@@ -664,6 +719,7 @@ struct NbtSection {
 
 struct ChunkNbt {
     sections: Vec<NbtSection>,
+    stage: Stage,
 }
 
 fn decode_chunk_tile(
@@ -1015,14 +1071,6 @@ impl<'a> NbtCursor<'a> {
     }
 }
 
-fn status_is_generated(status: &str) -> bool {
-    let short = status.strip_prefix("minecraft:").unwrap_or(status);
-    matches!(
-        short,
-        "full" | "spawn" | "light" | "initialize_light" | "features" | "postprocessed" | "terrain"
-    )
-}
-
 fn parse_chunk_nbt(bytes: &[u8]) -> Option<ChunkNbt> {
     let mut cur = NbtCursor::new(bytes);
     if cur.read_u8()? != 10 {
@@ -1030,7 +1078,8 @@ fn parse_chunk_nbt(bytes: &[u8]) -> Option<ChunkNbt> {
     }
     let _root_name = cur.read_str()?;
     let mut sections = Vec::new();
-    let mut status_ok = true;
+    // A chunk without `Status` predates it: an old save's finished chunk.
+    let mut stage = Some(Stage::Full);
     loop {
         let tag = cur.read_u8()?;
         if tag == 0 {
@@ -1040,15 +1089,16 @@ fn parse_chunk_nbt(bytes: &[u8]) -> Option<ChunkNbt> {
         if tag == 9 && name == "sections" {
             sections = parse_sections_list(&mut cur)?;
         } else if tag == 8 && name == "Status" {
-            status_ok = status_is_generated(cur.read_str()?);
+            stage = chunk_stage(cur.read_str()?);
         } else {
             cur.skip_payload(tag, 0)?;
         }
     }
-    if !status_ok {
-        return None;
-    }
-    Some(ChunkNbt { sections })
+    // Earlier statuses have no surface yet.
+    Some(ChunkNbt {
+        sections,
+        stage: stage?,
+    })
 }
 
 fn parse_sections_list(cur: &mut NbtCursor<'_>) -> Option<Vec<NbtSection>> {
@@ -1377,8 +1427,23 @@ mod tests {
             nbt
         };
 
-        // Unfinished protochunk must be skipped.
+        // Unfinished protochunks are skipped, `terrain` too: it has no trees
+        // and no snow yet, so the far terrain draws there.
         assert!(parse_chunk_nbt(&build("minecraft:noise")).is_none());
+        assert!(parse_chunk_nbt(&build("minecraft:terrain")).is_none());
+        // Decorated chunks the player never had loaded are drawn only while
+        // far terrain is on.
+        let stage = |status: &str| parse_chunk_nbt(&build(status)).unwrap().stage;
+        assert_eq!(stage("minecraft:features"), Stage::Decorated);
+        assert_eq!(stage("minecraft:full"), Stage::Full);
+        for (status, off, on) in [
+            ("minecraft:features", false, true),
+            ("minecraft:full", true, true),
+        ] {
+            let accepts = |far: bool| SaveChunks::for_far_terrain(far).accepts(stage(status));
+            assert_eq!(accepts(false), off, "{status}");
+            assert_eq!(accepts(true), on, "{status}");
+        }
 
         // Full MC 26.3 chunk with `id` + `properties` must decode green oak canopy.
         let parsed = parse_chunk_nbt(&build("minecraft:full")).unwrap();

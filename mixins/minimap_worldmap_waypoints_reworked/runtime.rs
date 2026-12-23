@@ -109,7 +109,7 @@ pub mod profiling {
 const SIZES: [u16; 7] = [64, 96, 128, 160, 192, 224, 256];
 
 /// Stable SDK keys and the historical preference field each key controls.
-pub const SDK_SETTING_ROWS: [(&str, usize); 28] = [
+pub const SDK_SETTING_ROWS: [(&str, usize); 29] = [
     ("enabled", 0),
     ("corner", 1),
     ("size", 2),
@@ -138,6 +138,7 @@ pub const SDK_SETTING_ROWS: [(&str, usize); 28] = [
     ("entity_passive_color", 30),
     ("performance_panel", 24),
     ("render_borders", 25),
+    ("far_terrain", 31),
 ];
 /// Persist only changes made by the map. A reset also writes values equal
 /// to the startup defaults so the SDK cannot resurrect legacy preferences.
@@ -1423,6 +1424,9 @@ pub mod minimap {
         /// Show the live RAM/VRAM budget and rendering performance overlay.
         pub performance_panel: bool,
         pub render_borders: bool,
+        /// Fill the map past the explored chunks with Horizon's far terrain.
+        /// Off, the map shows only chunks that were really seen or saved.
+        pub far_terrain: bool,
     }
 
     impl Default for Settings {
@@ -1457,6 +1461,7 @@ pub mod minimap {
                 entity_passive_color: EntityColor::Green,
                 performance_panel: false,
                 render_borders: false,
+                far_terrain: true,
             }
         }
     }
@@ -1523,6 +1528,7 @@ pub mod minimap {
                     "render_borders" => {
                         value.render_borders = raw.parse().unwrap_or(value.render_borders)
                     }
+                    "far_terrain" => value.far_terrain = raw.parse().unwrap_or(value.far_terrain),
                     "cache_ram_mib" => {
                         if let Ok(n) = raw.parse::<u16>()
                             && (16..=512).contains(&n)
@@ -1614,7 +1620,7 @@ pub mod minimap {
 
         pub fn encode(self) -> String {
             format!(
-                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\nrender_borders={}\nshow_entities={}\nentity_labels={}\nentity_hostile_color={}\nentity_neutral_color={}\nentity_passive_color={}\n",
+                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\nrender_borders={}\nshow_entities={}\nentity_labels={}\nentity_hostile_color={}\nentity_neutral_color={}\nentity_passive_color={}\nfar_terrain={}\n",
                 self.enabled,
                 self.corner.name(),
                 self.size_px,
@@ -1644,13 +1650,14 @@ pub mod minimap {
                 self.entity_hostile_color.name(),
                 self.entity_neutral_color.name(),
                 self.entity_passive_color.name(),
+                self.far_terrain,
             )
         }
 
         /// Ordered choices for the SDK settings page, relative to this mod's
         /// historical defaults. Actions and the RAM slider have no choices.
         pub fn options(button: usize) -> Vec<Self> {
-            if matches!(button, 6 | 18 | 19) || button > 30 {
+            if matches!(button, 6 | 18 | 19) || button > 31 {
                 return Vec::new();
             }
             let initial = Self::default();
@@ -1733,6 +1740,16 @@ pub mod minimap {
                 28 => return Some(self.entity_hostile_color.label().into()),
                 29 => return Some(self.entity_neutral_color.label().into()),
                 30 => return Some(self.entity_passive_color.label().into()),
+                31 => {
+                    return Some(
+                        if self.far_terrain {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
                 _ => {}
             }
             self.labels().get(button).map(|label| {
@@ -1760,7 +1777,7 @@ pub mod minimap {
                 5 => self.rotate_with_player = !self.rotate_with_player,
                 6 => {
                     *self = Self::default();
-                    return 0x7ffbf | (0x7ff << 20);
+                    return 0x7ffbf | (0xfff << 20);
                 }
                 7 => {
                     self.mini_dimension = super::cycle(self.mini_dimension, &super::Dimension::ALL)
@@ -1806,6 +1823,7 @@ pub mod minimap {
                     self.entity_passive_color =
                         super::cycle(self.entity_passive_color, &EntityColor::ALL)
                 }
+                31 => self.far_terrain = !self.far_terrain,
                 _ => return 0,
             }
             1 << button
@@ -1813,6 +1831,9 @@ pub mod minimap {
 
         // Only locally edited fields override settings loaded asynchronously.
         pub(super) fn overlay(&mut self, edited: Self, mask: u32) {
+            if mask & (1 << 31) != 0 {
+                self.far_terrain = edited.far_terrain;
+            }
             if mask & (1 << 30) != 0 {
                 self.entity_passive_color = edited.entity_passive_color;
             }
@@ -4550,6 +4571,22 @@ pub mod container {
             }
             keys.into_iter().take(limit).collect()
         }
+        /// Every far-terrain (LOD) record, saved or pending, of every dimension.
+        pub fn lod_keys(&self) -> Vec<RecordKey> {
+            let mut keys = std::collections::BTreeSet::new();
+            for d in 1..=3 {
+                let low = [d, 2, i32::MIN, i32::MIN, i32::MIN, i32::MIN];
+                let high = [d, 2, i32::MAX, i32::MAX, i32::MAX, i32::MAX];
+                keys.extend(
+                    self.roots[self.current]
+                        .entries
+                        .range(low..=high)
+                        .map(|(k, _)| *k),
+                );
+                keys.extend(self.pending.range(low..=high).map(|(k, _)| *k));
+            }
+            keys.into_iter().collect()
+        }
         pub fn version(&self, key: RecordKey) -> Option<u64> {
             self.pending_versions.get(&key).copied().or_else(|| {
                 self.roots[self.current]
@@ -6925,6 +6962,8 @@ pub mod maps {
         goal: Option<PresentationGoal>,
         bad: BTreeSet<RecordKey>,
         displayed: bool,
+        /// The overviews were composed without far terrain (the option is off).
+        without_far_terrain: bool,
     }
     impl Overviews {
         fn load(store: &mut Store) -> Self {
@@ -6960,6 +6999,7 @@ pub mod maps {
             };
             out.stale = false;
             out.done = bytes[16] != 0;
+            out.without_far_terrain = bytes[19] == 1;
             if bytes[18] != 0 {
                 out.cursor = Some(read_key(&bytes[20..44]));
             }
@@ -6983,7 +7023,7 @@ pub mod maps {
                 u8::from(self.done && !restart),
                 u8::from(restart),
                 u8::from(self.cursor.is_some() && !restart),
-                0,
+                u8::from(self.without_far_terrain),
             ]);
             for n in if restart {
                 [0; 6]
@@ -7056,6 +7096,9 @@ pub mod maps {
     #[derive(Default)]
     pub struct Cache {
         read_only: bool,
+        /// The far-terrain option is off: overviews take no far terrain and raw
+        /// far-terrain tiles are not drawn. It is still collected and saved.
+        no_far_terrain: bool,
         lod_current_colors: BTreeSet<(Dimension, LodKey)>,
         tiles: BTreeMap<Key, (u64, Arc<Tile>)>,
         tile_order: BTreeSet<(u64, Key)>,
@@ -7518,6 +7561,33 @@ pub mod maps {
             self.clock += 1;
             Some(tile)
         }
+        /// Applies the far-terrain option. Overviews composed under the other
+        /// choice, now or in an earlier session, are composed again from the
+        /// far-terrain records upward. Returns whether the atlas must change.
+        fn sync_far_terrain(&mut self, on: bool) -> bool {
+            let recompose = self.overviews.without_far_terrain == on;
+            if self.no_far_terrain != on && !recompose {
+                return false;
+            }
+            self.no_far_terrain = !on;
+            if recompose {
+                self.overviews.without_far_terrain = !on;
+                let mut sources: Vec<RecordKey> = self
+                    .lod_tiles
+                    .keys()
+                    .map(|(d, key)| lod_record(*d, *key))
+                    .collect();
+                if let Some(backing) = &self.backing {
+                    sources.extend(backing.borrow().store.lod_keys());
+                }
+                for source in sources {
+                    self.overviews.mark(source, true);
+                }
+                self.overviews.modified = true;
+            }
+            self.clock += 1;
+            true
+        }
         fn rebuild_overview(
             &mut self,
             key: RecordKey,
@@ -7564,6 +7634,7 @@ pub mod maps {
                 Overview::reduce(&children)
             };
             if layer == Layer::Surface
+                && !self.no_far_terrain
                 && let Some(lod) = self.coarse_at(d, node)
             {
                 for i in 0..256 {
@@ -7976,6 +8047,7 @@ pub mod maps {
                     record_dimension(**key) == Some(view.dimension)
                         && overview_layer(**key) == view.layer
                         && tile.coverage.iter().any(|c| *c != 0)
+                        && !(self.no_far_terrain && key[1] == 2)
                         && ((key[5] >= i32::from(level)
                             && intersects(region, footprint(**key).bounds()))
                             || key[5] >= i32::from(fine)
@@ -8070,6 +8142,18 @@ pub mod maps {
                         level: 0,
                     }))
                     .filter(|k| old.sources.contains_key(&VisualKey::Lod(*k)))
+                    .filter(|k| !self.no_far_terrain || old.derived.contains(k))
+                    // A composition known to be empty now (e.g. it held only far
+                    // terrain before the option was turned off) is not drawn from
+                    // the last atlas any more.
+                    .filter(|k| {
+                        !old.derived.contains(k)
+                            || !self
+                                .overviews
+                                .tiles
+                                .get(&overview_key(view.dimension, view.layer, *k))
+                                .is_some_and(|(_, tile)| tile.coverage.iter().all(|c| *c == 0))
+                    })
                     .filter(|k| intersects(region, k.bounds()) || intersects(future, k.bounds()))
                     .collect();
                 keep.sort_unstable_by_key(|k| std::cmp::Reverse(k.level));
@@ -8149,6 +8233,7 @@ pub mod maps {
                 let fragments = if is_detail {
                     Vec::new()
                 } else {
+                    let composed = derived.contains(&key);
                     let mut fragments = Vec::new();
                     let mut stack = vec![key];
                     while let Some(part) = stack.pop() {
@@ -8166,9 +8251,15 @@ pub mod maps {
                                     });
                                 }
                             }
-                        } else {
+                        } else if part == key
+                            || !composed
+                            || self.overview_known(view.dimension, view.layer, part)
+                        {
                             fragments.push(bounds);
                         }
+                        // A part with no overview of its own holds nothing: the
+                        // coarse node's averaged pixels would only smear the
+                        // explored area's colours past its real edge there.
                     }
                     fragments
                 };
@@ -8226,10 +8317,14 @@ pub mod maps {
                 let slot = locations[&VisualKey::Lod(key)];
                 let mut parents = Vec::new();
                 let mut dependencies = Vec::new();
+                // Unknown pixels take far terrain and coarser compositions only
+                // while far terrain is shown: without it an unexplored pixel
+                // stays empty, so the map ends at the explored edge.
                 if image
                     .as_ref()
                     .is_some_and(|i| i.coverage.iter().any(|v| *v != u16::MAX))
                     && view.layer == Layer::Surface
+                    && !self.no_far_terrain
                 {
                     for level in key.level + 1..=22 {
                         let shift = level - key.level;
@@ -8373,6 +8468,50 @@ pub mod maps {
                 prepared_tiles,
                 pages,
                 draw_order,
+            }
+        }
+        /// Whether `node` holds anything known, so that a coarser composition
+        /// can stand in for it: an overview with known pixels, in memory or
+        /// saved, or far terrain covering it while far terrain is shown.
+        fn overview_known(&self, d: Dimension, layer: Layer, node: LodKey) -> bool {
+            let key = overview_key(d, layer, node);
+            let composed = if let Some((_, tile)) = self.overviews.tiles.get(&key) {
+                tile.coverage.iter().any(|c| *c != 0)
+            } else {
+                self.backing
+                    .as_ref()
+                    .is_some_and(|b| b.borrow().store.version(key).is_some())
+            };
+            composed
+                || layer == Layer::Surface
+                    && !self.no_far_terrain
+                    && self.far_terrain_covers(d, node)
+        }
+        /// Far terrain is composed from its own level upward, so a finer part
+        /// inside it has no overview of its own: the record itself, at the
+        /// part's level or above, says that the part is known.
+        fn far_terrain_covers(&self, d: Dimension, node: LodKey) -> bool {
+            let backing = self.backing.as_ref().map(|b| b.borrow());
+            let mut key = node;
+            loop {
+                if self.lod_tiles.contains_key(&(d, key))
+                    || backing.as_ref().is_some_and(|b| {
+                        let record = lod_record(d, key);
+                        let mut legacy = record;
+                        legacy[2] = 0;
+                        b.store.version(record).is_some() || b.store.version(legacy).is_some()
+                    })
+                {
+                    return true;
+                }
+                if key.level >= 22 {
+                    return false;
+                }
+                key = LodKey {
+                    x: key.x.div_euclid(2),
+                    z: key.z.div_euclid(2),
+                    level: key.level + 1,
+                };
             }
         }
         fn tile_at(&self, key: Key) -> Option<Arc<Tile>> {
@@ -9104,7 +9243,7 @@ pub mod maps {
             let mut tile: TileCursor = None;
             let mut north: TileCursor = None;
             let mut west: TileCursor = None;
-            let levels = if view.layer == Layer::Surface {
+            let levels = if view.layer == Layer::Surface && !self.no_far_terrain {
                 self.lod_levels.get(&view.dimension).copied().unwrap_or(0)
             } else {
                 0
@@ -9325,6 +9464,7 @@ pub mod maps {
         upgrade: Arc<Mutex<Option<String>>>,
         status: Arc<Mutex<Option<String>>>,
         paused: Arc<std::sync::atomic::AtomicBool>,
+        far_terrain: Arc<std::sync::atomic::AtomicBool>,
         tx: Mutex<Option<mpsc::SyncSender<Job>>>,
         lod_in_flight: Arc<std::sync::atomic::AtomicUsize>,
         worker: Mutex<Option<JoinHandle<()>>>,
@@ -9377,6 +9517,8 @@ pub mod maps {
             let (desired, errors) = (binding.clone(), status.clone());
             let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let paused_state = paused.clone();
+            let far_terrain = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let far_terrain_wanted = far_terrain.clone();
             let saved_source: SavedSourceSlot = Arc::new(Mutex::new(None));
             let worker_saved_source = saved_source.clone();
             let sampling_session = session.clone();
@@ -9623,6 +9765,10 @@ pub mod maps {
                                 configured = wanted.clone();
                                 changed = true;
                             }
+                        }
+                        if cache.sync_far_terrain(far_terrain_wanted.load(Ordering::Acquire)) {
+                            atlas = None;
+                            changed = true;
                         }
                         let mut jobs: Vec<_> = first.into_iter().collect();
                         jobs.extend(rx.try_iter().take(511));
@@ -9977,6 +10123,7 @@ pub mod maps {
                 upgrade,
                 status,
                 paused,
+                far_terrain,
             }
         }
         pub fn remember_position(&self, session: u64, position: LastPosition) {
@@ -10016,6 +10163,19 @@ pub mod maps {
             }
             *binding = Some(value);
             drop(binding);
+            if let Some(tx) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                let _ = tx.try_send(Job::Wake);
+            }
+        }
+        /// Whether far terrain (Horizon's LOD) is shown on the maps.
+        pub fn far_terrain(&self) -> bool {
+            self.far_terrain.load(Ordering::Acquire)
+        }
+        /// Shows or hides far terrain (Horizon's LOD) on both maps.
+        pub fn set_far_terrain(&self, on: bool) {
+            if self.far_terrain.swap(on, Ordering::AcqRel) == on {
+                return;
+            }
             if let Some(tx) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 let _ = tx.try_send(Job::Wake);
             }

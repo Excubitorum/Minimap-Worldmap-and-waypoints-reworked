@@ -99,6 +99,14 @@ fn main() {
                     "Farbe friedlicher Mobs",
                 )
                 .to_owned(),
+                31 => rt::tr(
+                    "Far terrain",
+                    "Дальний рельеф",
+                    "Terrain lointain",
+                    "Terreno lejano",
+                    "Fern-Gelände",
+                )
+                .to_owned(),
                 _ => base.labels()[button].split_once(':').map_or_else(
                     || base.labels()[button].clone(),
                     |(name, _)| name.to_owned(),
