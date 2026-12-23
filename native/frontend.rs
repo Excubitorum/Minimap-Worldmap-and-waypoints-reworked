@@ -31,6 +31,10 @@ use std::{
 const INFO_TEXT: u32 = 0xffffffff;
 const INFO_MUTED: u32 = 0xffa0a0a0;
 const CHUNK_ACCENT: u32 = 0xffffd45c;
+/// The classic player arrow is red, like the default arrow of Xaero's Minimap
+/// (0.8, 0.1, 0.1): it stays visible on snow, ice and sand, where a white
+/// arrow disappears into the map.
+const PLAYER_ARROW: u32 = 0xffcc1919;
 const MENU_PAD: f32 = 6.0;
 const MENU_HEADER_PLAIN: f32 = 20.0;
 const MENU_HEADER_WAYPOINT: f32 = 32.0;
@@ -1085,7 +1089,7 @@ pub fn draw_minimap(
         marker * 10.0 / 9.0,
         MarkerShade::Normal,
     ) {
-        draw_classic_arrow_sized(draw, center, forward, 0xffffffff, marker);
+        draw_classic_arrow_sized(draw, center, forward, PLAYER_ARROW, marker);
     }
 
     // Draw Overworld/Nether coordinate lines below the minimap.
@@ -2215,10 +2219,10 @@ fn draw_map_screen(
         let rad = (st.player_yaw as f64 + 180.0).to_radians();
         let fwd = [rad.sin() as f32, -rad.cos() as f32];
         if !appearance::player_marker(draw, settings, p_screen, fwd, 12.0, shade) {
-            draw_classic_arrow(draw, p_screen, fwd, 0xffffffff);
+            draw_classic_arrow(draw, p_screen, fwd, PLAYER_ARROW);
         }
     } else if let Some((pos, dir)) = edge_indicator(p_screen, rect) {
-        draw_classic_arrow(draw, pos, dir, 0xffffffff);
+        draw_classic_arrow(draw, pos, dir, PLAYER_ARROW);
     }
 
     // Highlight hovered block & chunk outline.
