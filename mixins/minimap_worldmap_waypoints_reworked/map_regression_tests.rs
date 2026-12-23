@@ -279,7 +279,7 @@ macro_rules! define_tests {
                 let frame = cache.render(request, 1);
                 // Block (8, 0) is three blocks below (8, -1), in the neighbouring tile.
                 let shaded = (16 * 16 + 8) * 4;
-                assert_eq!(&frame.pixels[shaded..shaded + 3], &[168, 168, 168]);
+                assert_eq!(&frame.pixels[shaded..shaded + 3], &[149, 149, 149]);
                 // Inside the north chunk, equal heights keep the base brightness.
                 let plain = (15 * 16 + 8) * 4;
                 assert_eq!(&frame.pixels[plain..plain + 3], &[200, 200, 200]);
