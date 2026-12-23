@@ -452,11 +452,101 @@ type CoarseEntry<'a> = (
     usize,
 );
 
+/// The coarse fragments over the minimap, listed per chunk cell, finest
+/// first. A coarse draw shows only inside its fragments, as in
+/// `draw_map_scene`: the atlas trims them to the parts that hold data, so
+/// the rest of the node's bounds (averaged, partly transparent pixels of an
+/// ancestor overview) must not reach the minimap either.
+struct CoarseGrid<'a> {
+    origin: [i64; 2],
+    size: [usize; 2],
+    parts: Vec<(CoarseEntry<'a>, [i64; 4])>,
+    starts: Vec<u32>,
+    cells: Vec<u32>,
+}
+
+impl<'a> CoarseGrid<'a> {
+    fn new(atlas: &'a TerrainAtlas, bounds: [i64; 4]) -> Self {
+        let origin = [bounds[0].div_euclid(16), bounds[1].div_euclid(16)];
+        let end = [
+            (bounds[0] + bounds[2] - 1).div_euclid(16),
+            (bounds[1] + bounds[3] - 1).div_euclid(16),
+        ];
+        let size = [
+            (end[0] - origin[0] + 1).max(0) as usize,
+            (end[1] - origin[1] + 1).max(0) as usize,
+        ];
+        let mut parts = Vec::new();
+        let mut spans = Vec::new();
+        for draw in atlas.coarse.iter().rev() {
+            let Some(page) = atlas.pages.get(draw.uv_origin[1] / 64) else {
+                continue;
+            };
+            for part in &draw.fragments {
+                if part[2] <= 0 || part[3] <= 0 || !crate::runtime::maps::intersects(*part, bounds)
+                {
+                    continue;
+                }
+                let first = [
+                    part[0].div_euclid(16).max(origin[0]),
+                    part[1].div_euclid(16).max(origin[1]),
+                ];
+                let last = [
+                    (part[0] + part[2] - 1).div_euclid(16).min(end[0]),
+                    (part[1] + part[3] - 1).div_euclid(16).min(end[1]),
+                ];
+                parts.push(((draw, page.as_ref(), draw.uv_origin[1] % 64), *part));
+                spans.push((first, last));
+            }
+        }
+        let mut starts = vec![0u32; size[0] * size[1] + 1];
+        let cell = |x: i64, z: i64| (z - origin[1]) as usize * size[0] + (x - origin[0]) as usize;
+        for (first, last) in &spans {
+            for z in first[1]..=last[1] {
+                for x in first[0]..=last[0] {
+                    starts[cell(x, z) + 1] += 1;
+                }
+            }
+        }
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut fill = starts.clone();
+        let mut cells = vec![0u32; starts.last().copied().unwrap_or(0) as usize];
+        for (index, (first, last)) in spans.iter().enumerate() {
+            for z in first[1]..=last[1] {
+                for x in first[0]..=last[0] {
+                    let at = &mut fill[cell(x, z)];
+                    cells[*at as usize] = index as u32;
+                    *at += 1;
+                }
+            }
+        }
+        Self {
+            origin,
+            size,
+            parts,
+            starts,
+            cells,
+        }
+    }
+
+    fn at(&self, chunk: [i64; 2]) -> &[u32] {
+        let x = chunk[0] - self.origin[0];
+        let z = chunk[1] - self.origin[1];
+        if x < 0 || z < 0 || x as usize >= self.size[0] || z as usize >= self.size[1] {
+            return &[];
+        }
+        let i = z as usize * self.size[0] + x as usize;
+        &self.cells[self.starts[i] as usize..self.starts[i + 1] as usize]
+    }
+}
+
 fn sample_atlas_pixel<'a>(
     wx: f64,
     wz: f64,
     detailed: &DetailedMap<'a>,
-    coarse: &[CoarseEntry<'a>],
+    coarse: &CoarseGrid<'a>,
     last_chunk: &mut Option<([i32; 2], Option<DetailedEntry<'a>>)>,
 ) -> [u8; 4] {
     let bx = wx.floor() as i64;
@@ -488,11 +578,12 @@ fn sample_atlas_pixel<'a>(
         }
         return [0; 4];
     }
-    for &(draw, page, oy) in coarse.iter().rev() {
-        let [x0, z0, w, h] = draw.key.bounds();
-        if bx < x0 || bx >= x0 + w || bz < z0 || bz >= z0 + h {
+    for &index in coarse.at([bx.div_euclid(16), bz.div_euclid(16)]) {
+        let ((draw, page, oy), part) = coarse.parts[index as usize];
+        if bx < part[0] || bx >= part[0] + part[2] || bz < part[1] || bz >= part[1] + part[3] {
             continue;
         }
+        let [x0, z0, w, h] = draw.key.bounds();
         let u = ((wx - x0 as f64) / w.max(1) as f64).clamp(0.0, 0.9999);
         let v = ((wz - z0 as f64) / h.max(1) as f64).clamp(0.0, 0.9999);
         let sx = draw.uv_origin[0] + (u * 16.0) as usize;
@@ -541,18 +632,7 @@ pub fn compose_minimap(
         (max_world * 2.0).ceil() as i64,
         (max_world * 2.0).ceil() as i64,
     ];
-    let candidates: Vec<CoarseEntry<'_>> = atlas
-        .coarse
-        .iter()
-        .filter_map(|draw| {
-            let page_index = draw.uv_origin[1] / 64;
-            if !crate::runtime::maps::intersects(draw.key.bounds(), bounds) {
-                return None;
-            }
-            let page = atlas.pages.get(page_index)?;
-            Some((draw, page.as_ref(), draw.uv_origin[1] % 64))
-        })
-        .collect();
+    let candidates = CoarseGrid::new(atlas, bounds);
     let mut detailed: DetailedMap<'_> = std::collections::HashMap::new();
     for &i in &atlas.draw_order {
         let Some(&chunk) = atlas.chunks.get(i) else {
@@ -652,7 +732,7 @@ pub fn retain_thumbnails(files: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::maps::{AtlasPage, TerrainAtlas};
+    use crate::runtime::maps::{AtlasPage, LodDraw, LodKey, TerrainAtlas};
 
     #[test]
     fn dynamic_texture_budget_fits_horizon_half_page_without_noslot() {
@@ -709,6 +789,92 @@ mod tests {
         // Center pixel at (16, 16) must preserve exact material color without gamma washout.
         let center_off = (16 * 32 + 16) * 4;
         assert_eq!(&out[center_off..center_off + 4], &[0x70, 0xb8, 0x48, 255]);
+    }
+
+    fn coarse_atlas(draws: &[(LodKey, usize, [u8; 4], Vec<[i64; 4]>)]) -> TerrainAtlas {
+        let mut pixels = vec![0u8; 1024 * 64 * 4];
+        for (_, slot, color, _) in draws {
+            for row in 0..16 {
+                for col in 0..16 {
+                    let off = ((row + slot / 64 * 16) * 1024 + slot % 64 * 16 + col) * 4;
+                    pixels[off..off + 4].copy_from_slice(color);
+                }
+            }
+        }
+        let page = Arc::new(AtlasPage {
+            pixels,
+            width: 1024,
+            height: 64,
+        });
+        let mut atlas = TerrainAtlas::test_atlas(vec![page], Vec::new(), Vec::new(), Vec::new());
+        for (key, slot, _, fragments) in draws {
+            atlas.coarse.push(LodDraw {
+                key: *key,
+                uv_origin: [slot % 64 * 16, slot / 64 * 16],
+                fragments: fragments.clone(),
+            });
+        }
+        atlas.coarse.sort_by_key(|d| std::cmp::Reverse(d.key.level));
+        atlas
+    }
+
+    fn pixel(out: &[u8], size: usize, px: usize, py: usize) -> [u8; 4] {
+        let off = (py * size + px) * 4;
+        [out[off], out[off + 1], out[off + 2], out[off + 3]]
+    }
+
+    #[test]
+    fn compose_minimap_draws_coarse_tiles_only_inside_their_fragments() {
+        // A level-1 node (32×32 blocks) whose atlas trimmed it to its NW
+        // chunk: the world map draws only that chunk, and so must the minimap.
+        const C: [u8; 4] = [0x90, 0xa0, 0x80, 0x80];
+        let key = LodKey {
+            x: 0,
+            z: 0,
+            level: 1,
+        };
+        let atlas = coarse_atlas(&[(key, 0, C, vec![[0, 0, 16, 16]])]);
+        for bpp in [1.0, 2.0] {
+            let size = (32.0 / bpp) as usize;
+            let out = compose_minimap(&atlas, [16.0, 16.0], bpp, 0.0, false, false, size);
+            let q = size / 4;
+            let inside = pixel(&out, size, q, q);
+            assert!(
+                inside[3] > 0 && (0..3).all(|i| inside[i].abs_diff(C[i]) <= 1),
+                "fragment pixel {inside:?}, bpp {bpp}"
+            );
+            for (px, py) in [(3 * q, q), (q, 3 * q), (3 * q, 3 * q)] {
+                assert_eq!(
+                    pixel(&out, size, px, py),
+                    [0; 4],
+                    "coarse pixel outside its fragments at ({px},{py}), bpp {bpp}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compose_minimap_prefers_finer_fragments_at_negative_coordinates() {
+        const COARSE: [u8; 4] = [0x40, 0x60, 0x40, 255];
+        const FINE: [u8; 4] = [0xd0, 0xd0, 0xe0, 255];
+        let coarse = LodKey {
+            x: -1,
+            z: -1,
+            level: 1,
+        };
+        let fine = LodKey {
+            x: -1,
+            z: -1,
+            level: 0,
+        };
+        let atlas = coarse_atlas(&[
+            (coarse, 0, COARSE, vec![[-32, -32, 32, 32]]),
+            (fine, 1, FINE, vec![[-16, -16, 16, 16]]),
+        ]);
+        let out = compose_minimap(&atlas, [-16.0, -16.0], 1.0, 0.0, false, false, 32);
+        assert_eq!(pixel(&out, 32, 8, 8), COARSE);
+        assert_eq!(pixel(&out, 32, 24, 24), FINE);
+        assert_eq!(pixel(&out, 32, 8, 24), COARSE);
     }
 
     #[test]
