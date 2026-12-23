@@ -50,8 +50,8 @@ const LOD_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 /// Loaded cells compared before the state table is trusted or dropped.
 const LOD_CHECK_CELLS: u32 = 2048;
 /// How long the map waits for the world's biome table before it draws with
-/// the built-in biome colours (`Sampler::ensure_biome_colors`).
-const BIOME_COLORS_WAIT: Duration = Duration::from_secs(5);
+/// the built-in biome colours (`Sampler::ensure_biome_tints`).
+const BIOME_TINTS_WAIT: Duration = Duration::from_secs(5);
 /// `LodProbe::version` of a tile whose every cell was drawn from what it
 /// holds; any other value is the `lod_states_version` it was drawn with.
 const LOD_FINAL: u64 = u64::MAX;
@@ -313,14 +313,14 @@ mod climate {
     }
 
     pub(super) fn temperature(biome: &str, [x, y, z]: [i32; 3]) -> Option<f32> {
-        let (mut temperature, frozen) = base(biome)?;
+        let (mut temperature, frozen_modifier) = base(biome)?;
         let noises = noises();
-        if frozen {
+        if frozen_modifier {
             // `TemperatureModifier.FROZEN`.
             let (x, z) = (f64::from(x), f64::from(z));
-            let frozen = f64::from(noises.frozen(x * 0.05, z * 0.05) * 7.0);
+            let frost = f64::from(noises.frost(x * 0.05, z * 0.05) * 7.0);
             let info = f64::from(noises.info.get(x * 0.2, z * 0.2));
-            if frozen + info < 0.3 && f64::from(noises.info.get(x * 0.09, z * 0.09)) < 0.8 {
+            if frost + info < 0.3 && f64::from(noises.info.get(x * 0.09, z * 0.09)) < 0.8 {
                 temperature = 0.2;
             }
         }
@@ -352,7 +352,7 @@ mod climate {
         /// `Biome.TEMPERATURE_NOISE`, seed 1234.
         height: Simplex,
         /// `Biome.FROZEN_TEMPERATURE_NOISE`, seed 3456, octaves -2..=0.
-        frozen: [Simplex; 3],
+        frost: [Simplex; 3],
         /// `Biome.BIOME_INFO_NOISE`, seed 2345.
         info: Simplex,
     }
@@ -360,9 +360,9 @@ mod climate {
     impl Noises {
         /// `PerlinSimplexNoise.getValue` over the three frozen octaves, in
         /// floats as Minecraft 26 sums them.
-        fn frozen(&self, x: f64, z: f64) -> f32 {
+        fn frost(&self, x: f64, z: f64) -> f32 {
             let mut value = 0.0_f32;
-            for (noise, (frequency, amplitude)) in self.frozen.iter().zip([
+            for (noise, (frequency, amplitude)) in self.frost.iter().zip([
                 (1.0, 1.0_f32 / 7.0),
                 (0.5, 2.0_f32 / 7.0),
                 (0.25, 4.0_f32 / 7.0),
@@ -376,10 +376,10 @@ mod climate {
     fn noises() -> &'static Noises {
         static NOISES: OnceLock<Noises> = OnceLock::new();
         NOISES.get_or_init(|| {
-            let mut frozen = JavaRandom::new(3456);
+            let mut frost_rng = JavaRandom::new(3456);
             Noises {
                 height: Simplex::new(&mut JavaRandom::new(1234)),
-                frozen: std::array::from_fn(|_| Simplex::new(&mut frozen)),
+                frost: std::array::from_fn(|_| Simplex::new(&mut frost_rng)),
                 info: Simplex::new(&mut JavaRandom::new(2345)),
             }
         })
@@ -391,8 +391,8 @@ mod climate {
     impl JavaRandom {
         const MASK: i64 = (1 << 48) - 1;
 
-        fn new(seed: i64) -> Self {
-            Self((seed ^ 0x5_DEEC_E66D) & Self::MASK)
+        fn new(initial: i64) -> Self {
+            Self((initial ^ 0x5_DEEC_E66D) & Self::MASK)
         }
 
         fn next(&mut self, bits: u32) -> i32 {
@@ -426,13 +426,13 @@ mod climate {
     }
 
     impl Simplex {
-        fn new(random: &mut JavaRandom) -> Self {
+        fn new(rng: &mut JavaRandom) -> Self {
             for _ in 0..3 {
-                random.next_double();
+                rng.next_double();
             }
             let mut permutation: [u8; 256] = std::array::from_fn(|i| i as u8);
             for i in 0..256 {
-                let other = i + random.next_int((256 - i) as i32) as usize;
+                let other = i + rng.next_int((256 - i) as i32) as usize;
                 permutation.swap(i, other);
             }
             Self { permutation }
@@ -502,25 +502,25 @@ mod climate {
         #[test]
         fn java_random_matches_java_util_random() {
             // new java.util.Random(0).nextInt() is -1155484576, then -723955400.
-            let mut random = JavaRandom::new(0);
-            assert_eq!(random.next(32), -1_155_484_576);
-            assert_eq!(random.next(32), -723_955_400);
+            let mut rng = JavaRandom::new(0);
+            assert_eq!(rng.next(32), -1_155_484_576);
+            assert_eq!(rng.next(32), -723_955_400);
             // new Random(42).nextInt(10) is 0, then 3.
-            let mut random = JavaRandom::new(42);
-            assert_eq!(random.next_int(10), 0);
-            assert_eq!(random.next_int(10), 3);
+            let mut rng = JavaRandom::new(42);
+            assert_eq!(rng.next_int(10), 0);
+            assert_eq!(rng.next_int(10), 3);
         }
 
         #[test]
         fn frozen_oceans_freeze_in_patches_and_deep_ones_never() {
-            let mut frozen = 0;
+            let mut icy = 0;
             let mut open = 0;
             for x in (0..4096).step_by(7) {
                 for z in (0..4096).step_by(11) {
                     let t = temperature("minecraft:frozen_ocean", [x, 62, z]).unwrap();
                     assert!(t == 0.0 || t == 0.2, "{t}");
                     if t < 0.15 {
-                        frozen += 1
+                        icy += 1
                     } else {
                         open += 1
                     }
@@ -531,8 +531,8 @@ mod climate {
             }
             // Roughly half of it: the patches are where it is warmer.
             assert!(
-                frozen * 2 > open && open * 2 > frozen,
-                "{frozen} frozen, {open} open"
+                icy * 2 > open && open * 2 > icy,
+                "{icy} frozen, {open} open"
             );
             assert_eq!(temperature("minecraft:plains", [0, 62, 0]), Some(0.8));
             assert!(temperature("minecraft:taiga", [0, 200, 0]).unwrap() < 0.15);
@@ -606,10 +606,10 @@ pub(crate) enum GrassModifier {
 /// A biome's colours, as Minecraft tints grass, leaves, leaf litter and water
 /// in it (`Biome.getGrassColor` and the rest, without the blend across its
 /// border). They follow from the biome table and the resource packs'
-/// colormaps alone: worked out once a world ([`Sampler::ensure_biome_colors`])
+/// colormaps alone: worked out once a world ([`Sampler::ensure_biome_tints`])
 /// and the same for every tile, loaded, read from the save or far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BiomeColors {
+pub(crate) struct BiomeTints {
     grass: u32,
     modifier: GrassModifier,
     foliage: u32,
@@ -617,7 +617,7 @@ pub(crate) struct BiomeColors {
     water: u32,
 }
 
-impl BiomeColors {
+impl BiomeTints {
     /// The tint of `kind` at block column `[x, z]`; None for a kind no biome
     /// sets.
     pub(crate) fn tint(&self, kind: TintKind, [x, z]: [i32; 2]) -> Option<u32> {
@@ -635,10 +635,10 @@ impl BiomeColors {
     }
 }
 
-/// The tint of `kind` in `biome` at block column `at`: its [`BiomeColors`],
+/// The tint of `kind` in `biome` at block column `at`: its [`BiomeTints`],
 /// or the built-in colour for a biome the table does not hold.
 pub(crate) fn biome_tint(
-    colors: &HashMap<String, BiomeColors>,
+    colors: &HashMap<String, BiomeTints>,
     kind: TintKind,
     biome: &str,
     at: [i32; 2],
@@ -745,19 +745,19 @@ impl Colormaps {
     /// `biome`'s colours from its climate and water colour (the SDK's biome
     /// reads) and vanilla's overrides; the built-in colours where those are
     /// missing.
-    fn biome_colors(
+    fn biome_tints(
         &self,
         biome: &str,
         climate: Option<(f32, f32)>,
         water: Option<u32>,
-    ) -> BiomeColors {
+    ) -> BiomeTints {
         let overrides = vanilla_biome_overrides(biome);
         let sample = |map: &Option<Colormap>, kind: TintKind| {
             climate
                 .and_then(|(temperature, downfall)| map.as_ref()?.get(temperature, downfall))
                 .unwrap_or_else(|| default_biome_tint(kind, biome))
         };
-        BiomeColors {
+        BiomeTints {
             grass: overrides
                 .grass
                 .unwrap_or_else(|| sample(&self.grass, TintKind::Grass)),
@@ -981,12 +981,12 @@ pub struct Sampler {
     /// The tint a block's own state gives it (redstone dust by its power, a
     /// stem by its age), by state: `block_tint_color` runs once a state.
     tint_cache: HashMap<BlockState, Option<u32>>,
-    /// Every biome's colours, see [`BiomeColors`]; complete once
-    /// `biome_colors_ready`.
-    biome_colors: HashMap<String, BiomeColors>,
-    biome_colors_ready: bool,
+    /// Every biome's colours, see [`BiomeTints`]; complete once
+    /// `biome_tints_ready`.
+    biome_tints: HashMap<String, BiomeTints>,
+    biome_tints_ready: bool,
     /// Since when the biome table is waited for.
-    biome_colors_since: Option<Instant>,
+    biome_tints_since: Option<Instant>,
     /// The block state each far-terrain state id stands for, by number (see
     /// `Sampler::ensure_lod_states`); empty until the block table is complete
     /// or after a check dropped it.
@@ -1037,9 +1037,9 @@ impl Sampler {
             name_palette: HashMap::with_capacity(256),
             texture_cache: HashMap::with_capacity(512),
             tint_cache: HashMap::with_capacity(512),
-            biome_colors: HashMap::with_capacity(128),
-            biome_colors_ready: false,
-            biome_colors_since: None,
+            biome_tints: HashMap::with_capacity(128),
+            biome_tints_ready: false,
+            biome_tints_since: None,
             lod_states: Vec::new(),
             lod_states_version: 0,
             lod_check: LodStateCheck::default(),
@@ -1088,30 +1088,30 @@ impl Sampler {
         self.lod_states_version += 1;
         self.lod_check = LodStateCheck::default();
         // And another biome table.
-        self.forget_biome_colors();
+        self.forget_biome_tints();
         self.world_border = None;
         self.local_chunks.reset();
     }
 
-    fn forget_biome_colors(&mut self) {
-        self.biome_colors.clear();
-        self.biome_colors_ready = false;
-        self.biome_colors_since = None;
+    fn forget_biome_tints(&mut self) {
+        self.biome_tints.clear();
+        self.biome_tints_ready = false;
+        self.biome_tints_since = None;
     }
 
-    /// Work out every biome's colours ([`BiomeColors`]) once a world and hand
+    /// Work out every biome's colours ([`BiomeTints`]) once a world and hand
     /// them to the save reader. False while the biome table is not there yet:
     /// nothing is drawn meanwhile, so no tile takes a stand-in colour. Should
     /// the table not come at all, the built-in colours are used throughout.
-    fn ensure_biome_colors(&mut self, host: &dyn ClientHost, level: LevelRef) -> bool {
-        if self.biome_colors_ready {
+    fn ensure_biome_tints(&mut self, host: &dyn ClientHost, level: LevelRef) -> bool {
+        if self.biome_tints_ready {
             return true;
         }
-        let since = *self.biome_colors_since.get_or_insert_with(Instant::now);
+        let since = *self.biome_tints_since.get_or_insert_with(Instant::now);
         let biomes = host
             .registry_entries("minecraft:worldgen/biome")
             .unwrap_or_default();
-        if biomes.is_empty() && since.elapsed() < BIOME_COLORS_WAIT {
+        if biomes.is_empty() && since.elapsed() < BIOME_TINTS_WAIT {
             return false;
         }
         let maps = Colormaps::read(host);
@@ -1122,16 +1122,16 @@ impl Sampler {
                 .biome_properties(host, &biome)
                 .map(|p| (p.temperature, p.downfall));
             let water = level.biome_effects(host, &biome).map(|e| e.water);
-            let biome_colors = maps.biome_colors(&biome, climate, water);
-            colors.insert(biome, biome_colors);
+            let biome_tints = maps.biome_tints(&biome, climate, water);
+            colors.insert(biome, biome_tints);
         }
         self.local_chunks
             .palette()
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .set_biome_colors(colors.clone());
-        self.biome_colors = colors;
-        self.biome_colors_ready = true;
+            .set_biome_tints(colors.clone());
+        self.biome_tints = colors;
+        self.biome_tints_ready = true;
         true
     }
 
@@ -1141,7 +1141,7 @@ impl Sampler {
         self.texture_cache.clear();
         self.tint_cache.clear();
         // Other packs, other colormaps.
-        self.forget_biome_colors();
+        self.forget_biome_tints();
         self.sampled_chunks.clear();
         self.forget_lod();
         self.palette_version = None;
@@ -1248,7 +1248,7 @@ impl Sampler {
             return;
         };
         self.world_border = level.world_border(host);
-        if !self.ensure_biome_colors(host, level) {
+        if !self.ensure_biome_tints(host, level) {
             return;
         }
 
@@ -1544,16 +1544,16 @@ impl Sampler {
     }
 
     /// A block's colour in `biome` at block column `at`, as every map tile
-    /// takes it: its texture by the biome's fixed colours ([`BiomeColors`]).
+    /// takes it: its texture by the biome's fixed colours ([`BiomeTints`]).
     fn tint_for_lod(&self, info: &BlockInfo, biome: &str, at: [i32; 2]) -> u32 {
         match info.tint_kind() {
             TintKind::None => info.rgb,
             TintKind::Fixed(fixed) => multiply_rgb(info.rgb, fixed),
             // Water is drawn in the biome's water colour itself.
             TintKind::Water if info.water => {
-                biome_tint(&self.biome_colors, TintKind::Water, biome, at)
+                biome_tint(&self.biome_tints, TintKind::Water, biome, at)
             }
-            kind => multiply_rgb(info.rgb, biome_tint(&self.biome_colors, kind, biome, at)),
+            kind => multiply_rgb(info.rgb, biome_tint(&self.biome_tints, kind, biome, at)),
         }
     }
 
@@ -1777,10 +1777,10 @@ impl Sampler {
                     continue;
                 }
                 // Far terrain draws water plants and waterlogged blocks as water.
-                let fluid = |info: &BlockInfo| info.water || info.aquatic;
-                let agrees = self
-                    .lod_state_info(host, col.state.0)
-                    .is_some_and(|named| named.name == held.name || fluid(&named) && fluid(&held));
+                let liquid = |info: &BlockInfo| info.water || info.aquatic;
+                let agrees = self.lod_state_info(host, col.state.0).is_some_and(|named| {
+                    named.name == held.name || liquid(&named) && liquid(&held)
+                });
                 if agrees {
                     self.lod_check.agree += 1;
                 } else {

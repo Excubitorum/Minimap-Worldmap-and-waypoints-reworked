@@ -431,14 +431,6 @@
       "hash": "eb8dd00ea8ec628bd31ed7074aa1f58c"
     },
     {
-      "id": "handle:LegacyRandom::new",
-      "hash": "bc926925e443fd97708eaeac2bf01dfc"
-    },
-    {
-      "id": "handle:LegacyRandom::state",
-      "hash": "f7c5619712fa0942c1a4d9785ed0ef0c"
-    },
-    {
       "id": "handle:LevelDimension::key",
       "hash": "8d45247013cf9c9fed7586afe84536a0"
     },
@@ -501,14 +493,6 @@
     {
       "id": "handle:LevelRef::loaded_chunks",
       "hash": "eb552980130d53596c576931400d540f"
-    },
-    {
-      "id": "handle:LevelRef::random",
-      "hash": "c2d0d35b9c8f2859073ce465790fb470"
-    },
-    {
-      "id": "handle:LevelRef::seed",
-      "hash": "851933cef8b921dc218c91509674fb47"
     },
     {
       "id": "handle:LevelRef::world_border",
@@ -829,18 +813,6 @@
     {
       "id": "handle:text::Text::with_style",
       "hash": "365c3121491e770a9b0f7bbd524dfee3"
-    },
-    {
-      "id": "hook:biome_colors",
-      "hash": "91386c85ed06508573fb62156767fa75"
-    },
-    {
-      "id": "hook:biome_colors.biome",
-      "hash": "5f5f98f522ba9be3e9365b247e48d650"
-    },
-    {
-      "id": "hook:biome_colors.colors",
-      "hash": "1b13c8eda19eee04010957d49595a284"
     },
     {
       "id": "hook:blocks",
@@ -1235,10 +1207,6 @@
       "hash": "889eeb65812fab273ea58b6817207d24"
     },
     {
-      "id": "method:DrawContext::fluid",
-      "hash": "81daca7b245b1a69eea71778ce8f3bf6"
-    },
-    {
       "id": "method:DrawContext::gui_nine_slice",
       "hash": "4f3d7b1908940625bba648497fe888c2"
     },
@@ -1281,10 +1249,6 @@
     {
       "id": "method:DrawContext::translate",
       "hash": "f9e0a4e538b1b0edf0cf67c6cb48a0a8"
-    },
-    {
-      "id": "method:Hooks::biome_colors",
-      "hash": "235a11de2ef9f12f9ca956673720411b"
     },
     {
       "id": "method:Hooks::blocks",
@@ -1919,10 +1883,6 @@
       "hash": "39de1e7c3068d335c26f010c56ec5a04"
     },
     {
-      "id": "part:fluid",
-      "hash": "d31ed6ed9948c629168a64ca18e55f03"
-    },
-    {
       "id": "part:item",
       "hash": "e68d8751e1a6de7ec8d17e3356bead2f"
     },
@@ -2131,55 +2091,6 @@
       "hash": "10ce8cd47305818c442cc8b28aba0277"
     },
     {
-      "id": "type:BiomeColors",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "impls": [
-        "Clone",
-        "Copy",
-        "Debug",
-        "Eq",
-        "PartialEq"
-      ],
-      "built": "full",
-      "fields_hash": "39fa25ec499f7f4f168599a385199ae6",
-      "fields": [
-        "grass",
-        "foliage",
-        "dry_foliage",
-        "water"
-      ],
-      "built_at": "src/local_chunks.rs:20"
-    },
-    {
-      "id": "type:BiomeColors.dry_foliage",
-      "hash": "8f446fff6ed0df3091095898d8a1dbd0"
-    },
-    {
-      "id": "type:BiomeColors.foliage",
-      "hash": "8f446fff6ed0df3091095898d8a1dbd0"
-    },
-    {
-      "id": "type:BiomeColors.grass",
-      "hash": "8f446fff6ed0df3091095898d8a1dbd0"
-    },
-    {
-      "id": "type:BiomeColors.water",
-      "hash": "8f446fff6ed0df3091095898d8a1dbd0"
-    },
-    {
-      "id": "type:BiomeColorsEvent",
-      "hash": "b85c928b116ba7e2e6348f4381fa8060",
-      "built": "none"
-    },
-    {
-      "id": "type:BiomeColorsEvent.biome",
-      "hash": "2f1c46d3632736aaefc7ee20f3318764"
-    },
-    {
-      "id": "type:BiomeColorsEvent.colors",
-      "hash": "8c9c01f4a651761b9ae823ff219e4f04"
-    },
-    {
       "id": "type:BiomeEffects",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "impls": [
@@ -2224,10 +2135,6 @@
     {
       "id": "type:BiomeProperties.downfall",
       "hash": "95bff7a906356c632ad3c493bd278749"
-    },
-    {
-      "id": "type:BiomeProperties.frozen",
-      "hash": "1c03aa54288c3e3b4cff18eb953fc4d2"
     },
     {
       "id": "type:BiomeProperties.temperature",
@@ -3569,19 +3476,6 @@
     {
       "id": "type:KeyRegistration.modifiers",
       "hash": "2d6c54382e73a9b920ce208004b9d038"
-    },
-    {
-      "id": "type:LegacyRandom",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "impls": [
-        "Clone",
-        "Debug",
-        "From<(u64, Option<f64>)>",
-        "RandomSource",
-        "Sealed",
-        "WorldgenSource"
-      ],
-      "built": "none"
     },
     {
       "id": "type:LevelDimension",
