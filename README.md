@@ -652,10 +652,10 @@ applies its instance and runtime protections.
 
 To regenerate the SDK label catalog, run `cargo run --example export_settings`
 and export its language/key/value rows to `native/assets/<id>/lang/`. The
-[validation workflow](.github/workflows/validate.yml) builds the pinned tools,
-checks the archive and native adapters, runs both runtime test suites and
-uploads source packages and logs. Its new configuration has not yet been run
-on GitHub during this local migration.
+[validation workflow](.github/workflows/validate.yml) builds the pinned package
+tool, compiles the mod against the pinned SDK, runs both runtime test suites and
+uploads the source package. The launcher build and `test_stage.py` need a game
+prepared from a licensed Minecraft account, so they only run locally.
 
 ### Weekly Nightly check
 

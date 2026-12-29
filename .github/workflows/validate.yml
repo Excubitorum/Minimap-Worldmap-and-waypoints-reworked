@@ -18,9 +18,6 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
-      HORIZON_LAUNCHER_HOME: ${{ github.workspace }}/target/sdk-launcher
-      HORIZON_HOME: ${{ github.workspace }}/target/sdk-game
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -47,22 +44,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/ci/tools
-            target/sdk-launcher
             target/sdk-api-tests
-          key: sdk-linux-${{ runner.arch }}-${{ steps.pins.outputs.horizon }}-v1
+          key: sdk-linux-${{ runner.arch }}-${{ steps.pins.outputs.horizon }}-v2
       - name: Build the pinned package tool
         run: cargo build --locked --release --manifest-path target/ci/horizon/Cargo.toml -p cargo-horizon-mod --target-dir target/ci/tools
-      - name: Prepare the pinned launcher and installed Nightly
-        run: |
-          mkdir -p target/ci/launcher
-          gh release download 'launcher@0.2.110' --repo horizon-rust/horizon --pattern horizon-launcher-linux-x86_64.AppImage --dir target/ci/launcher --clobber
-          chmod +x target/ci/launcher/horizon-launcher-linux-x86_64.AppImage
-          cd target/ci/launcher
-          ./horizon-launcher-linux-x86_64.AppImage --appimage-extract > extract.log
-          cd ../../..
-          # The launcher's release list names Nightlies with their commit, unlike the GitHub tags.
-          nightly_tag=$(python3 -c 'import json; print(json.load(open("compatibility.json"))["nightly_version"])')
-          target/ci/launcher/squashfs-root/usr/bin/horizon-launcher install "$nightly_tag"
       - name: Check runtime and package
         run: |
           cargo fetch --locked
@@ -70,16 +55,20 @@ jobs:
           cargo clippy --workspace --all-targets --locked --offline -- -D warnings
           cargo test --workspace --locked --offline
           python3 tools/test_template.py
-      - name: Compile the installable hmod and audit its AST changes
+      # The launcher's native-build needs a game prepared from a licensed Minecraft account, which a
+      # runner does not have. The pinned SDK compiles and tests the same sources without it; run
+      # tools/horizon.py check and tools/test_stage.py locally for the full launcher build and audit.
+      - name: Compile and test the mod against the pinned SDK
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/sdk-api-tests
         run: |
-          python3 tools/horizon.py check --horizon target/ci/horizon
-          python3 tools/test_stage.py --horizon target/ci/horizon
-          python3 tools/horizon.py test --horizon target/ci/horizon
+          python3 tools/package.py --project target/native-project
+          cd target/native-project
+          ../ci/tools/release/cargo-horizon-mod check ../*.hmod
+          # Fetches and verifies the pinned SDK, then compiles the mod against it.
+          ../ci/tools/release/cargo-horizon-mod build
+          cargo test --lib
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: sdk-validation
-          path: |
-            target/*.hmod
-            target/sdk-*.log
-            target/sdk-build.json
+          path: target/*.hmod
