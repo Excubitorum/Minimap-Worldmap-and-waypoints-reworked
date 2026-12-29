@@ -848,7 +848,7 @@ macro_rules! define_tests {
                         NEXT.fetch_add(1, Ordering::Relaxed)
                     ));
                     std::fs::create_dir(&dir).unwrap();
-                    Self(dir)
+                    CacheDir(dir)
                 }
             }
             impl Drop for CacheDir {

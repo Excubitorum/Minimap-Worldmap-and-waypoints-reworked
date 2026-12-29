@@ -401,7 +401,13 @@ impl Hooks for Mod {
         if host.on(runtime::MOD_ID)
             && let Some(controller) = controller()
         {
-            frontend::draw_minimap(controller, host, event.draw, controller.settings());
+            frontend::draw_minimap(
+                controller,
+                host,
+                event.draw,
+                event.corners,
+                controller.settings(),
+            );
         }
     }
 

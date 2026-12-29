@@ -1,5 +1,29 @@
 # Validation
 
+## 0.8.3 — Horizon Nightly 2026-12-28 (`a397cae`, Minecraft `26.4.1`), Excubitorum PRs (#4–#9, #11–#17), HUD corner reservation (#10), and clean `uses.json` (#18)
+
+Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`
+(`a397caeaceaf33013856fcc42e439022effa5edb`, Minecraft `26.4.1`, mixins
+`4b21053b491513f3991272cca1898e39889de06c`), SDK Rust `1.99.1`, and launcher
+`0.2.157`. Pure official SDK (`api = "0.2"`, zero `[[native.module]]` entries,
+zero `[[native.mixin]]` injections), shipping `native/uses.json` (116,184 bytes,
+schema 1, 853 entries, `made_for = a397caeaceaf33013856fcc42e439022effa5edb`,
+free of the spurious `Screen` / `ScreenSlot` entries that blocked Dec 23+ Nightlies).
+`cargo-horizon-mod build` reported `Nightly compatibility: portable`, and
+`native/uses.json` was verified with 0 API diffs against both `a397cae` (Dec 28)
+and `fbf1ec3` (Dec 29).
+
+Validation results:
+- `cargo fmt --all -- --check` and `rustfmt --edition 2024 --check --config skip_children=true native/*.rs` — passed.
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
+- `cargo test --workspace --locked --offline` — passed (165 runtime tests, 1 audit test, 3 manual benchmarks ignored).
+- SDK crate `cargo test --lib --offline` (Rust `1.99.1`, against `a397cae` signed SDK) — passed (192 tests, 0 failed, 3 ignored).
+- `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, deterministic packaging, `uses.json` schema/pin check, 5 locales, installer fixture, 85 stitched RGBA PNG icons, and `cargo-horizon-mod check --json` `"ok":true`).
+- `python3 tools/horizon.py check` and `python3 tools/test_stage.py` — passed (`native-a397cae-7915b28d67d8`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`).
+
+Archive `target/minimap_worldmap_waypoints_reworked-0.8.3.hmod`, 533,226 bytes.
+SHA-256 `1ad556de3539c8f8161befd4f446eb9f9faec9f52a62fc74675f089bfd73cac8`.
+
 ## 0.8.2 — Entity radar, 2-column themed settings UI, RAM/performance overhaul, RAM-only local worlds, hover Y/LOD/loading & teleport fixes
 
 Linux, signed Horizon Nightly `nightly-2026-12-20-c666da0`

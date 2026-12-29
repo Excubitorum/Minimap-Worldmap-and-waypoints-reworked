@@ -1,12 +1,12 @@
 {
-  "horizon_revision": "c666da0ce8ba97d5542e9d321d40f9df10455e29",
+  "horizon_revision": "a397caeaceaf33013856fcc42e439022effa5edb",
   "source_sha256": {},
   "horizon_repository": "https://github.com/horizon-rust/horizon",
   "horizon_mixins_repository": "https://github.com/horizon-rust/horizon-mixins",
   "horizon_mixins_revision": "4b21053b491513f3991272cca1898e39889de06c",
   "sdk_rust": "1.99.1",
   "sdk_package_format": 6,
-  "game": "26.3",
+  "game": "26.4.1",
   "mixin_schema": 6,
-  "nightly_version": "nightly-2026-12-20-c666da0"
+  "nightly_version": "nightly-2026-12-28-a397cae"
 }

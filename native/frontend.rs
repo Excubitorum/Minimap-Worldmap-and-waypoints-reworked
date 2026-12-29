@@ -21,7 +21,7 @@ use crate::{
     sampler::Sampler,
     sharing, textures, world_markers,
 };
-use mod_api::{ClientHost, DrawContext, ScreenView};
+use mod_api::{ClientHost, Corners, DrawContext, ScreenView};
 use std::{
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
@@ -982,10 +982,38 @@ fn minimap_texels(host: &dyn ClientHost, settings: Settings, gui: [f32; 2]) -> u
     minimap_geometry(settings, gui, host.gui_scale().unwrap_or(1), 0.0).texels
 }
 
+/// Map this mod's corner preference onto Horizon's HUD corner reservation enum.
+fn sdk_corner(corner: Corner) -> mod_api::Corner {
+    match corner {
+        Corner::TopLeft => mod_api::Corner::TopLeft,
+        Corner::TopRight => mod_api::Corner::TopRight,
+        Corner::BottomLeft => mod_api::Corner::BottomLeft,
+        Corner::BottomRight => mod_api::Corner::BottomRight,
+    }
+}
+
+/// Shift `geometry` so its outer frame sits at `placed`, snapped to whole
+/// screen pixels so each minimap texel maps to exact physical pixels.
+fn minimap_geometry_at(
+    geometry: MinimapGeometry,
+    placed: (f32, f32),
+    gui_scale: u32,
+) -> MinimapGeometry {
+    let scale_f = gui_scale.clamp(1, 8) as f32;
+    let ix = ((placed.0 + 2.0) * scale_f).round() / scale_f;
+    let iy = ((placed.1 + 2.0) * scale_f).round() / scale_f;
+    MinimapGeometry {
+        outer: [ix - 2.0, iy - 2.0, geometry.outer[2], geometry.outer[3]],
+        inner: [ix, iy, geometry.inner[2], geometry.inner[3]],
+        texels: geometry.texels,
+    }
+}
+
 pub fn draw_minimap(
     _controller: &runtime::Controller,
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
+    corners: &mut Corners,
     settings: Settings,
 ) {
     if !host.playing() || host.mod_screen() == Some(runtime::MOD_ID) {
@@ -995,18 +1023,32 @@ pub fn draw_minimap(
     if !settings.enabled {
         return;
     }
+    let gui_scale = host.gui_scale().unwrap_or(1);
     let effects_bottom = if settings.corner == Corner::TopRight {
         host.hud_layer_bounds("minecraft:effects")
             .map_or(0.0, |b| b[1] + b[3] + 4.0)
     } else {
         0.0
     };
-    let geometry = minimap_geometry(
-        settings,
-        [sw, sh],
-        host.gui_scale().unwrap_or(1),
-        effects_bottom,
+    let base_geometry = minimap_geometry(settings, [sw, sh], gui_scale, effects_bottom);
+    let coord_lines = {
+        let st = state();
+        runtime::coordinate_lines(settings, st.actual_dimension, st.player_pos)
+    };
+    let coord_extra_h = if coord_lines.is_empty() {
+        0.0
+    } else {
+        3.0 + coord_lines.len() as f32 * 10.0
+    };
+    let (placed_x, mut placed_y) = corners.place(
+        sdk_corner(settings.corner),
+        base_geometry.outer[2],
+        base_geometry.outer[3] + coord_extra_h,
     );
+    if settings.corner == Corner::TopRight {
+        placed_y = placed_y.max(effects_bottom);
+    }
+    let geometry = minimap_geometry_at(base_geometry, (placed_x, placed_y), gui_scale);
     let rect = geometry.outer;
     let [x, y, size, _] = rect;
     {
@@ -1142,9 +1184,8 @@ pub fn draw_minimap(
     }
 
     // Draw Overworld/Nether coordinate lines below the minimap.
-    let lines = runtime::coordinate_lines(settings, st.actual_dimension, st.player_pos);
     let mut ly = y + size + 3.0;
-    for line in lines {
+    for line in coord_lines {
         let tw = draw.text_width(&line);
         let lx = match settings.corner {
             Corner::TopRight | Corner::BottomRight => (x + size - tw).max(2.0),

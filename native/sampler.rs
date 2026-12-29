@@ -393,7 +393,7 @@ mod climate {
         const MASK: i64 = (1 << 48) - 1;
 
         fn new(initial: i64) -> Self {
-            Self((initial ^ 0x5_DEEC_E66D) & Self::MASK)
+            JavaRandom((initial ^ 0x5_DEEC_E66D) & Self::MASK)
         }
 
         fn next(&mut self, bits: u32) -> i32 {
@@ -715,7 +715,7 @@ impl Colormap {
                 colors.push(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b));
             }
         }
-        Some(Self(colors))
+        Some(Colormap(colors))
     }
 
     /// `ColorMapColorUtil.get` at the clamped climate `Biome` hands it.

@@ -408,7 +408,7 @@ macro_rules! define_tests {
                         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                     ));
                     std::fs::create_dir(&dir).unwrap();
-                    Self(dir)
+                    TestDir(dir)
                 }
             }
             impl Drop for TestDir {

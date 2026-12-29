@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "made_for": "c666da0ce8ba97d5542e9d321d40f9df10455e29",
+  "made_for": "a397caeaceaf33013856fcc42e439022effa5edb",
   "entries": [
     {
       "id": "capability:registries",
@@ -217,6 +217,10 @@
     {
       "id": "handle:Corners::new",
       "hash": "d59e95e4c40bbec8bfd14e86c56b99bd"
+    },
+    {
+      "id": "handle:Corners::place",
+      "hash": "2ef1eebd84f5ebe30f0ea3d60a374ec9"
     },
     {
       "id": "handle:DimensionKey::id",
@@ -499,18 +503,6 @@
       "hash": "998981cac4c9a972c11091a9481e4a4f"
     },
     {
-      "id": "handle:LoadedMods::get",
-      "hash": "247146e61badcb22b9bce852c3163dca"
-    },
-    {
-      "id": "handle:LoadedMods::ids",
-      "hash": "ffb6385b0f6c2e8bc52800c1bdca6ede"
-    },
-    {
-      "id": "handle:LoadedMods::iter",
-      "hash": "8d398201c02c4a573129366189aa9d17"
-    },
-    {
       "id": "handle:MenuRef::click",
       "hash": "159b69d6e1245c10b1347078b6d26326"
     },
@@ -537,62 +529,6 @@
     {
       "id": "handle:NoteInstrument::name",
       "hash": "0c730147abac4f1e15c58a7dd95b9680"
-    },
-    {
-      "id": "handle:PackageDependency::id",
-      "hash": "35caa171f17990e38a2b1596f8993490"
-    },
-    {
-      "id": "handle:PackageDependency::kind",
-      "hash": "38cfc862ca398ec9e8def1f69a271ae3"
-    },
-    {
-      "id": "handle:PackageDependency::new",
-      "hash": "b9ab59309e5450b91a2f23ba6d758ae9"
-    },
-    {
-      "id": "handle:PackageDependency::order",
-      "hash": "35b7b3002b054ab4ce0ee237d43bd85a"
-    },
-    {
-      "id": "handle:PackageDependency::side",
-      "hash": "24a719cf18e83e477f299bdc138e71e2"
-    },
-    {
-      "id": "handle:PackageDependency::version",
-      "hash": "c34a4faff176bfb6215e6db10cf7fe24"
-    },
-    {
-      "id": "handle:PackageInfo::dependencies",
-      "hash": "fcbc6ab83cecd9899b9ae17f4ffd598a"
-    },
-    {
-      "id": "handle:PackageInfo::id",
-      "hash": "2dd6b565e669281e337dc6181b9452b7"
-    },
-    {
-      "id": "handle:PackageInfo::kind",
-      "hash": "9b176aaa14878c73545f17c5a0d43bb4"
-    },
-    {
-      "id": "handle:PackageInfo::name",
-      "hash": "05c9c02a875f1fe376f5bc6619d7d952"
-    },
-    {
-      "id": "handle:PackageInfo::new",
-      "hash": "645e53ac4bd111e3c873fa2286a5a0d4"
-    },
-    {
-      "id": "handle:PackageInfo::runtime",
-      "hash": "04ee2cb7927930c38745df758a9b7931"
-    },
-    {
-      "id": "handle:PackageInfo::side",
-      "hash": "80e0223f03cfa2718652daba01f357aa"
-    },
-    {
-      "id": "handle:PackageInfo::version",
-      "hash": "8e732fb63b28e261540861130d5c3f15"
     },
     {
       "id": "handle:PlayerRef::address",
@@ -639,10 +575,6 @@
       "hash": "d4ca78e408139bebcc466ca6b80375c0"
     },
     {
-      "id": "handle:RecipeBookTypeKey::as_str",
-      "hash": "c5ec2b43a4f2be4040d8e5c6317f1c4b"
-    },
-    {
       "id": "handle:RegistrationContext::dist",
       "hash": "bd5485453999cae4c350e12e13664923"
     },
@@ -655,16 +587,8 @@
       "hash": "5b614b5825f5d5b4937cb4f3f11c6468"
     },
     {
-      "id": "handle:RegistrationContext::mods",
-      "hash": "0018ba4837ba9b393717669f74913057"
-    },
-    {
       "id": "handle:RegistrationContext::progress",
       "hash": "a0d63499a1b0c13e27e363641ed2bff8"
-    },
-    {
-      "id": "handle:RegistrationContext::registry",
-      "hash": "e1b1639d918d8fa4ca2645741306e6c9"
     },
     {
       "id": "handle:RegistrationContext::setting",
@@ -693,6 +617,10 @@
     {
       "id": "handle:SettingSpec::store",
       "hash": "f76f04c631e985b1863bc21c6442ec6f"
+    },
+    {
+      "id": "handle:SettingSpec::text",
+      "hash": "f7bb19eca2fc61b91f7efc86264f9143"
     },
     {
       "id": "handle:SettingSpec::toggle",
@@ -1165,6 +1093,10 @@
     {
       "id": "hook:zoom",
       "hash": "eb2c1a6abd4f84b72fca4b77f8191bea"
+    },
+    {
+      "id": "macro:extension",
+      "hash": "dd5820eaf44c3c9cddcad4d85933fca4"
     },
     {
       "id": "macro:horizon_mod",
@@ -1646,15 +1578,6 @@
       ]
     },
     {
-      "id": "method:prelude::ConfigHost::mods",
-      "hash": "95b9e44619ac453832c52e273dc1de9e",
-      "reached_from": [
-        "trait:ClientHost",
-        "trait:Host",
-        "trait:ServerHost"
-      ]
-    },
-    {
       "id": "method:prelude::ConfigHost::on",
       "hash": "9e09d30ede7791be2d4aee31f5d9a57f",
       "reached_from": [
@@ -2114,21 +2037,6 @@
       "hash": "72087c0b48073c6e5f8318475287e159"
     },
     {
-      "id": "type:BiomeId",
-      "hash": "4ea2ff897957788f427a70b5ebcd6910",
-      "impls": [
-        "Clone",
-        "Copy",
-        "Debug",
-        "Eq",
-        "Hash",
-        "Ord",
-        "PartialEq",
-        "PartialOrd"
-      ],
-      "built": "none"
-    },
-    {
       "id": "type:BiomeProperties",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "impls": [
@@ -2233,10 +2141,6 @@
       "built": "none"
     },
     {
-      "id": "type:BlockProperties.light",
-      "hash": "db1c2efb8d6650004fe37b34ff21fd0a"
-    },
-    {
       "id": "type:BlockProperties.map_color",
       "hash": "db1c2efb8d6650004fe37b34ff21fd0a"
     },
@@ -2306,12 +2210,7 @@
         "PartialEq",
         "PartialOrd"
       ],
-      "built": "full",
-      "fields_hash": "b093899116f242df4bfb5dfe90e83c5e",
-      "fields": [
-        "0"
-      ],
-      "built_at": "src/minimap_container_tests.rs:399"
+      "built": "none"
     },
     {
       "id": "type:BlockStateId.0",
@@ -2921,35 +2820,6 @@
       "built": "none"
     },
     {
-      "id": "type:DependencyKind",
-      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
-      "impls": [
-        "Clone",
-        "Copy",
-        "Debug",
-        "Eq",
-        "PartialEq"
-      ]
-    },
-    {
-      "id": "type:DependencyOrder",
-      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
-      "impls": [
-        "Clone",
-        "Copy",
-        "Debug",
-        "Default",
-        "Deserialize",
-        "Eq",
-        "PartialEq",
-        "Serialize"
-      ]
-    },
-    {
-      "id": "type:DependencyOrder.None",
-      "hash": "a9e5fe0132d866176a7210c87554deb8"
-    },
-    {
       "id": "type:DimensionKey",
       "hash": "4ea2ff897957788f427a70b5ebcd6910",
       "impls": [
@@ -3394,6 +3264,7 @@
         "Debug",
         "Drop",
         "Eq",
+        "From<ModPlace>",
         "PartialEq"
       ]
     },
@@ -3532,14 +3403,6 @@
         "Eq",
         "Hash",
         "PartialEq"
-      ],
-      "built": "none"
-    },
-    {
-      "id": "type:LoadedMods",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "impls": [
-        "Clone"
       ],
       "built": "none"
     },
@@ -3764,47 +3627,6 @@
       "hash": "589c3d753ae0ddfe488aff76ae123f44"
     },
     {
-      "id": "type:PackageDependency",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "impls": [
-        "Clone",
-        "Debug",
-        "Eq",
-        "PartialEq"
-      ],
-      "built": "none"
-    },
-    {
-      "id": "type:PackageInfo",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "impls": [
-        "Clone"
-      ],
-      "built": "none"
-    },
-    {
-      "id": "type:PackageKind",
-      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
-      "impls": [
-        "Clone",
-        "Copy",
-        "Debug",
-        "Eq",
-        "PartialEq"
-      ]
-    },
-    {
-      "id": "type:PackageRuntime",
-      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
-      "impls": [
-        "Clone",
-        "Copy",
-        "Debug",
-        "Eq",
-        "PartialEq"
-      ]
-    },
-    {
       "id": "type:PlayerChatInfo",
       "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
       "impls": [
@@ -3886,18 +3708,6 @@
         "Debug",
         "PartialEq"
       ]
-    },
-    {
-      "id": "type:RecipeBookTypeKey",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "impls": [
-        "Clone",
-        "Debug",
-        "Eq",
-        "Hash",
-        "PartialEq"
-      ],
-      "built": "none"
     },
     {
       "id": "type:RegisterClientCommandsEvent",
@@ -4022,46 +3832,6 @@
     {
       "id": "type:RotateEvent.state",
       "hash": "6bc00c4ad3497578c95f094606023715"
-    },
-    {
-      "id": "type:Screen",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "impls": [
-        "Clone",
-        "Debug",
-        "Default",
-        "PartialEq"
-      ],
-      "built": "full",
-      "fields_hash": "609475aa26ea770e3736db523a68794f",
-      "fields": [
-        "width",
-        "height",
-        "slots",
-        "inventory_y",
-        "inventory_x",
-        "armor_x",
-        "armor_y",
-        "offhand_x",
-        "offhand_y",
-        "own_labels",
-        "own_background",
-        "recipe_book",
-        "recipe_book_toggle"
-      ],
-      "built_at": "src/minimap_container_tests.rs:399"
-    },
-    {
-      "id": "type:Screen.height",
-      "hash": "824d50deae9164ab2fa629f9dc446362"
-    },
-    {
-      "id": "type:Screen.slots",
-      "hash": "52fe5c9ec7c75e0251bda8b81d34c7dc"
-    },
-    {
-      "id": "type:Screen.width",
-      "hash": "824d50deae9164ab2fa629f9dc446362"
     },
     {
       "id": "type:ScreenCharTypedPreEvent",
@@ -4232,21 +4002,6 @@
       "hash": "2893d7f850f92a341c0011e5a835698c"
     },
     {
-      "id": "type:ScreenSlot",
-      "hash": "af9ca6ca069faa7a811f2bd91230fdc1",
-      "impls": [
-        "Clone",
-        "Debug",
-        "Default",
-        "PartialEq"
-      ],
-      "built": "none"
-    },
-    {
-      "id": "type:ScreenSlot.position",
-      "hash": "fb4caedca6a8a2119a4d1c7a4a55bb20"
-    },
-    {
       "id": "type:ScreenView",
       "hash": "b85c928b116ba7e2e6348f4381fa8060",
       "impls": [
@@ -4354,10 +4109,6 @@
       ]
     },
     {
-      "id": "type:SettingKind.Range",
-      "hash": "7bb3e49d2c116b1a028cd76df931cd0f"
-    },
-    {
       "id": "type:SettingKind.Toggle",
       "hash": "72977344a2de077ceeb23974d4629f42"
     },
@@ -4394,10 +4145,6 @@
       ]
     },
     {
-      "id": "type:SettingValue.Range",
-      "hash": "2d3d389dbfd51c0b54c5591ca4852a18"
-    },
-    {
       "id": "type:SettingValue.Toggle",
       "hash": "35d0c7b2b1f9a295131d04ef95b8b416"
     },
@@ -4421,20 +4168,6 @@
     {
       "id": "type:ShapeEntityKind.Player",
       "hash": "7fc0fbb2a06a2fea69db30bd39682742"
-    },
-    {
-      "id": "type:Side",
-      "hash": "6fa6b9ef5c0ec4cda16800c710d41145",
-      "impls": [
-        "Clone",
-        "Copy",
-        "Debug",
-        "Default",
-        "Deserialize",
-        "Eq",
-        "PartialEq",
-        "Serialize"
-      ]
     },
     {
       "id": "type:SpriteRef",
