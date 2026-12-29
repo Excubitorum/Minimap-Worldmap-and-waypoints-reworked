@@ -142,6 +142,7 @@ macro_rules! define_tests {
                     icon: runtime::WaypointIcon::Letter,
                     biome: None,
                     show_3d: true,
+                    temporary: false,
                 });
                 state.waypoint_selected = Some(0);
                 let zoom = state.camera.zoom;

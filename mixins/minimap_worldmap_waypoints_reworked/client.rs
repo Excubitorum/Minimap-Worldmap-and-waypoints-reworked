@@ -6694,6 +6694,7 @@ fn finish_preview_form(controller: &runtime::Controller, preview: &mut CachePrev
                         icon: runtime::WaypointIcon::Letter,
                         biome,
                         show_3d: true,
+                        temporary: false,
                     })
                 } else {
                     false
@@ -8332,6 +8333,7 @@ fn save_name(host: &dyn mod_api::ClientHost, controller: &runtime::Controller, s
             icon: runtime::WaypointIcon::Letter,
             biome,
             show_3d: true,
+            temporary: false,
         });
         state.notice = Some((
             if saved {

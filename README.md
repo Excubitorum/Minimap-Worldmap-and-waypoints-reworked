@@ -380,7 +380,8 @@ language in its language settings. Saved waypoint names are preserved as entered
   line below. Over water or lava, Y is the liquid surface and the bottom Y of
   the column is shown in parentheses, both there and in the point menu.
 - Right-click the world map for a menu at the pointed-at block: **Copy
-  coordinates**, **Create waypoint** (the name prompt opens next) and, when the
+  coordinates**, **Create waypoint** (the name prompt opens next), **Create
+  temporary waypoint** (kept only until the game closes, never saved) and, when the
   client knows the player may run `/tp`, **Teleport here**. The teleport
   entry is hidden without game-master permission (vanilla level 2 or higher).
   Teleporting to another selected dimension uses `/execute in … run tp`.

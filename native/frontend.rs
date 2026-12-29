@@ -102,6 +102,7 @@ enum MenuAction {
     Copy,
     Share,
     Waypoint,
+    TemporaryWaypoint,
     Edit,
     Delete,
     Toggle3d,
@@ -130,6 +131,8 @@ struct NameForm {
     z: i32,
     biome: Option<String>,
     rename: Option<(Dimension, i32, i32)>,
+    /// The new point is kept only until the game closes.
+    temporary: bool,
 }
 
 enum PreviewForm {
@@ -2958,12 +2961,18 @@ fn draw_waypoints_screen(
             draw.text(&lbl, [biome_x + 20.0, row[1] + 3.0], 0xff8fcf86, true);
         }
         let _ = appearance::dimension_icon(draw, wp.dimension, [row[0] + 6.0, row[1] + 22.0]);
-        draw.text(
-            &format!("{}  {} {} {}", wp.dimension.label(), wp.x, wp.y, wp.z),
-            [row[0] + 26.0, row[1] + 25.0],
-            INFO_MUTED,
-            true,
-        );
+        let mut place = format!("{}  {} {} {}", wp.dimension.label(), wp.x, wp.y, wp.z);
+        if wp.temporary {
+            place.push_str("  · ");
+            place.push_str(tr(
+                "Temporary",
+                "Временный",
+                "Temporaire",
+                "Temporal",
+                "Temporär",
+            ));
+        }
+        draw.text(&place, [row[0] + 26.0, row[1] + 25.0], INFO_MUTED, true);
         let toggle = waypoint_3d_rect(row);
         button_background(draw, toggle, true, wp.show_3d || inside(mouse, toggle));
         paint_icon(
@@ -3040,6 +3049,14 @@ fn draw_name_panel(draw: &mut dyn DrawContext, form: &NameForm, mouse: [f32; 2])
             "Modifier le repère",
             "Editar marcador",
             "Wegpunkt bearbeiten",
+        )
+    } else if form.temporary {
+        tr(
+            "Temporary waypoint name",
+            "Название временного вейпоинта",
+            "Nom du repère temporaire",
+            "Nombre del marcador temporal",
+            "Name des temporären Wegpunkts",
         )
     } else {
         tr(
@@ -3783,7 +3800,8 @@ fn handle_menu_click(
             continue;
         }
         st.menu = None;
-        match *action {
+        let action = *action;
+        match action {
             MenuAction::Information => {
                 st.info = Some(menu);
                 st.info_scroll = ListScroll::default();
@@ -3821,7 +3839,7 @@ fn handle_menu_click(
                     scroll: ListScroll::default(),
                 });
             }
-            MenuAction::Waypoint => {
+            MenuAction::Waypoint | MenuAction::TemporaryWaypoint => {
                 st.mode = Mode::Name;
                 st.name_form = Some(NameForm {
                     text: String::new(),
@@ -3833,6 +3851,7 @@ fn handle_menu_click(
                     z: menu.block[1],
                     biome: None,
                     rename: None,
+                    temporary: matches!(action, MenuAction::TemporaryWaypoint),
                 });
                 runtime::set_text_input(true);
             }
@@ -3855,6 +3874,7 @@ fn handle_menu_click(
                         z: wp.z,
                         biome: wp.biome.clone(),
                         rename: Some((wp.dimension, wp.x, wp.z)),
+                        temporary: wp.temporary,
                     });
                     runtime::set_text_input(true);
                 }
@@ -3941,6 +3961,7 @@ fn waypoints_press(
             z,
             biome,
             rename: None,
+            temporary: false,
         });
         runtime::set_text_input(true);
         return;
@@ -3986,6 +4007,7 @@ fn waypoints_press(
             z: wp.z,
             biome: wp.biome,
             rename: Some((wp.dimension, wp.x, wp.z)),
+            temporary: wp.temporary,
         });
         runtime::set_text_input(true);
     } else if inside(mouse, delete) {
@@ -4062,6 +4084,7 @@ fn save_name_form(controller: &runtime::Controller, st: &mut State) {
                 icon: WaypointIcon::Letter,
                 biome: form.biome,
                 show_3d: true,
+                temporary: form.temporary,
             });
         }
         reload_waypoints(controller, st);
@@ -4648,6 +4671,16 @@ fn menu_items(menu: Menu, preview: bool) -> Vec<(&'static str, MenuAction)> {
         if !preview {
             items.push((
                 tr(
+                    "Create temporary waypoint",
+                    "Создать временный вейпоинт",
+                    "Créer un repère temporaire",
+                    "Crear marcador temporal",
+                    "Temporären Wegpunkt erstellen",
+                ),
+                MenuAction::TemporaryWaypoint,
+            ));
+            items.push((
+                tr(
                     "Teleport here",
                     "Телепортироваться сюда",
                     "Téléporter ici",
@@ -4665,7 +4698,7 @@ fn action_icon(action: MenuAction) -> ButtonIcon {
     match action {
         MenuAction::Information => ButtonIcon::Info,
         MenuAction::Copy | MenuAction::Share => ButtonIcon::Copy,
-        MenuAction::Waypoint => ButtonIcon::Add,
+        MenuAction::Waypoint | MenuAction::TemporaryWaypoint => ButtonIcon::Add,
         MenuAction::Edit => ButtonIcon::Edit,
         MenuAction::Delete => ButtonIcon::Delete,
         MenuAction::Toggle3d => ButtonIcon::Toggle,
@@ -7003,6 +7036,7 @@ mod tests {
             icon: WaypointIcon::Letter,
             biome: None,
             show_3d: true,
+            temporary: false,
         };
         let rect = [0.0, 0.0, 800.0, 400.0];
         let view = View {

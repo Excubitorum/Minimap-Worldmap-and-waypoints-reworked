@@ -1,5 +1,15 @@
 # Validation
 
+## Unreleased — Temporary waypoints
+
+Windows 11, signed Horizon Nightly `nightly-2026-12-28-a397cae`, SDK Rust `1.99.1`.
+
+- `cargo test --workspace` — 165 passed, 3 failed; SDK crate `cargo test --lib` — 196 passed, 3 failed. The three cache-lock tests that fail are `catalog_pages_include_all_local_server_and_legacy_files`, `processes_busy_crash_release_and_independent_worlds` and `manager_rebuild_refuses_busy_missing_and_mismatched_files` (os error 33 on Windows).
+- `ram_only_eviction_preserves_rendered_overviews_without_black_holes` and `shutdown_retries_unsaved_preferences_after_a_transient_error` fail now and then on Windows, with and without the temporary waypoints.
+- The launcher build and pure-SDK audit passed for a package that also has the other two changes developed alongside, not for this change alone.
+- `rustfmt` and `clippy` were not run: the launcher's toolchain does not include them.
+- Not tested in game: creating a temporary waypoint from the menu.
+
 ## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul
 
 Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`
