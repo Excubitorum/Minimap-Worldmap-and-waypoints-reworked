@@ -1,5 +1,28 @@
 # Validation
 
+## Unreleased — Xaero-compatible waypoint sharing
+
+Windows 11, signed Horizon Nightly `nightly-2026-12-20-c666da0`, SDK Rust `1.99.1`.
+The message format was checked against `WaypointSharingHandler` in Xaero's
+Minimap 26.1.0 (NeoForge 1.21.1).
+
+- `rustfmt --check`, `cargo clippy … -D warnings` — passed.
+- `cargo test --workspace` — 164 passed, 3 failed; SDK crate `cargo test --lib` — 194 passed, 3 failed. The same three cache-lock tests fail without this change on Windows (os error 33).
+- `tools/horizon.py check` (with a short launcher home for MAX_PATH) and `tools/test_stage.py` — passed.
+- `tools/test_template.py` — passed up to the installer step, where Python did not get a usable `bash` (exit 127); `install-horizon.sh` run by hand from an LF checkout installed the package.
+- `native/uses.json` was not regenerated.
+- Not tested in game: sharing in either direction with a running Xaero client.
+
+### Readable chat line for shared waypoints
+
+Windows 11, signed Horizon Nightly `nightly-2026-12-28-a397cae`, SDK Rust `1.99.1`.
+
+- `tools/horizon.py check` (short launcher home outside `target/` for MAX_PATH) — native build and pure-SDK audit passed for a package that also has the Nether coordinate and temporary waypoint changes.
+- `cargo test --workspace` — 167 passed, 3 failed; SDK crate `cargo test --lib` — 202 passed, 3 failed. The failures are the three Windows cache-lock tests named above. `ram_only_eviction_preserves_rendered_overviews_without_black_holes` fails now and then on Windows, also without this change.
+- `tools/test_stage.py` — passed. `tools/test_template.py` stopped at its package check because `cargo-horizon-mod` is not installed here.
+- `rustfmt` and `clippy` were not run: the launcher's toolchain does not include them.
+- Not tested in game: the line on a real server.
+
 ## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul
 
 Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`

@@ -3808,15 +3808,17 @@ fn handle_menu_click(
                 ));
             }
             MenuAction::Share => {
-                let text = format!(
-                    "X {} Y {} Z {} ({})",
-                    menu.block[0],
-                    menu.height.unwrap_or(64),
-                    menu.block[1],
-                    menu.dimension.label()
-                );
+                // Sent as a waypoint, so the recipient can add it to a map.
+                let shared = SharedWaypoint {
+                    dimension: menu.dimension,
+                    x: menu.block[0],
+                    y: menu.height,
+                    z: menu.block[1],
+                    color: runtime::DEFAULT_WAYPOINT_COLOR,
+                    name: Waypoint::clean_name(""),
+                };
                 st.share = Some(ShareDialog {
-                    message: text,
+                    message: shared.encode(),
                     players: sharing::recipients(host),
                     scroll: ListScroll::default(),
                 });

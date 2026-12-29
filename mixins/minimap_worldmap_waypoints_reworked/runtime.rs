@@ -2597,16 +2597,37 @@ pub struct Waypoint {
     pub show_3d: bool,
 }
 
-/// Human-readable chat format for waypoints shared between clients.
+/// Chat format for waypoints shared between clients. Points are sent the way
+/// Xaero's Minimap shares them, so either mod can add the other's:
+/// `xaero-waypoint:name:symbol:x:y:z:colour:rotation:yaw:destination`.
+/// The `[MWP1 …]` messages of earlier versions of this mod are still read.
 pub mod waypoint_chat {
-    use super::{Dimension, Waypoint};
+    use super::{Dimension, MAX_WAYPOINT_NAME, Waypoint};
+    use std::ops::Range;
 
-    const PREFIX: &str = "[MWP1 ";
+    const LEGACY_PREFIX: &str = "[MWP1 ";
+    /// The second spelling is from old versions of Xaero's Minimap.
+    const PREFIXES: [&str; 2] = ["xaero-waypoint:", "xaero_waypoint:"];
+    /// Leaves room for `/msg <16 characters> ` in a 256-character chat line.
+    const MAX_MESSAGE: usize = 230;
+    /// What a height reads as when the sender did not include one.
+    const UNKNOWN_HEIGHT: i32 = 64;
+
+    /// Xaero's sixteen colours by index. The eight this mod offers stand in
+    /// for their nearest counterpart, so they survive a round trip. Black is
+    /// not quite zero, which would mean "no colour stored".
+    const COLORS: [u32; 16] = [
+        0x101010, 0x0000aa, 0x00aa00, 0x00aaaa, 0xaa0000, 0xaa00aa, 0xff9f43, 0xaaaaaa, 0x555555,
+        0x5aa9ff, 0x6bd66b, 0x4dd0e1, 0xff6b6b, 0xc78cff, 0xffd24a, 0xf2f2f2,
+    ];
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct SharedWaypoint {
         pub dimension: Dimension,
-        pub at: [i32; 3],
+        pub x: i32,
+        /// `None` when the sender's map does not know the height.
+        pub y: Option<i32>,
+        pub z: i32,
         pub color: u32,
         pub name: String,
     }
@@ -2615,28 +2636,120 @@ pub mod waypoint_chat {
         pub fn from_waypoint(waypoint: &Waypoint) -> Self {
             Self {
                 dimension: waypoint.dimension,
-                at: [waypoint.x, waypoint.y, waypoint.z],
+                x: waypoint.x,
+                y: Some(waypoint.y),
+                z: waypoint.z,
                 color: waypoint.color,
                 name: waypoint.name.clone(),
             }
         }
 
+        pub fn height(&self) -> i32 {
+            self.y.unwrap_or(UNKNOWN_HEIGHT)
+        }
+
         pub fn encode(&self) -> String {
-            let [x, y, z] = self.at;
-            let name = Waypoint::clean_name(&self.name)
-                .replace('%', "%25")
-                .replace(']', "%5D");
+            // The reader drops `§` codes and counts a name in UTF-16 units.
+            let mut name = Waypoint::clean_name(&self.name.replace('§', ""));
+            while name.encode_utf16().count() > MAX_WAYPOINT_NAME {
+                name.pop();
+            }
+            loop {
+                let message = self.message(&name);
+                if message.chars().count() <= MAX_MESSAGE || name.pop().is_none() {
+                    return message;
+                }
+            }
+        }
+
+        fn message(&self, name: &str) -> String {
+            let symbol = symbol(name);
+            let y = self.y.map_or_else(|| "~".to_owned(), |y| y.to_string());
+            let destination = match self.dimension {
+                Dimension::Player | Dimension::Overworld => "overworld",
+                Dimension::Nether => "the-nether",
+                Dimension::End => "the-end",
+            };
             format!(
-                "{PREFIX}{} {x} {y} {z} {:06x} | {name}]",
-                self.dimension.name(),
-                self.color & 0xffffff,
+                "{}{}:{}:{}:{y}:{}:{}:false:0:Internal-{destination}-waypoints",
+                PREFIXES[0],
+                escape(name),
+                escape(&symbol.to_string()),
+                self.x,
+                self.z,
+                color_index(self.color),
             )
         }
 
-        /// Read the first framed offer in the visible line, including vanilla
-        /// chat prefixes or private-message decoration around the body.
-        pub fn decode(line: &str) -> Option<Self> {
-            let (_, tail) = line.split_once(PREFIX)?;
+        /// The letter that stands for the waypoint on a map.
+        pub fn symbol(&self) -> char {
+            symbol(&self.name)
+        }
+
+        /// Where the text of the offer that `decode` reads is in `line`.
+        pub fn find(line: &str) -> Option<Range<usize>> {
+            if let Some((start, prefix)) = PREFIXES
+                .iter()
+                .find_map(|prefix| Some((line.find(prefix)?, prefix)))
+            {
+                // Names may contain spaces, so the end is only looked for in
+                // what follows the seventh separator: the yaw and destination.
+                let body = start + prefix.len();
+                let (yaw, _) = line[body..].match_indices(':').nth(6)?;
+                let tail = body + yaw + 1;
+                let end = line[tail..]
+                    .find(char::is_whitespace)
+                    .map_or(line.len(), |length| tail + length);
+                return Some(start..end);
+            }
+            let start = line.find(LEGACY_PREFIX)?;
+            Some(start..start + line[start..].find(']')? + 1)
+        }
+
+        /// Read the first offer in the visible line, including vanilla chat
+        /// prefixes or private-message decoration around the body. `current`
+        /// is the player's dimension, for offers that do not name one.
+        pub fn decode(line: &str, current: Dimension) -> Option<Self> {
+            let line = strip_formatting(line);
+            let shared = PREFIXES
+                .iter()
+                .find_map(|prefix| line.split_once(prefix))
+                .map_or_else(
+                    || Self::decode_legacy(&line),
+                    |(_, body)| Self::decode_xaero(body, current),
+                )?;
+            (shared.x.unsigned_abs() <= 30_000_000 && shared.z.unsigned_abs() <= 30_000_000)
+                .then_some(shared)
+        }
+
+        fn decode_xaero(body: &str, current: Dimension) -> Option<Self> {
+            let mut fields = body.split(':');
+            let name = unescape(fields.next()?);
+            let _symbol = fields.next()?;
+            let x = fields.next()?.parse().ok()?;
+            let y = match fields.next()? {
+                "~" => None,
+                y => Some(y.parse().ok()?),
+            };
+            let z = fields.next()?.parse().ok()?;
+            let color = fields.next()?.parse::<i32>().ok()?.max(0) as usize;
+            let _rotation = fields.next()?;
+            let _yaw = fields.next()?;
+            if name.trim().is_empty() || name.chars().any(char::is_control) {
+                return None;
+            }
+            Some(Self {
+                dimension: destination(fields.next(), current)?,
+                x,
+                y,
+                z,
+                color: COLORS[color % COLORS.len()],
+                name: Waypoint::clean_name(&name),
+            })
+        }
+
+        fn decode_legacy(line: &str) -> Option<Self> {
+            let (_, tail) = line.split_once(LEGACY_PREFIX)?;
             let (body, _) = tail.split_once(']')?;
             if body.len() > 245 || body.chars().any(char::is_control) {
                 return None;
@@ -2649,15 +2762,13 @@ pub mod waypoint_chat {
                 "end" => Dimension::End,
                 _ => return None,
             };
-            let x = fields.next()?.parse::<i32>().ok()?;
-            let y = fields.next()?.parse::<i32>().ok()?;
-            let z = fields.next()?.parse::<i32>().ok()?;
+            let x = fields.next()?.parse().ok()?;
+            let y = fields.next()?.parse().ok()?;
+            let z = fields.next()?.parse().ok()?;
             let color = fields.next()?;
             if color.len() != 6
                 || !color.bytes().all(|b| b.is_ascii_hexdigit())
                 || fields.next().is_some()
-                || x.unsigned_abs() > 30_000_000
-                || z.unsigned_abs() > 30_000_000
                 || name.trim().is_empty()
             {
                 return None;
@@ -2665,11 +2776,93 @@ pub mod waypoint_chat {
             let name = name.replace("%5D", "]").replace("%25", "%");
             Some(Self {
                 dimension,
-                at: [x, y, z],
+                x,
+                y: Some(y),
+                z,
                 color: u32::from_str_radix(color, 16).ok()?,
                 name: Waypoint::clean_name(&name),
             })
         }
+    }
+
+    /// The dimension a destination names: `Internal-the-nether-waypoints`,
+    /// with another last part for a server's sub-world, or none at all. A
+    /// dimension this mod has no map for gives `None`.
+    fn destination(field: Option<&str>, current: Dimension) -> Option<Dimension> {
+        let field = field
+            .and_then(|field| field.split_whitespace().next())
+            .unwrap_or("External");
+        if matches!(field, "External" | "Internal") {
+            return Some(current);
+        }
+        let path = field.strip_prefix("Internal-")?;
+        [
+            ("overworld", Dimension::Overworld),
+            ("the-nether", Dimension::Nether),
+            ("the_nether", Dimension::Nether),
+            ("the-end", Dimension::End),
+            ("the_end", Dimension::End),
+            ("dim%0", Dimension::Overworld),
+            ("dim%^min^1", Dimension::Nether),
+            ("dim%-1", Dimension::Nether),
+            ("dim%1", Dimension::End),
+        ]
+        .into_iter()
+        .find(|(name, _)| {
+            path.strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        })
+        .map(|(_, dimension)| dimension)
+    }
+
+    fn symbol(name: &str) -> char {
+        name.chars()
+            .find(|c| !c.is_whitespace())
+            .and_then(|c| c.to_uppercase().next())
+            .unwrap_or('W')
+    }
+
+    fn color_index(color: u32) -> usize {
+        let distance = |other: u32| -> i32 {
+            [16, 8, 0]
+                .into_iter()
+                .map(|shift| {
+                    let delta = ((color >> shift) & 255) as i32 - ((other >> shift) & 255) as i32;
+                    delta * delta
+                })
+                .sum()
+        };
+        (0..COLORS.len())
+            .min_by_key(|&index| distance(COLORS[index]))
+            .unwrap_or_default()
+    }
+
+    // Xaero keeps the separator and chat's Markdown characters out of a name.
+    fn escape(text: &str) -> String {
+        text.replace(':', "^col^")
+            .replace('-', "^min^")
+            .replace('_', "-")
+            .replace('*', "^ast^")
+    }
+
+    fn unescape(text: &str) -> String {
+        text.replace("^ast^", "*")
+            .replace('-', "_")
+            .replace("^min^", "-")
+            .replace("^col^", ":")
+    }
+
+    pub fn strip_formatting(line: &str) -> String {
+        let mut out = String::with_capacity(line.len());
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if c == '§' {
+                chars.next();
+            } else {
+                out.push(c);
+            }
+        }
+        out
     }
 
     pub fn valid_recipient(name: &str) -> bool {
@@ -2681,21 +2874,118 @@ pub mod waypoint_chat {
     mod tests {
         use super::*;
 
+        fn shared(dimension: Dimension, [x, y, z]: [i32; 3], name: &str) -> SharedWaypoint {
+            SharedWaypoint {
+                dimension,
+                x,
+                y: Some(y),
+                z,
+                color: palette()[2],
+                name: name.into(),
+            }
+        }
+
+        fn palette() -> [u32; 8] {
+            super::super::WAYPOINT_COLORS
+        }
+
+        fn decode(line: &str) -> Option<SharedWaypoint> {
+            SharedWaypoint::decode(line, Dimension::End)
+        }
+
         #[test]
         fn waypoint_round_trips_through_public_and_private_chat() {
-            let waypoint = SharedWaypoint {
-                dimension: Dimension::Nether,
-                at: [-123, 64, 45],
-                color: 0x123456,
-                name: "Баza ] %5D".into(),
-            };
-            let body = waypoint.encode();
-            for line in [
-                format!("<Alex> {body}"),
-                format!("Alex whispers to you: {body}"),
-            ] {
-                assert_eq!(SharedWaypoint::decode(&line), Some(waypoint.clone()));
+            for dimension in [Dimension::Overworld, Dimension::Nether, Dimension::End] {
+                for name in ["Баzа ] %5D", "a:b_c-d*e"] {
+                    let waypoint = shared(dimension, [-123, -5, 45], name);
+                    let body = waypoint.encode();
+                    for line in [
+                        format!("<Alex> {body}"),
+                        format!("Alex whispers to you: {body}"),
+                        format!("§7Alex§r: {body} "),
+                    ] {
+                        assert_eq!(decode(&line), Some(waypoint.clone()), "{line}");
+                    }
+                }
             }
+            for color in palette() {
+                let waypoint = SharedWaypoint {
+                    color,
+                    y: None,
+                    ..shared(Dimension::Overworld, [1, 0, 2], "Colour")
+                };
+                assert_eq!(decode(&waypoint.encode()), Some(waypoint));
+            }
+        }
+
+        #[test]
+        fn sent_waypoints_use_xaeros_format() {
+            assert_eq!(
+                shared(Dimension::Nether, [623, 70, -261], "my_base-1").encode(),
+                "xaero-waypoint:my-base^min^1:M:623:70:-261:10:false:0:Internal-the-nether-waypoints"
+            );
+            // The longest names still fit into a private message.
+            for name in ["*".repeat(32), "😀".repeat(32)] {
+                let message =
+                    shared(Dimension::Nether, [-30_000_000, -64, -30_000_000], &name).encode();
+                assert!(message.chars().count() <= MAX_MESSAGE);
+                let name = decode(&message).unwrap().name;
+                assert!((1..=32).contains(&name.encode_utf16().count()));
+            }
+        }
+
+        #[test]
+        fn the_text_of_an_offer_is_found_in_its_line() {
+            for body in [
+                "xaero-waypoint:My Base:M:1:2:3:0:false:0:Internal-overworld-waypoints",
+                "xaero_waypoint:Home:H:1:~:3:0:false:0",
+                "[MWP1 overworld 1 2 3 ffffff | Old base]",
+            ] {
+                for (before, after) in [("", ""), ("[※] Alex» ", " (edited)")] {
+                    let line = format!("{before}{body}{after}");
+                    let range = SharedWaypoint::find(&line).unwrap();
+                    assert_eq!(&line[range], body);
+                }
+            }
+            for line in ["hello", "xaero-waypoint:Home:H:1:2", "[MWP1 overworld"] {
+                assert_eq!(SharedWaypoint::find(line), None, "{line}");
+            }
+        }
+
+        #[test]
+        fn xaeros_waypoints_are_read() {
+            let point = decode(
+                "[*] Excubitores» xaero-waypoint:Waypoint:X:623:~:-261:10:false:0:Internal-the-nether",
+            )
+            .unwrap();
+            assert_eq!(point.dimension, Dimension::Nether);
+            assert_eq!((point.x, point.y, point.z), (623, None, -261));
+            assert_eq!(point.height(), 64);
+            assert_eq!(point.color, palette()[2]);
+            for (tail, dimension) in [
+                (":Internal-overworld-waypoints", Some(Dimension::Overworld)),
+                (":Internal-the-end-mw$default", Some(Dimension::End)),
+                (":Internal-dim%^min^1-waypoints", Some(Dimension::Nether)),
+                (":Internal-dim%twilight$forest-waypoints", None),
+                (":Internal-overworldly-waypoints", None),
+                (":External", Some(Dimension::Nether)),
+                ("", Some(Dimension::Nether)),
+            ] {
+                let line = format!("xaero_waypoint:Home:H:1:2:3:0:false:0{tail}");
+                let point = SharedWaypoint::decode(&line, Dimension::Nether);
+                assert_eq!(point.map(|point| point.dimension), dimension, "{line}");
+            }
+        }
+
+        #[test]
+        fn messages_of_earlier_versions_are_read() {
+            assert_eq!(
+                decode("<Alex> [MWP1 nether -123 64 45 123456 | Base %5D %255D]"),
+                Some(SharedWaypoint {
+                    color: 0x123456,
+                    ..shared(Dimension::Nether, [-123, 64, 45], "Base ] %5D")
+                })
+            );
         }
 
         #[test]
@@ -2706,8 +2996,12 @@ pub mod waypoint_chat {
                 "[MWP1 end 1 2 3 zzzzzz | Name]",
                 "[MWP1 end 1 2 3 abcdef | Name",
                 "[MWP1 end 1 2 3 abcdef | ]",
+                "xaero-waypoint:Home:H:30000001:2:3:0:false:0:Internal-overworld-waypoints",
+                "xaero-waypoint:Home:H:1:high:3:0:false:0:Internal-overworld-waypoints",
+                "xaero-waypoint: :H:1:2:3:0:false:0:Internal-overworld-waypoints",
+                "xaero-waypoint:Home:H:1:2:3",
             ] {
-                assert!(SharedWaypoint::decode(line).is_none(), "{line}");
+                assert!(decode(line).is_none(), "{line}");
             }
             assert!(valid_recipient("Alex_42"));
             for name in ["", "@a", "Alex hi", "Alex\n/say hi"] {
