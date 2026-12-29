@@ -67,6 +67,11 @@ macro_rules! define_tests {
                 minimap::apply(&mut settings, 10);
                 assert_eq!(Settings::decode(&settings.encode()), settings);
                 assert!(coordinate_lines(settings, Dimension::Overworld, [0.0; 3]).is_empty());
+                // The Nether's own line stays while the player is there.
+                assert_eq!(
+                    coordinate_lines(settings, Dimension::Nether, [8.0, 70.0, -3.0]),
+                    [format!("{}: 8 70 -3", Dimension::Nether.label())]
+                );
                 let mask = minimap::apply(&mut edited, 6);
                 minimap::merge(&mut settings, edited, mask);
                 assert!(settings.overworld_coordinates && settings.nether_coordinates);

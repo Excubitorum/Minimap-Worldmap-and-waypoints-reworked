@@ -2327,10 +2327,15 @@ pub fn portal_coordinates(from: Dimension, to: Dimension, at: [f64; 3]) -> Optio
     Some([x.floor() as i64, at[1].floor() as i64, z.floor() as i64])
 }
 
+/// The coordinate lines the player chose. In the Nether its own line is always
+/// there: with only the converted one, nothing would say where the player is.
 pub fn coordinate_lines(settings: Settings, dimension: Dimension, at: [f64; 3]) -> Vec<String> {
     [
         (settings.overworld_coordinates, Dimension::Overworld),
-        (settings.nether_coordinates, Dimension::Nether),
+        (
+            settings.nether_coordinates || dimension == Dimension::Nether,
+            Dimension::Nether,
+        ),
     ]
     .into_iter()
     .filter(|(enabled, _)| *enabled)
