@@ -23,7 +23,7 @@ use crate::{
 };
 use flate2::read::{GzDecoder, ZlibDecoder};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -40,7 +40,8 @@ const SECTOR_BYTES: usize = 4096;
 const MAX_CHUNK_COMPRESSED: usize = 4 * 1024 * 1024;
 const MAX_CHUNK_UNCOMPRESSED: usize = 16 * 1024 * 1024;
 const MAX_QUEUED_CHUNKS: usize = 256;
-const MAX_CACHED_HEADERS: usize = 32;
+const MAX_CACHED_HEADERS: usize = 256;
+const REGION_DIR_TTL: Duration = Duration::from_secs(5);
 const ABSENT_RECHECK_COOLDOWN: Duration = Duration::from_secs(10);
 const SUBMIT_COOLDOWN: Duration = Duration::from_secs(2);
 const MAX_SEEN_ENTRIES: usize = 32768;
@@ -444,6 +445,7 @@ pub struct LocalChunkLoader {
     active_workers: Arc<AtomicUsize>,
     last_scope: Option<(u64, PathBuf, Dimension, Layer, u64, SaveChunks)>,
     last_scan: Option<(Instant, Option<[i32; 4]>)>,
+    known_regions: Option<(PathBuf, Instant, HashSet<[i32; 2]>)>,
     backfill: Option<Backfill>,
 }
 
@@ -462,6 +464,7 @@ impl LocalChunkLoader {
             active_workers: Arc::new(AtomicUsize::new(0)),
             last_scope: None,
             last_scan: None,
+            known_regions: None,
             backfill: None,
         }
     }
@@ -474,6 +477,7 @@ impl LocalChunkLoader {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.last_scope = None;
         self.last_scan = None;
+        self.known_regions = None;
         self.backfill = None;
         let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         s.queue.clear();
@@ -615,23 +619,57 @@ impl LocalChunkLoader {
                 }
 
                 if let Some([min_cx, max_cx, min_cz, max_cz]) = visible_bounds {
-                    for cz in min_cz..=max_cz {
-                        for cx in min_cx..=max_cx {
-                            let chunk = [cx, cz];
-                            let key = (dimension, layer, chunk);
-                            if loaded.contains(&chunk)
-                                || maps.contains(dimension, layer, chunk)
-                                || s.in_flight.contains(&key)
-                                || s.submitted_until
-                                    .get(&key)
-                                    .is_some_and(|until| *until > now)
-                                || s.absent_until.get(&key).is_some_and(|until| *until > now)
-                            {
-                                continue;
-                            }
-                            candidates.push((distance2(chunk, focus_chunk), chunk));
-                        }
+                    let refresh_regions = self.known_regions.as_ref().is_none_or(|(dir, at, _)| {
+                        dir != &region_dir || now.duration_since(*at) >= REGION_DIR_TTL
+                    });
+                    if refresh_regions {
+                        let regions: HashSet<[i32; 2]> = std::fs::read_dir(&region_dir)
+                            .into_iter()
+                            .flatten()
+                            .flatten()
+                            .filter_map(|entry| region_coords(entry.file_name().to_str()?))
+                            .collect();
+                        self.known_regions = Some((region_dir.clone(), now, regions));
                     }
+                    let existing_regions = self.known_regions.as_ref().map(|(_, _, r)| r);
+                    // Acquire the residency lock ONCE for the entire viewport scan
+                    // instead of once per chunk (up to 37k lock/unlock pairs).
+                    maps.with_residency(|resident| {
+                        let min_rx = min_cx.div_euclid(32);
+                        let max_rx = max_cx.div_euclid(32);
+                        let min_rz = min_cz.div_euclid(32);
+                        let max_rz = max_cz.div_euclid(32);
+                        for rz in min_rz..=max_rz {
+                            let cz0 = (rz * 32).max(min_cz);
+                            let cz1 = (rz * 32 + 31).min(max_cz);
+                            for rx in min_rx..=max_rx {
+                                if existing_regions.is_some_and(|r| !r.contains(&[rx, rz])) {
+                                    continue;
+                                }
+                                let cx0 = (rx * 32).max(min_cx);
+                                let cx1 = (rx * 32 + 31).min(max_cx);
+                                for cz in cz0..=cz1 {
+                                    for cx in cx0..=cx1 {
+                                        let chunk = [cx, cz];
+                                        let key = (dimension, layer, chunk);
+                                        if loaded.contains(&chunk)
+                                            || resident.contains(&(dimension, layer, cx, cz))
+                                            || s.in_flight.contains(&key)
+                                            || s.submitted_until
+                                                .get(&key)
+                                                .is_some_and(|until| *until > now)
+                                            || s.absent_until
+                                                .get(&key)
+                                                .is_some_and(|until| *until > now)
+                                        {
+                                            continue;
+                                        }
+                                        candidates.push((distance2(chunk, focus_chunk), chunk));
+                                    }
+                                }
+                            }
+                        }
+                    });
                 }
                 if candidates.is_empty() {
                     let backfill = self
@@ -686,6 +724,9 @@ impl LocalChunkLoader {
                         }
                     }
                     let _guard = WorkerGuard(active_workers);
+                    // Reuse up to 4 open region file handles per worker thread so
+                    // decoding consecutive chunks in the same `.mca` avoids per-chunk open().
+                    let mut open_files: VecDeque<(PathBuf, File)> = VecDeque::with_capacity(4);
 
                     loop {
                         if generation.load(Ordering::Acquire) != my_gen {
@@ -746,7 +787,9 @@ impl LocalChunkLoader {
                         };
                         let tile = loc
                             .filter(|&entry| entry != 0)
-                            .and_then(|entry| read_single_chunk_bytes(&path, entry))
+                            .and_then(|entry| {
+                                read_single_chunk_bytes_cached(&mut open_files, &path, entry)
+                            })
                             .and_then(|raw| parse_chunk_nbt(&raw))
                             .filter(|nbt| item.policy.accepts(nbt.stage))
                             .and_then(|nbt| {
@@ -823,6 +866,34 @@ fn dimension_region_dir(save_dir: &Path, dimension: Dimension) -> Option<PathBuf
     }
 }
 
+/// Seek directly to one chunk's sectors inside `r.x.z.mca` using a small
+/// per-worker open-file LRU so batches in the same region reuse one FD.
+fn read_single_chunk_bytes_cached(
+    open_files: &mut VecDeque<(PathBuf, File)>,
+    path: &Path,
+    loc: u32,
+) -> Option<Vec<u8>> {
+    let sector_offset = (loc >> 8) as u64;
+    let sector_count = (loc & 0xff) as usize;
+    if sector_offset < 2 || sector_count == 0 {
+        return None;
+    }
+    let file = if let Some(pos) = open_files.iter().position(|(p, _)| p == path) {
+        let entry = open_files.remove(pos)?;
+        open_files.push_front(entry);
+        &mut open_files.front_mut()?.1
+    } else {
+        let opened = File::open(path).ok()?;
+        if open_files.len() >= 4 {
+            open_files.pop_back();
+        }
+        open_files.push_front((path.to_path_buf(), opened));
+        &mut open_files.front_mut()?.1
+    };
+    read_chunk_from_file(file, sector_offset)
+}
+
+#[cfg(test)]
 /// Seek directly to one chunk's sectors inside `r.x.z.mca` and decompress its NBT payload.
 fn read_single_chunk_bytes(path: &Path, loc: u32) -> Option<Vec<u8>> {
     let sector_offset = (loc >> 8) as u64;
@@ -831,6 +902,10 @@ fn read_single_chunk_bytes(path: &Path, loc: u32) -> Option<Vec<u8>> {
         return None;
     }
     let mut file = File::open(path).ok()?;
+    read_chunk_from_file(&mut file, sector_offset)
+}
+
+fn read_chunk_from_file(file: &mut File, sector_offset: u64) -> Option<Vec<u8>> {
     file.seek(SeekFrom::Start(sector_offset * SECTOR_BYTES as u64))
         .ok()?;
     let mut header = [0u8; 5];
@@ -1485,8 +1560,8 @@ mod tests {
             "expected green oak canopy, got #{r:02x}{g:02x}{b:02x}"
         );
         assert!(Arc::ptr_eq(
-            tile.biomes[0].as_ref().unwrap(),
-            tile.biomes[255].as_ref().unwrap()
+            tile.biomes.get(0).unwrap(),
+            tile.biomes.get(255).unwrap()
         ));
 
         let _ = std::fs::remove_dir_all(&dir);

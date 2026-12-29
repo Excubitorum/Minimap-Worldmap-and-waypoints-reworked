@@ -109,7 +109,7 @@ pub mod profiling {
 const SIZES: [u16; 7] = [64, 96, 128, 160, 192, 224, 256];
 
 /// Stable SDK keys and the historical preference field each key controls.
-pub const SDK_SETTING_ROWS: [(&str, usize); 29] = [
+pub const SDK_SETTING_ROWS: [(&str, usize); 31] = [
     ("enabled", 0),
     ("corner", 1),
     ("size", 2),
@@ -136,6 +136,8 @@ pub const SDK_SETTING_ROWS: [(&str, usize); 29] = [
     ("entity_hostile_color", 28),
     ("entity_neutral_color", 29),
     ("entity_passive_color", 30),
+    ("show_players", 32),
+    ("friend_display", 33),
     ("performance_panel", 24),
     ("render_borders", 25),
     ("far_terrain", 31),
@@ -1217,7 +1219,7 @@ pub mod minimap {
             }
         }
 
-        fn label(self) -> &'static str {
+        pub fn label(self) -> &'static str {
             match self {
                 Self::Classic => tr(
                     "Classic",
@@ -1251,7 +1253,7 @@ pub mod minimap {
             }
         }
 
-        fn label(self) -> &'static str {
+        pub fn label(self) -> &'static str {
             match self {
                 Self::Standard => tr("Standard", "Обычная", "Normale", "Normal", "Normal"),
                 Self::Spectral => tr(
@@ -1301,7 +1303,7 @@ pub mod minimap {
             }
         }
 
-        fn label(self) -> &'static str {
+        pub fn label(self) -> &'static str {
             match self {
                 Self::Wooden => tr("Wood", "Деревянное", "Bois", "Madera", "Holz"),
                 Self::Stone => tr("Stone", "Каменное", "Pierre", "Piedra", "Stein"),
@@ -1421,12 +1423,41 @@ pub mod minimap {
         pub entity_hostile_color: EntityColor,
         pub entity_neutral_color: EntityColor,
         pub entity_passive_color: EntityColor,
+        /// Show other players on the minimap and world map.
+        pub show_players: bool,
+        /// How players listed in the Friends list appear on the maps.
+        pub friend_display: FriendDisplay,
         /// Show the live RAM/VRAM budget and rendering performance overlay.
         pub performance_panel: bool,
         pub render_borders: bool,
         /// Fill the map past the explored chunks with Horizon's far terrain.
         /// Off, the map shows only chunks that were really seen or saved.
         pub far_terrain: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum FriendDisplay {
+        #[default]
+        Green,
+        Hidden,
+    }
+
+    impl FriendDisplay {
+        pub const ALL: [Self; 2] = [Self::Green, Self::Hidden];
+
+        pub fn name(self) -> &'static str {
+            match self {
+                Self::Green => "green",
+                Self::Hidden => "hidden",
+            }
+        }
+
+        pub fn label(self) -> &'static str {
+            match self {
+                Self::Green => tr("Green", "Зелёные", "Vert", "Verde", "Grün"),
+                Self::Hidden => tr("Hidden", "Скрыть", "Masqués", "Ocultos", "Ausblenden"),
+            }
+        }
     }
 
     impl Default for Settings {
@@ -1459,6 +1490,8 @@ pub mod minimap {
                 entity_hostile_color: EntityColor::Red,
                 entity_neutral_color: EntityColor::Yellow,
                 entity_passive_color: EntityColor::Green,
+                show_players: true,
+                friend_display: FriendDisplay::Green,
                 performance_panel: false,
                 render_borders: false,
                 far_terrain: true,
@@ -1612,6 +1645,15 @@ pub mod minimap {
                             value.entity_passive_color = color;
                         }
                     }
+                    "show_players" => {
+                        value.show_players = raw.parse().unwrap_or(value.show_players)
+                    }
+                    "friend_display" => {
+                        if let Some(mode) = FriendDisplay::ALL.into_iter().find(|m| m.name() == raw)
+                        {
+                            value.friend_display = mode;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1620,7 +1662,7 @@ pub mod minimap {
 
         pub fn encode(self) -> String {
             format!(
-                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\nrender_borders={}\nshow_entities={}\nentity_labels={}\nentity_hostile_color={}\nentity_neutral_color={}\nentity_passive_color={}\nfar_terrain={}\n",
+                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\nrender_borders={}\nshow_entities={}\nentity_labels={}\nentity_hostile_color={}\nentity_neutral_color={}\nentity_passive_color={}\nshow_players={}\nfriend_display={}\nfar_terrain={}\n",
                 self.enabled,
                 self.corner.name(),
                 self.size_px,
@@ -1650,6 +1692,8 @@ pub mod minimap {
                 self.entity_hostile_color.name(),
                 self.entity_neutral_color.name(),
                 self.entity_passive_color.name(),
+                self.show_players,
+                self.friend_display.name(),
                 self.far_terrain,
             )
         }
@@ -1657,7 +1701,7 @@ pub mod minimap {
         /// Ordered choices for the SDK settings page, relative to this mod's
         /// historical defaults. Actions and the RAM slider have no choices.
         pub fn options(button: usize) -> Vec<Self> {
-            if matches!(button, 6 | 18 | 19) || button > 31 {
+            if matches!(button, 6 | 18 | 19) || button > 33 {
                 return Vec::new();
             }
             let initial = Self::default();
@@ -1675,11 +1719,11 @@ pub mod minimap {
         }
 
         pub fn option_index(self, button: usize) -> Option<usize> {
-            if button >= 32 {
+            if button >= 64 {
                 return None;
             }
             let mut selected = Self::default();
-            selected.overlay(self, 1 << button);
+            selected.overlay(self, 1u64 << button);
             Self::options(button).iter().position(|v| *v == selected)
         }
 
@@ -1687,7 +1731,7 @@ pub mod minimap {
             let Some(selected) = Self::options(button).get(index).copied() else {
                 return false;
             };
-            self.overlay(selected, 1 << button);
+            self.overlay(selected, 1u64 << button);
             true
         }
 
@@ -1750,6 +1794,17 @@ pub mod minimap {
                         .into(),
                     );
                 }
+                32 => {
+                    return Some(
+                        if self.show_players {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
+                33 => return Some(self.friend_display.label().into()),
                 _ => {}
             }
             self.labels().get(button).map(|label| {
@@ -1761,7 +1816,7 @@ pub mod minimap {
         }
 
         // Returns the changed field mask. Unknown buttons are harmless.
-        fn click(&mut self, button: usize) -> u32 {
+        fn click(&mut self, button: usize) -> u64 {
             match button {
                 0 => self.enabled = !self.enabled,
                 1 => {
@@ -1777,7 +1832,7 @@ pub mod minimap {
                 5 => self.rotate_with_player = !self.rotate_with_player,
                 6 => {
                     *self = Self::default();
-                    return 0x7ffbf | (0xfff << 20);
+                    return 0x7ffbf_u64 | (0x3fff_u64 << 20);
                 }
                 7 => {
                     self.mini_dimension = super::cycle(self.mini_dimension, &super::Dimension::ALL)
@@ -1824,14 +1879,22 @@ pub mod minimap {
                         super::cycle(self.entity_passive_color, &EntityColor::ALL)
                 }
                 31 => self.far_terrain = !self.far_terrain,
+                32 => self.show_players = !self.show_players,
+                33 => self.friend_display = super::cycle(self.friend_display, &FriendDisplay::ALL),
                 _ => return 0,
             }
-            1 << button
+            1u64 << button
         }
 
         // Only locally edited fields override settings loaded asynchronously.
-        pub(super) fn overlay(&mut self, edited: Self, mask: u32) {
-            if mask & (1 << 31) != 0 {
+        pub(super) fn overlay(&mut self, edited: Self, mask: u64) {
+            if mask & (1u64 << 33) != 0 {
+                self.friend_display = edited.friend_display;
+            }
+            if mask & (1u64 << 32) != 0 {
+                self.show_players = edited.show_players;
+            }
+            if mask & (1u64 << 31) != 0 {
                 self.far_terrain = edited.far_terrain;
             }
             if mask & (1 << 30) != 0 {
@@ -2092,12 +2155,74 @@ pub mod minimap {
         }
     }
 
-    pub(super) fn apply(settings: &mut Settings, button: usize) -> u32 {
+    pub(super) fn apply(settings: &mut Settings, button: usize) -> u64 {
         settings.click(button)
     }
-    pub(super) fn merge(settings: &mut Settings, edited: Settings, mask: u32) {
+    pub(super) fn merge(settings: &mut Settings, edited: Settings, mask: u64) {
         settings.overlay(edited, mask);
     }
+}
+
+pub const MAX_FRIENDS: usize = 64;
+
+/// Strips legacy Minecraft `§x` formatting codes from a display name.
+pub fn strip_formatting_codes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '§' {
+            let _ = chars.next();
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Normalizes a friend nickname for storage (trimmed, stripped of control
+/// characters and formatting codes, bounded to 32 characters).
+pub fn normalize_friend_name(raw: &str) -> Option<String> {
+    let cleaned: String = strip_formatting_codes(raw)
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, ',' | '\n' | '\r' | '\t'))
+        .take(32)
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Case-insensitive friend membership check (Minecraft usernames are ASCII case-insensitive).
+pub fn is_friend_name(friends: &[String], name: &str) -> bool {
+    let cleaned = strip_formatting_codes(name);
+    let candidate = cleaned.trim();
+    if candidate.is_empty() {
+        return false;
+    }
+    friends
+        .iter()
+        .any(|friend| friend.eq_ignore_ascii_case(candidate))
+}
+
+fn push_friend(friends: &mut Vec<String>, raw: &str) -> bool {
+    let Some(name) = normalize_friend_name(raw) else {
+        return false;
+    };
+    if friends.len() >= MAX_FRIENDS || is_friend_name(friends, &name) {
+        return false;
+    }
+    friends.push(name);
+    true
+}
+
+fn decode_friends(text: &str) -> Vec<String> {
+    let mut friends = Vec::new();
+    for line in text.lines() {
+        if let Some(raw) = line.trim().strip_prefix("friend=") {
+            push_friend(&mut friends, raw);
+        }
+    }
+    friends
 }
 
 use minimap::Settings;
@@ -2854,8 +2979,9 @@ pub fn death_waypoint_reached(player: [f64; 3], waypoint: &Waypoint) -> bool {
 struct State {
     settings: Settings,
     waypoints: Vec<Waypoint>,
+    friends: Vec<String>,
     loaded: bool,
-    touched: u32,
+    touched: u64,
     revision: u64,
     error: Option<String>,
 }
@@ -2996,14 +3122,14 @@ impl Controller {
         let Some(mut selected) = minimap::Settings::options(button).get(index).copied() else {
             return false;
         };
-        let mut mask = 1 << button;
+        let mut mask = 1u64 << button;
         if let Some(kind) = match (activate_variant, button) {
             (true, 22) => Some(minimap::PlayerMarkerKind::Arrow),
             (true, 23) => Some(minimap::PlayerMarkerKind::Spear),
             _ => None,
         } {
             selected.player_marker = kind;
-            mask |= 1 << 21;
+            mask |= 1u64 << 21;
         }
         let notify = self.notify.lock().unwrap_or_else(|e| e.into_inner());
         let Some(notify) = notify.as_ref() else {
@@ -3056,6 +3182,46 @@ impl Controller {
         state.revision += 1;
         drop(state);
         let _ = notify.try_send(());
+    }
+
+    pub fn friends(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .friends
+            .clone()
+    }
+
+    pub fn add_friend(&self, raw: &str) -> bool {
+        let notify = self.notify.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !push_friend(&mut state.friends, raw) {
+            return false;
+        }
+        state.revision += 1;
+        drop(state);
+        if let Some(notify) = notify.as_ref() {
+            let _ = notify.try_send(());
+        }
+        true
+    }
+
+    pub fn remove_friend(&self, raw: &str) -> bool {
+        let notify = self.notify.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let before = state.friends.len();
+        state
+            .friends
+            .retain(|friend| !friend.eq_ignore_ascii_case(raw.trim()));
+        if state.friends.len() == before {
+            return false;
+        }
+        state.revision += 1;
+        drop(state);
+        if let Some(notify) = notify.as_ref() {
+            let _ = notify.try_send(());
+        }
+        true
     }
 
     pub fn waypoints(&self, world: &str) -> Vec<Waypoint> {
@@ -3302,17 +3468,22 @@ fn settings_worker(directory: &Path, shared: &Mutex<State>, rx: mpsc::Receiver<(
     {
         let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
         match loaded {
-            Ok((mut settings, loaded, needs_migration)) => {
+            Ok((mut settings, loaded_waypoints, loaded_friends, needs_migration)) => {
                 if needs_migration {
                     state.revision += 1;
                 }
                 minimap::merge(&mut settings, state.settings, state.touched);
-                // Waypoints added while the file was read stay: merge them over
-                // the loaded list rather than discarding either side.
+                // Waypoints and friends added while the file was read stay: merge them over
+                // the loaded lists rather than discarding either side.
                 let early = std::mem::take(&mut state.waypoints);
-                state.waypoints = loaded;
+                state.waypoints = loaded_waypoints;
                 for waypoint in early {
                     push_waypoint(&mut state.waypoints, waypoint);
+                }
+                let early_friends = std::mem::take(&mut state.friends);
+                state.friends = loaded_friends;
+                for friend in early_friends {
+                    push_friend(&mut state.friends, &friend);
                 }
                 state.settings = settings;
             }
@@ -3333,14 +3504,19 @@ fn settings_worker(directory: &Path, shared: &Mutex<State>, rx: mpsc::Receiver<(
 }
 
 fn persist_latest(path: &Path, shared: &Mutex<State>, saved_revision: &mut u64) {
-    let (settings, waypoints, revision) = {
+    let (settings, waypoints, friends, revision) = {
         let state = shared.lock().unwrap_or_else(|e| e.into_inner());
-        (state.settings, state.waypoints.clone(), state.revision)
+        (
+            state.settings,
+            state.waypoints.clone(),
+            state.friends.clone(),
+            state.revision,
+        )
     };
     if revision <= *saved_revision {
         return;
     }
-    let result = write_profile(path, settings, &waypoints, revision);
+    let result = write_profile(path, settings, &waypoints, &friends, revision);
     if result.is_ok() {
         *saved_revision = revision;
     }
@@ -3350,12 +3526,12 @@ fn persist_latest(path: &Path, shared: &Mutex<State>, saved_revision: &mut u64) 
     });
 }
 
-fn read_profile_migration(path: &Path) -> io::Result<(Settings, Vec<Waypoint>, bool)> {
+fn read_profile_migration(path: &Path) -> io::Result<(Settings, Vec<Waypoint>, Vec<String>, bool)> {
     const LIMIT: usize = 16 * 1024 * 1024;
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok((Settings::default(), Vec::new(), false));
+            return Ok((Settings::default(), Vec::new(), Vec::new(), false));
         }
         Err(error) => return Err(error),
     };
@@ -3370,6 +3546,7 @@ fn read_profile_migration(path: &Path) -> io::Result<(Settings, Vec<Waypoint>, b
     Ok((
         Settings::decode(&text),
         decode_waypoints(&text),
+        decode_friends(&text),
         text.lines().any(|line| {
             let line = line.trim();
             line.starts_with("waypoint=") || line.starts_with("waypoint_v2=")
@@ -3381,6 +3558,7 @@ fn write_profile(
     path: &Path,
     settings: Settings,
     waypoints: &[Waypoint],
+    friends: &[String],
     revision: u64,
 ) -> io::Result<()> {
     let directory = path
@@ -3395,6 +3573,11 @@ fn write_profile(
         .open(&temporary)?;
     let result = (|| {
         let mut text = settings.encode();
+        for friend in friends {
+            text.push_str("friend=");
+            text.push_str(friend);
+            text.push('\n');
+        }
         for waypoint in waypoints {
             text.push_str(&waypoint.encode());
         }
@@ -5111,6 +5294,168 @@ pub mod maps {
         /// relief follows the ground under it.
         pub flat: bool,
     }
+    /// Compact per-column biome storage for a 16×16 chunk tile.
+    /// Uniform chunks store a single shared `Arc<str>` with zero extra heap
+    /// allocation, and multi-biome chunks store a small palette plus 256 `u16`
+    /// indices (~560 B) instead of 256 `Option<Arc<str>>` pointers (4,096 B).
+    #[derive(Clone, Debug, Default, Eq)]
+    pub enum BiomeGrid {
+        #[default]
+        Empty,
+        Uniform(Arc<str>),
+        Paletted {
+            palette: Vec<Arc<str>>,
+            indices: Box<[u16; 256]>,
+        },
+    }
+    impl PartialEq for BiomeGrid {
+        fn eq(&self, other: &Self) -> bool {
+            match (self, other) {
+                (Self::Empty, Self::Empty) => true,
+                (Self::Uniform(a), Self::Uniform(b)) => a == b,
+                (
+                    Self::Paletted {
+                        palette: pa,
+                        indices: ia,
+                    },
+                    Self::Paletted {
+                        palette: pb,
+                        indices: ib,
+                    },
+                ) if pa == pb && ia == ib => true,
+                _ => (0..256).all(|i| self.get(i) == other.get(i)),
+            }
+        }
+    }
+    impl BiomeGrid {
+        pub fn is_empty(&self) -> bool {
+            matches!(self, Self::Empty)
+        }
+        pub fn clear(&mut self) {
+            *self = Self::Empty;
+        }
+        pub fn uniform(biome: Arc<str>) -> Self {
+            Self::Uniform(biome)
+        }
+        pub fn get(&self, index: usize) -> Option<&Arc<str>> {
+            if index >= 256 {
+                return None;
+            }
+            match self {
+                Self::Empty => None,
+                Self::Uniform(name) => Some(name),
+                Self::Paletted { palette, indices } => {
+                    let id = usize::from(indices[index]);
+                    id.checked_sub(1).and_then(|i| palette.get(i))
+                }
+            }
+        }
+        pub fn set(&mut self, index: usize, biome: Option<Arc<str>>) {
+            if index >= 256 {
+                return;
+            }
+            match self {
+                Self::Empty => {
+                    let Some(name) = biome else {
+                        return;
+                    };
+                    let mut indices = Box::new([0u16; 256]);
+                    indices[index] = 1;
+                    *self = Self::Paletted {
+                        palette: vec![name],
+                        indices,
+                    };
+                }
+                Self::Uniform(existing) => {
+                    if biome.as_ref() == Some(existing) {
+                        return;
+                    }
+                    let existing = existing.clone();
+                    let mut palette = vec![existing];
+                    let mut indices = Box::new([1u16; 256]);
+                    indices[index] = match biome {
+                        None => 0,
+                        Some(name) => {
+                            palette.push(name);
+                            2
+                        }
+                    };
+                    *self = Self::Paletted { palette, indices };
+                }
+                Self::Paletted { palette, indices } => {
+                    indices[index] = match biome {
+                        None => 0,
+                        Some(name) => {
+                            if let Some(pos) = palette.iter().position(|p| p == &name) {
+                                (pos + 1) as u16
+                            } else {
+                                palette.push(name);
+                                palette.len() as u16
+                            }
+                        }
+                    };
+                }
+            }
+        }
+        pub fn from_vec(values: Vec<Option<Arc<str>>>) -> Self {
+            if values.is_empty() {
+                return Self::Empty;
+            }
+            let first = values.first().and_then(Option::as_ref);
+            if values.len() == 256
+                && let Some(first_name) = first
+                && values
+                    .iter()
+                    .all(|v| v.as_ref().is_some_and(|n| n == first_name))
+            {
+                return Self::Uniform(first_name.clone());
+            }
+            let mut palette: Vec<Arc<str>> = Vec::new();
+            let mut indices = Box::new([0u16; 256]);
+            let mut any = false;
+            for (i, val) in values.into_iter().take(256).enumerate() {
+                let Some(name) = val else {
+                    continue;
+                };
+                any = true;
+                let id = if let Some(pos) = palette.iter().position(|p| p == &name) {
+                    (pos + 1) as u16
+                } else {
+                    palette.push(name);
+                    palette.len() as u16
+                };
+                indices[i] = id;
+            }
+            if !any {
+                Self::Empty
+            } else {
+                Self::Paletted { palette, indices }
+            }
+        }
+        pub fn compact(&mut self) {
+            if let Self::Paletted { palette, indices } = self {
+                let first = indices[0];
+                if indices.iter().all(|&id| id == first) {
+                    if first == 0 {
+                        *self = Self::Empty;
+                    } else if let Some(name) = palette.get(usize::from(first - 1)) {
+                        *self = Self::Uniform(name.clone());
+                    }
+                }
+            }
+        }
+        fn heap_bytes(&self) -> usize {
+            match self {
+                Self::Empty => 0,
+                Self::Uniform(name) => name.len() + 32,
+                Self::Paletted { palette, .. } => {
+                    512 + palette.capacity() * std::mem::size_of::<Arc<str>>()
+                        + palette.iter().map(|s| s.len() + 32).sum::<usize>()
+                }
+            }
+        }
+    }
+
     #[derive(Clone, PartialEq, Eq)]
     pub struct Tile {
         pub pixels: Vec<u8>,
@@ -5122,7 +5467,7 @@ pub mod maps {
         pub walls: [bool; 256],
         /// Portal blocks met while scanning the columns.
         pub portals: Vec<([i32; 3], Portal)>,
-        pub biomes: Vec<Option<Arc<str>>>,
+        pub biomes: BiomeGrid,
     }
     impl Default for Tile {
         fn default() -> Self {
@@ -5131,7 +5476,7 @@ pub mod maps {
                 heights: [0; 256],
                 walls: [false; 256],
                 portals: Vec::new(),
-                biomes: Vec::new(),
+                biomes: BiomeGrid::Empty,
             }
         }
     }
@@ -5383,8 +5728,9 @@ pub mod maps {
             heights: [minimum; 256],
             walls: [false; 256],
             portals: Vec::new(),
-            biomes: vec![None; 256],
+            biomes: BiomeGrid::Empty,
         };
+        let mut raw_biomes: Vec<Option<Arc<str>>> = vec![None; 256];
         for z in 0..16 {
             for x in 0..16 {
                 let wx = chunk[0] * 16 + x;
@@ -5518,7 +5864,7 @@ pub mod maps {
                 tile.heights[i] = water_top.map_or(relief_y, |water| {
                     drawn_top.map_or(water, |t: i32| t.max(water))
                 });
-                tile.biomes[i] = biome([wx, top_y.unwrap_or(visible_y), wz]);
+                raw_biomes[i] = biome([wx, top_y.unwrap_or(visible_y), wz]);
                 tile.walls[i] = matches!(
                     (layer, base_y.or(top_y)),
                     (Layer::Below(c), Some(y)) if c == y
@@ -5532,6 +5878,7 @@ pub mod maps {
                 tile.pixels[i * 4 + 3] = 255;
             }
         }
+        tile.biomes = BiomeGrid::from_vec(raw_biomes);
         tile
     }
 
@@ -5870,7 +6217,7 @@ pub mod maps {
             let key = (dimension, layer, at[0].div_euclid(16), at[1].div_euclid(16));
             let tile = self.detailed_data.get(&key)?;
             let cell = (at[1].rem_euclid(16) * 16 + at[0].rem_euclid(16)) as usize;
-            tile.biomes.get(cell).cloned().flatten()
+            tile.biomes.get(cell).cloned()
         }
         pub fn lod_sample(
             &self,
@@ -5884,7 +6231,7 @@ pub mod maps {
             Some(LodSample {
                 key,
                 height: tile.heights[cell],
-                biome: tile.biomes.get(cell).cloned().flatten(),
+                biome: tile.biomes.get(cell).cloned(),
             })
         }
         pub fn lod_at(&self, dimension: Dimension, layer: Layer, at: [i32; 2]) -> Option<LodKey> {
@@ -6455,12 +6802,12 @@ pub mod maps {
             if tile.pixels[i * 4 + 3] == 0 && fallback.pixels[i * 4 + 3] != 0 {
                 tile.pixels[i * 4..i * 4 + 4].copy_from_slice(&fallback.pixels[i * 4..i * 4 + 4]);
                 tile.heights[i] = fallback.heights[i];
-                if let Some(biome) = fallback.biomes.get(i).cloned().flatten() {
-                    tile.biomes.resize(256, None);
-                    tile.biomes[i] = Some(biome);
+                if let Some(biome) = fallback.biomes.get(i).cloned() {
+                    tile.biomes.set(i, Some(biome));
                 }
             }
         }
+        tile.biomes.compact();
     }
     fn record_dimension(key: RecordKey) -> Option<Dimension> {
         match key[0] {
@@ -6479,42 +6826,13 @@ pub mod maps {
     }
     const MAX_TILE_PORTALS: usize = 256 * 3;
     fn tile_bytes(tile: &Tile) -> usize {
-        // Interned biome strings share one `Arc<str>` allocation across columns;
-        // count each unique backing allocation once on the stack (zero heap allocs
-        // for the common <=16 unique biomes per chunk).
-        let mut unique_biome_bytes = 0usize;
-        let mut stack: [Option<*const str>; 16] = [None; 16];
-        let mut stack_len = 0usize;
-        let mut overflow: Vec<*const str> = Vec::new();
-        for s in tile.biomes.iter().flatten() {
-            let ptr = Arc::as_ptr(s);
-            let seen_in_stack = stack[..stack_len]
-                .iter()
-                .flatten()
-                .any(|&p| std::ptr::eq(p, ptr));
-            if seen_in_stack || overflow.iter().any(|&p| std::ptr::eq(p, ptr)) {
-                continue;
-            }
-            if stack_len < stack.len() {
-                stack[stack_len] = Some(ptr);
-                stack_len += 1;
-            } else {
-                overflow.push(ptr);
-            }
-            unique_biome_bytes += s.len() + 32;
-        }
-        1024 + 256
-            + std::mem::size_of::<Tile>()
+        std::mem::size_of::<Tile>()
             + tile.pixels.capacity()
-            + tile.biomes.capacity() * std::mem::size_of::<Option<Arc<str>>>()
-            + unique_biome_bytes
+            + tile.biomes.heap_bytes()
             + tile.portals.capacity() * 32
     }
     fn tile_encode(tile: &Tile) -> io::Result<Vec<u8>> {
-        if tile.pixels.len() != 1024
-            || tile.biomes.len() > 256
-            || tile.portals.len() > MAX_TILE_PORTALS
-        {
+        if tile.pixels.len() != 1024 || tile.portals.len() > MAX_TILE_PORTALS {
             return Err(io::Error::other("invalid terrain tile"));
         }
         let mut bytes = Vec::with_capacity(4096);
@@ -6526,12 +6844,14 @@ pub mod maps {
         }
         bytes.extend(tile.walls.iter().map(|v| u8::from(*v)));
         let mut palette = BTreeMap::<&str, u16>::new();
-        for name in tile.biomes.iter().flatten() {
-            if name.is_empty() || name.len() > 256 {
-                return Err(io::Error::other("invalid biome name"));
+        for i in 0..256 {
+            if let Some(name) = tile.biomes.get(i) {
+                if name.is_empty() || name.len() > 256 {
+                    return Err(io::Error::other("invalid biome name"));
+                }
+                let next = palette.len() as u16 + 1;
+                palette.entry(name.as_ref()).or_insert(next);
             }
-            let next = palette.len() as u16 + 1;
-            palette.entry(name.as_ref()).or_insert(next);
         }
         bytes.extend_from_slice(&(palette.len() as u16).to_le_bytes());
         let mut ordered: Vec<_> = palette.iter().collect();
@@ -6544,7 +6864,6 @@ pub mod maps {
             let id = tile
                 .biomes
                 .get(i)
-                .and_then(Option::as_ref)
                 .and_then(|name| palette.get(name.as_ref()))
                 .copied()
                 .unwrap_or(0);
@@ -6597,19 +6916,34 @@ pub mod maps {
         if count > 256 {
             return Err(bad());
         }
-        let mut palette = vec![None];
+        let mut palette: Vec<Arc<str>> = Vec::with_capacity(count);
         for _ in 0..count {
             let len = u16::from_le_bytes(take(&mut bytes, 2)?.try_into().unwrap()) as usize;
             if len == 0 || len > 256 {
                 return Err(bad());
             }
             let name = std::str::from_utf8(take(&mut bytes, len)?).map_err(|_| bad())?;
-            palette.push(Some(Arc::from(name)));
+            palette.push(Arc::from(name));
         }
-        for _ in 0..256 {
-            let id = u16::from_le_bytes(take(&mut bytes, 2)?.try_into().unwrap()) as usize;
-            tile.biomes.push(palette.get(id).ok_or_else(bad)?.clone());
+        let mut indices = Box::new([0u16; 256]);
+        let mut any = false;
+        for slot in indices.iter_mut() {
+            let id = u16::from_le_bytes(take(&mut bytes, 2)?.try_into().unwrap());
+            if usize::from(id) > palette.len() {
+                return Err(bad());
+            }
+            if id != 0 {
+                any = true;
+            }
+            *slot = id;
         }
+        tile.biomes = if !any {
+            BiomeGrid::Empty
+        } else {
+            let mut grid = BiomeGrid::Paletted { palette, indices };
+            grid.compact();
+            grid
+        };
         let count = u16::from_le_bytes(take(&mut bytes, 2)?.try_into().unwrap()) as usize;
         if count > MAX_TILE_PORTALS {
             return Err(bad());
@@ -6663,11 +6997,10 @@ pub mod maps {
             && cached.heights == saved.heights
             && cached.walls == saved.walls
             && cached.portals == saved.portals
-            && cached
-                .biomes
-                .iter()
-                .enumerate()
-                .all(|(index, biome)| biome.is_none() || saved.biomes.get(index) == Some(biome))
+            && (0..256).all(|index| {
+                let biome = cached.biomes.get(index);
+                biome.is_none() || saved.biomes.get(index) == biome
+            })
     }
 
     struct Backing {
@@ -6937,7 +7270,7 @@ pub mod maps {
                 let cell = (at[1].rem_euclid(16) * 16 + at[0].rem_euclid(16)) as usize;
                 return Some(CachedColumn {
                     height: (tile.pixels[cell * 4 + 3] != 0).then_some(tile.heights[cell]),
-                    biome: tile.biomes.get(cell).cloned().flatten(),
+                    biome: tile.biomes.get(cell).cloned(),
                     lod: None,
                 });
             }
@@ -6960,7 +7293,7 @@ pub mod maps {
                 {
                     return Some(CachedColumn {
                         height: Some(tile.heights[cell]),
-                        biome: tile.biomes.get(cell).cloned().flatten(),
+                        biome: tile.biomes.get(cell).cloned(),
                         lod: Some(key),
                     });
                 }
@@ -6981,12 +7314,14 @@ pub mod maps {
     struct Overview {
         pixels: Vec<u8>,
         coverage: [u16; 256],
+        has_coverage: bool,
     }
     impl Default for Overview {
         fn default() -> Self {
             Self {
                 pixels: vec![0; 1024],
                 coverage: [0; 256],
+                has_coverage: false,
             }
         }
     }
@@ -7003,18 +7338,35 @@ pub mod maps {
             if bytes.len() != 1544 || &bytes[..8] != b"OVR1\x01\0\0\0" {
                 return None;
             }
+            let coverage: [u16; 256] = std::array::from_fn(|i| {
+                u16::from_le_bytes(bytes[1032 + i * 2..1034 + i * 2].try_into().unwrap())
+            });
+            let has_coverage = coverage.iter().any(|&c| c != 0);
             Some(Self {
                 pixels: bytes[8..1032].to_vec(),
-                coverage: std::array::from_fn(|i| {
-                    u16::from_le_bytes(bytes[1032 + i * 2..1034 + i * 2].try_into().unwrap())
-                }),
+                coverage,
+                has_coverage,
             })
         }
+        #[cfg(test)]
         fn reduce(children: &[Option<Arc<Self>>; 4]) -> Self {
+            Self::reduce_preserving(children, None)
+        }
+        fn reduce_preserving(children: &[Option<Arc<Self>>; 4], preserve: Option<&Self>) -> Self {
             let mut out = Self::default();
             for z in 0..16 {
                 for x in 0..16 {
-                    let Some(child) = &children[x / 8 + z / 8 * 2] else {
+                    let quadrant = x / 8 + z / 8 * 2;
+                    let at = z * 16 + x;
+                    let Some(child) = &children[quadrant] else {
+                        // In RAM-only local worlds, an evicted child overview must not
+                        // punch a black hole into an already-rendered parent quadrant.
+                        if let Some(prev) = preserve {
+                            out.coverage[at] = prev.coverage[at];
+                            out.pixels[at * 4..at * 4 + 4]
+                                .copy_from_slice(&prev.pixels[at * 4..at * 4 + 4]);
+                            out.has_coverage |= out.coverage[at] != 0;
+                        }
                         continue;
                     };
                     let mut alpha = 0u32;
@@ -7022,21 +7374,21 @@ pub mod maps {
                     let mut known = 0u32;
                     for dz in 0..2 {
                         for dx in 0..2 {
-                            let at = (z % 8 * 2 + dz) * 16 + x % 8 * 2 + dx;
-                            let a = u32::from(child.pixels[at * 4 + 3]);
+                            let c_at = (z % 8 * 2 + dz) * 16 + x % 8 * 2 + dx;
+                            let a = u32::from(child.pixels[c_at * 4 + 3]);
                             alpha += a;
-                            known += u32::from(child.coverage[at]);
+                            known += u32::from(child.coverage[c_at]);
                             for (c, value) in rgb.iter_mut().enumerate() {
-                                *value += u32::from(child.pixels[at * 4 + c]) * a;
+                                *value += u32::from(child.pixels[c_at * 4 + c]) * a;
                             }
                         }
                     }
-                    let at = z * 16 + x;
                     out.coverage[at] = if known == 0 {
                         0
                     } else {
                         ((known + 2) / 4).max(1) as u16
                     };
+                    out.has_coverage |= out.coverage[at] != 0;
                     out.pixels[at * 4 + 3] = ((alpha + 2) / 4) as u8;
                     for (c, value) in rgb.iter().enumerate() {
                         out.pixels[at * 4 + c] =
@@ -7067,7 +7419,16 @@ pub mod maps {
             self.coverage[at] = (u64::from(self.coverage[at])
                 + (u64::from(coverage) * missing + 32767) / 65535)
                 .min(65535) as u16;
+            if self.coverage[at] != 0 {
+                self.has_coverage = true;
+            }
         }
+    }
+    fn level_index_key(key: RecordKey) -> [i32; 6] {
+        [key[0], key[1], key[5], key[3], key[4], key[2]]
+    }
+    fn record_from_level_index(idx: [i32; 6]) -> RecordKey {
+        [idx[0], idx[1], idx[5], idx[3], idx[4], idx[2]]
     }
     fn overview_key(d: Dimension, layer: Layer, key: LodKey) -> RecordKey {
         let mut record = record_key(d, layer, key.x, key.z);
@@ -7096,6 +7457,10 @@ pub mod maps {
     #[derive(Default)]
     struct Overviews {
         tiles: BTreeMap<RecordKey, (u64, Arc<Overview>)>,
+        /// Secondary spatial index ordered by `(dim, kind, layer_id, level, x, z)`
+        /// so `visual_atlas` and RAM-only `query_visual` scan only the visible X band
+        /// at each level instead of iterating all resident overviews.
+        by_level: BTreeSet<[i32; 6]>,
         order: BTreeSet<(u64, RecordKey)>,
         clock: u64,
         dirty: BTreeSet<(u8, RecordKey)>,
@@ -7113,6 +7478,9 @@ pub mod maps {
         displayed: bool,
         /// The overviews were composed without far terrain (the option is off).
         without_far_terrain: bool,
+        /// True while a RAM-only world is actively rebuilding overviews after
+        /// turning far terrain off (prevents preserving old LOD pixels).
+        dropping_lod: bool,
     }
     impl Overviews {
         fn load(store: &mut Store) -> Self {
@@ -7219,6 +7587,8 @@ pub mod maps {
         fn remember(&mut self, key: RecordKey, tile: Arc<Overview>, capacity: usize) {
             if let Some((stamp, _)) = self.tiles.remove(&key) {
                 self.order.remove(&(stamp, key));
+            } else {
+                self.by_level.insert(level_index_key(key));
             }
             self.clock += 1;
             self.tiles.insert(key, (self.clock, tile));
@@ -7227,7 +7597,7 @@ pub mod maps {
             }
             let capacity = capacity
                 .max(self.wanted.len().saturating_add(512))
-                .min(65536);
+                .min(131_072);
             let mut attempts = self.tiles.len();
             while self.tiles.len() > capacity && attempts > 0 {
                 attempts -= 1;
@@ -7237,7 +7607,9 @@ pub mod maps {
                 if self.wanted.contains(&old) {
                     continue;
                 } else {
-                    self.tiles.remove(&old);
+                    if self.tiles.remove(&old).is_some() {
+                        self.by_level.remove(&level_index_key(old));
+                    }
                 }
             }
         }
@@ -7473,15 +7845,18 @@ pub mod maps {
 
         fn save(&mut self, key: RecordKey, tile: Arc<Tile>) -> io::Result<()> {
             if key[1] == 2 {
+                let coverage: [u16; 256] = std::array::from_fn(|i| {
+                    if tile.pixels.get(i * 4 + 3).is_some_and(|a| *a != 0) {
+                        u16::MAX
+                    } else {
+                        0
+                    }
+                });
+                let has_coverage = coverage.iter().any(|&c| c != 0);
                 let visual = Overview {
                     pixels: tile.pixels.clone(),
-                    coverage: std::array::from_fn(|i| {
-                        if tile.pixels.get(i * 4 + 3).is_some_and(|a| *a != 0) {
-                            u16::MAX
-                        } else {
-                            0
-                        }
-                    }),
+                    coverage,
+                    has_coverage,
                 };
                 self.overviews.bad.remove(&key);
                 if let Some((_, d, layer, region, _, future, _)) = self.overviews.goal
@@ -7683,15 +8058,18 @@ pub mod maps {
                                     }
                                 }
                             }
+                            let coverage: [u16; 256] = std::array::from_fn(|i| {
+                                if tile.pixels[i * 4 + 3] != 0 {
+                                    u16::MAX
+                                } else {
+                                    0
+                                }
+                            });
+                            let has_coverage = coverage.iter().any(|&c| c != 0);
                             Overview {
-                                coverage: std::array::from_fn(|i| {
-                                    if tile.pixels[i * 4 + 3] != 0 {
-                                        u16::MAX
-                                    } else {
-                                        0
-                                    }
-                                }),
+                                coverage,
                                 pixels: tile.pixels,
+                                has_coverage,
                             }
                         })
                     } else {
@@ -7729,6 +8107,9 @@ pub mod maps {
             self.no_far_terrain = !on;
             if recompose {
                 self.overviews.without_far_terrain = !on;
+                if self.backing.is_none() && !on {
+                    self.overviews.dropping_lod = true;
+                }
                 let mut sources: Vec<RecordKey> = self
                     .lod_tiles
                     .keys()
@@ -7755,12 +8136,15 @@ pub mod maps {
             };
             let layer = overview_layer(key);
             let node = footprint(key);
+            let preserve_ram_overview =
+                self.backing.is_none() && !self.overviews.dropping_lod && !self.overviews.stale;
             let mut image = if node.level == 0 {
                 if self.tile_at((d, layer, node.x, node.z)).is_some() {
                     let pixels = self.shaded_chunk(d, layer, [node.x, node.z]);
                     Overview {
                         pixels,
                         coverage: [u16::MAX; 256],
+                        has_coverage: true,
                     }
                 } else if self.backing.as_ref().is_some_and(|backing| {
                     backing
@@ -7770,6 +8154,17 @@ pub mod maps {
                 }) {
                     // A removed or temporarily unreadable save is not known void.
                     // Retain any existing rendered image as a fallback.
+                    return Ok(());
+                } else if preserve_ram_overview
+                    && self
+                        .overviews
+                        .tiles
+                        .get(&key)
+                        .is_some_and(|(_, existing)| existing.has_coverage)
+                {
+                    // In RAM-only local worlds, `trim()` evicts raw `Tile`s once
+                    // the RAM budget fills up. Preserve the already-rendered level-0
+                    // overview instead of wiping it to a black hole.
                     return Ok(());
                 } else {
                     Overview::default()
@@ -7788,7 +8183,10 @@ pub mod maps {
                         },
                     ))
                 });
-                Overview::reduce(&children)
+                let preserve = preserve_ram_overview
+                    .then(|| self.overviews.tiles.get(&key).map(|(_, o)| o.clone()))
+                    .flatten();
+                Overview::reduce_preserving(&children, preserve.as_deref())
             };
             if layer == Layer::Surface
                 && !self.no_far_terrain
@@ -7801,7 +8199,7 @@ pub mod maps {
             let previous = self.overview_get(key);
             if previous.as_deref() == Some(&image)
                 || previous.is_none()
-                    && image.coverage.iter().all(|v| *v == 0)
+                    && !image.has_coverage
                     && self
                         .backing
                         .as_ref()
@@ -7852,7 +8250,7 @@ pub mod maps {
             let visible = view.visible_region();
             while level < 22 {
                 let size = (16_i64 << level) as f64;
-                if (visible[2] as f64 / size + 1.) * (visible[3] as f64 / size + 1.) <= 6400. {
+                if (visible[2] as f64 / size + 1.) * (visible[3] as f64 / size + 1.) <= 4400. {
                     break;
                 }
                 level += 1;
@@ -7868,11 +8266,42 @@ pub mod maps {
             limit: usize,
         ) -> Vec<RecordKey> {
             let prefix = record_key(view.dimension, view.layer, 0, 0);
-            self.backing.as_ref().map_or_else(Vec::new, |b| {
-                b.borrow()
+            if let Some(b) = &self.backing {
+                return b
+                    .borrow()
                     .store
-                    .query_level(prefix[0], kind, prefix[2], level, region, limit)
-            })
+                    .query_level(prefix[0], kind, prefix[2], level, region, limit);
+            }
+            if limit == 0 || region[2] <= 0 || region[3] <= 0 {
+                return Vec::new();
+            }
+            let size = 16_i64 << level.min(22);
+            let min_x = region[0]
+                .div_euclid(size)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            let max_x = region[0]
+                .saturating_add(region[2] - 1)
+                .div_euclid(size)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            let min_z = region[1]
+                .div_euclid(size)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            let max_z = region[1]
+                .saturating_add(region[3] - 1)
+                .div_euclid(size)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            let start = [prefix[0], kind, i32::from(level), min_x, i32::MIN, i32::MIN];
+            let end = [prefix[0], kind, i32::from(level), max_x, i32::MAX, i32::MAX];
+            let mut out = Vec::new();
+            for &idx in self.overviews.by_level.range(start..=end) {
+                if idx[4] >= min_z && idx[4] <= max_z && (kind == 2 || idx[5] == prefix[2]) {
+                    out.push(record_from_level_index(idx));
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            out
         }
         fn seed_presentation(&mut self, view: &View, target: &View) {
             let level = Self::overview_level(view);
@@ -7922,7 +8351,7 @@ pub mod maps {
                 let mut sources = self.backing.as_ref().map_or_else(Vec::new, |b| {
                     b.borrow()
                         .store
-                        .query(prefix[0], prefix[1], prefix[2], r, 3072)
+                        .query(prefix[0], prefix[1], prefix[2], r, 8192)
                 });
                 let min_cx =
                     r[0].div_euclid(16)
@@ -7944,12 +8373,19 @@ pub mod maps {
                 );
                 sources.sort_unstable();
                 sources.dedup();
+                let vis = v.visible_region();
                 sources.sort_unstable_by_key(|k| {
-                    let dx = i64::from(k[3]) * 16 - v.center[0] as i64;
-                    let dz = i64::from(k[4]) * 16 - v.center[1] as i64;
-                    i128::from(dx).pow(2) + i128::from(dz).pow(2)
+                    let bx = i64::from(k[3]) * 16;
+                    let bz = i64::from(k[4]) * 16;
+                    let onscreen = intersects(vis, [bx, bz, 16, 16]);
+                    let dx = bx - v.center[0] as i64;
+                    let dz = bz - v.center[1] as i64;
+                    (
+                        u8::from(!onscreen),
+                        i128::from(dx).pow(2) + i128::from(dz).pow(2),
+                    )
                 });
-                for source in sources.into_iter().take(3072) {
+                for source in sources.into_iter().take(8192) {
                     self.known_visible
                         .push((v.dimension, v.layer, source[3], source[4]));
                     let key = self.seed_visual_source(source);
@@ -8141,6 +8577,9 @@ pub mod maps {
                 }
                 self.overviews.modified = true;
             }
+            if self.overviews.dirty.is_empty() && self.overviews.dropping_lod {
+                self.overviews.dropping_lod = false;
+            }
             if !self.read_only
                 && self.overviews.done
                 && self.overviews.dirty.is_empty()
@@ -8196,26 +8635,66 @@ pub mod maps {
             let future = target.atlas_region();
             let level = Self::overview_level(view);
             let fine = Self::overview_level(target);
-            let mut candidates: Vec<_> = self
-                .overviews
-                .tiles
-                .iter()
-                .filter(|(key, (_, tile))| {
-                    record_dimension(**key) == Some(view.dimension)
-                        && overview_layer(**key) == view.layer
-                        && tile.coverage.iter().any(|c| *c != 0)
-                        && !(self.no_far_terrain && key[1] == 2)
-                        && ((key[5] >= i32::from(level)
-                            && intersects(region, footprint(**key).bounds()))
-                            || key[5] >= i32::from(fine)
-                                && intersects(future, footprint(**key).bounds())
-                            || key[1] == 2
-                                && (intersects(region, footprint(**key).bounds())
-                                    || intersects(future, footprint(**key).bounds())))
-                })
-                .map(|(key, (_, tile))| (*key, tile.clone()))
-                .collect();
-            candidates.sort_unstable_by_key(|(k, _)| {
+            let prefix = record_key(view.dimension, view.layer, 0, 0);
+            let composed_kind = prefix[1] + 3;
+            let composed_layer = prefix[2];
+            let mut candidates: Vec<RecordKey> = Vec::with_capacity(4096);
+            let mut collect_band = |kind: i32, layer_id: i32, min_l: u8, r: [i64; 4]| {
+                if r[2] <= 0 || r[3] <= 0 {
+                    return;
+                }
+                for l in min_l..=22 {
+                    let size = 16_i64 << l;
+                    let min_x = r[0]
+                        .div_euclid(size)
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                        as i32;
+                    let max_x = r[0]
+                        .saturating_add(r[2] - 1)
+                        .div_euclid(size)
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                        as i32;
+                    let min_z = r[1]
+                        .div_euclid(size)
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                        as i32;
+                    let max_z = r[1]
+                        .saturating_add(r[3] - 1)
+                        .div_euclid(size)
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                        as i32;
+                    let start = [prefix[0], kind, i32::from(l), min_x, i32::MIN, i32::MIN];
+                    let end = [prefix[0], kind, i32::from(l), max_x, i32::MAX, i32::MAX];
+                    for &idx in self.overviews.by_level.range(start..=end) {
+                        if idx[4] >= min_z && idx[4] <= max_z && (kind == 2 || idx[5] == layer_id) {
+                            let key = record_from_level_index(idx);
+                            if self
+                                .overviews
+                                .tiles
+                                .get(&key)
+                                .is_some_and(|(_, tile)| tile.has_coverage)
+                            {
+                                candidates.push(key);
+                            }
+                        }
+                    }
+                }
+            };
+            collect_band(composed_kind, composed_layer, level, region);
+            if region != future || fine < level {
+                collect_band(composed_kind, composed_layer, fine, future);
+            }
+            if !self.no_far_terrain && view.layer == Layer::Surface {
+                collect_band(2, 0, 0, region);
+                if region != future {
+                    collect_band(2, 0, 0, future);
+                }
+            }
+            if region != future || fine < level {
+                candidates.sort_unstable();
+                candidates.dedup();
+            }
+            candidates.sort_unstable_by_key(|k| {
                 let bounds = footprint(*k).bounds();
                 let onscreen = intersects(visible, bounds);
                 let on_target = intersects(target_visible, bounds);
@@ -8248,44 +8727,80 @@ pub mod maps {
             });
             let mut nodes: BTreeMap<LodKey, Option<Arc<Overview>>> = BTreeMap::new();
             let mut derived = BTreeSet::new();
-            // Reserve up to 256 slots for coarser onscreen fallback tiles so keeping a finer
-            // detail level at 0.5x / 0.25x zoom never leaves empty edges if > 2,816 fine tiles exist.
-            let mut coarse_fallback: Vec<(RecordKey, Arc<Overview>)> = Vec::new();
+            // Check whether visible fine tiles exceed 2,816: when they do (e.g. 0.5x zoom on a
+            // wide screen), cap fine tiles at 2,496 and reserve the remaining 576 atlas slots
+            // exclusively for *uncovered* coarser tiles so all 4 screen corners always render
+            // instead of forming a circle around the centre.
+            let onscreen_fine_total = candidates
+                .iter()
+                .filter(|r| {
+                    r[1] != 2
+                        && r[5] == i32::from(level)
+                        && intersects(visible, footprint(**r).bounds())
+                })
+                .count();
+            let fine_limit = if onscreen_fine_total > 2816 {
+                2496
+            } else {
+                2816
+            };
+            let mut fine_selected: BTreeSet<(i32, i32)> = BTreeSet::new();
+            let mut coarse_deferred: Vec<RecordKey> = Vec::new();
             let mut fine_count = 0usize;
-            for (record, tile) in candidates {
+            for record in candidates {
                 let key = footprint(record);
-                if key.level == level && fine_count >= 2816 {
-                    continue;
-                }
-                if nodes.len() >= 3072 {
-                    if key.level > level
-                        && coarse_fallback.len() < 256
-                        && intersects(visible, key.bounds())
-                    {
-                        coarse_fallback.push((record, tile));
+                if key.level == level {
+                    if fine_count >= fine_limit || nodes.len() >= 3072 {
+                        continue;
                     }
-                    continue;
-                }
-                if record[1] == 2 {
-                    nodes.entry(key).or_insert(Some(tile));
-                } else {
-                    if key.level == level {
+                    let Some((_, tile)) = self.overviews.tiles.get(&record) else {
+                        continue;
+                    };
+                    if record[1] == 2 {
+                        nodes.entry(key).or_insert_with(|| Some(tile.clone()));
+                    } else {
                         fine_count += 1;
+                        fine_selected.insert((key.x, key.z));
+                        derived.insert(key);
+                        nodes.insert(key, Some(tile.clone()));
                     }
-                    derived.insert(key);
-                    nodes.insert(key, Some(tile));
+                } else {
+                    coarse_deferred.push(record);
                 }
             }
-            for (record, tile) in coarse_fallback {
-                let key = footprint(record);
-                if nodes.len() >= 3072 {
-                    break;
+            let covered_by_fine = |key: LodKey, fine: &BTreeSet<(i32, i32)>| -> bool {
+                if key.level <= level || key.level - level > 3 {
+                    return false;
                 }
-                if record[1] == 2 {
-                    nodes.entry(key).or_insert(Some(tile));
-                } else {
-                    derived.insert(key);
-                    nodes.insert(key, Some(tile));
+                let span = 1_i32 << (key.level - level);
+                let x0 = key.x.saturating_mul(span);
+                let z0 = key.z.saturating_mul(span);
+                (0..span).all(|dz| (0..span).all(|dx| fine.contains(&(x0 + dx, z0 + dz))))
+            };
+            // Admit uncovered onscreen coarse tiles first (filling any corners outside the
+            // fine circle), then remaining coarse tiles up to the 3,072-slot atlas cap.
+            for pass in 0..2 {
+                for &record in &coarse_deferred {
+                    if nodes.len() >= 3072 {
+                        break;
+                    }
+                    let key = footprint(record);
+                    let onscreen = intersects(visible, key.bounds());
+                    if (pass == 0) != onscreen {
+                        continue;
+                    }
+                    if covered_by_fine(key, &fine_selected) {
+                        continue;
+                    }
+                    let Some((_, tile)) = self.overviews.tiles.get(&record) else {
+                        continue;
+                    };
+                    if record[1] == 2 {
+                        nodes.entry(key).or_insert_with(|| Some(tile.clone()));
+                    } else {
+                        derived.insert(key);
+                        nodes.insert(key, Some(tile.clone()));
+                    }
                 }
             }
             if let Some(old) = previous {
@@ -8309,7 +8824,7 @@ pub mod maps {
                                 .overviews
                                 .tiles
                                 .get(&overview_key(view.dimension, view.layer, *k))
-                                .is_some_and(|(_, tile)| tile.coverage.iter().all(|c| *c == 0))
+                                .is_some_and(|(_, tile)| !tile.has_coverage)
                     })
                     .filter(|k| intersects(region, k.bounds()) || intersects(future, k.bounds()))
                     .collect();
@@ -8855,12 +9370,14 @@ pub mod maps {
             let key = (dimension, layer, chunk[0], chunk[1]);
             if let Some(previous) = self.tile_at(key) {
                 if !previous.biomes.is_empty() {
-                    tile.biomes.resize(256, None);
-                    for (i, biome) in tile.biomes.iter_mut().enumerate() {
-                        if biome.is_none() {
-                            *biome = previous.biomes.get(i).cloned().flatten();
+                    for i in 0..256 {
+                        if tile.biomes.get(i).is_none()
+                            && let Some(name) = previous.biomes.get(i).cloned()
+                        {
+                            tile.biomes.set(i, Some(name));
                         }
                     }
+                    tile.biomes.compact();
                 }
                 if *previous == tile {
                     return false;
@@ -8919,28 +9436,23 @@ pub mod maps {
                         merged.pixels[pixel].copy_from_slice(after);
                         merged.heights[i] = tile.heights[i];
                         if !tile.biomes.is_empty() {
-                            if merged.biomes.len() != 256 {
-                                merged.biomes.resize(256, None);
-                            }
-                            merged.biomes[i] = tile.biomes.get(i).cloned().flatten();
+                            merged.biomes.set(i, tile.biomes.get(i).cloned());
                         }
                         changed = true;
                     }
                 }
                 if !tile.biomes.is_empty() {
-                    if merged.biomes.len() != 256 {
-                        merged.biomes.resize(256, None);
-                    }
                     for i in 0..256 {
-                        if merged.biomes[i].is_none()
-                            && let Some(name) = tile.biomes.get(i).cloned().flatten()
+                        if merged.biomes.get(i).is_none()
+                            && let Some(name) = tile.biomes.get(i).cloned()
                         {
-                            merged.biomes[i] = Some(name);
+                            merged.biomes.set(i, Some(name));
                             changed = true;
                         }
                     }
                 }
                 if changed {
+                    merged.biomes.compact();
                     self.clock += 1;
                     let new_stamp = self.clock;
                     let new_bytes = tile_bytes(&merged);
@@ -9801,10 +10313,13 @@ pub mod maps {
                     let mut paused = false;
                     let mut lease_retry = None::<Instant>;
                     let mut blocked_format=None;
-                    let mut last_probe=None;
+                    let mut last_probe = None;
                     let mut saved_position = None;
+                    let mut last_atlas_publish = Instant::now() - Duration::from_secs(1);
+                    let mut atlas_dirty = false;
                     loop {
-                        let busy=cache.visual_work()&&input.lock().unwrap_or_else(|e|e.into_inner()).is_some();
+                        let busy = (cache.visual_work() || atlas_dirty)
+                            && input.lock().unwrap_or_else(|e| e.into_inner()).is_some();
                         let received = rx.recv_timeout(Duration::from_millis(if busy {1} else {100}));
                         if let Some(backing) = &cache.backing {
                             let latest = latest_position.lock().unwrap_or_else(|e| e.into_inner()).get(&current).copied().map(|position| (current, position));
@@ -10237,6 +10752,7 @@ pub mod maps {
                             }
                         }
                         changed|=before!=cache.clock;
+                        atlas_dirty |= changed;
                         coverage_dirty |= changed;
                         if changed || last_stats.elapsed() >= Duration::from_millis(250) {
                             *worker_stats.lock().unwrap_or_else(|e| e.into_inner()) = MapStats {
@@ -10267,12 +10783,26 @@ pub mod maps {
                             .unwrap_or_else(|e| e.into_inner())
                             .as_ref()
                             .is_some_and(|f: &Arc<Frame>| f.view == view);
-                        if same && !changed {
+                        if same && !atlas_dirty {
+                            continue;
+                        }
+                        // Coalesce streaming atlas rebuilds while tiles are actively
+                        // arriving: keep camera pan/zoom instant, and publish incoming
+                        // terrain updates at ~20 Hz until streaming settles.
+                        if atlas_dirty
+                            && cache.visual_work()
+                            && last_atlas_publish.elapsed() < Duration::from_millis(50)
+                            && let Some(ready) = &atlas
+                            && ready.key.0 == view.session
+                            && ready.key.1 == view.dimension
+                            && ready.key.2 == view.layer
+                            && ready.terrain.covers(&view)
+                        {
                             continue;
                         }
                         // Camera-only frames reuse immutable GPU data without scanning the
                         // disk index, touching residency or rebuilding coverage snapshots.
-                        if !changed && let Some(ready) = &atlas
+                        if !atlas_dirty && let Some(ready) = &atlas
                             && ready.key == (view.session, view.dimension, view.layer, cache.clock)
                             && ready.terrain.covers(&view)
                         {
@@ -10287,6 +10817,8 @@ pub mod maps {
                             }));
                             continue;
                         }
+                        atlas_dirty = false;
+                        last_atlas_publish = Instant::now();
                         serial += 1;
                         let frame = {
                             let prev_ptr = atlas.as_ref().map(|a| Arc::as_ptr(&a.terrain) as usize);
@@ -10321,7 +10853,7 @@ pub mod maps {
                         if current == active.load(Ordering::Acquire) {
                             if coverage_dirty
                                 && (!cache.visual_work()
-                                    || last_coverage.elapsed() >= Duration::from_millis(150))
+                                    || last_coverage.elapsed() >= Duration::from_millis(500))
                             {
                                 let mut summary = cache.coverage();
                                 summary.session = current;
@@ -10580,6 +11112,16 @@ pub mod maps {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(&(dimension, layer, chunk[0], chunk[1]))
+        }
+        /// Acquires the residency lock once for batch chunk membership checks on
+        /// the client thread (e.g. scanning visible `.mca` candidates without
+        /// thousands of per-chunk mutex acquisitions).
+        pub fn with_residency<R>(
+            &self,
+            f: impl FnOnce(&BTreeSet<(Dimension, Layer, i32, i32)>) -> R,
+        ) -> R {
+            let res = self.resident.lock().unwrap_or_else(|e| e.into_inner());
+            f(&res)
         }
         pub fn submit(
             &self,

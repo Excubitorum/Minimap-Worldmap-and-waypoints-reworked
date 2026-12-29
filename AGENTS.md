@@ -117,18 +117,51 @@ and [VALIDATION.md](VALIDATION.md) for what has actually been tested. Check
   `python3 tools/horizon.py test`, and `python3 tools/test_stage.py` against the
   signed pin. These validate the installed archive, actual AST plan, and
   SDK crate. `--horizon` is an optional read-only checkout audit.
-- For GUI changes, exercise the changed workflow in the isolated launcher
-  instance when possible. When changing the title cache manager, test direct
-  entry and Options entry with both mouse and controller, including confirmation
-  and Back. Synthetic controller
-  clicks can bypass mouse hooks. For colour changes, compare the same loaded
-  patch of grass and dirt in the world and on the map with the default pack
-  and a pack override. Check live refresh and reopening a saved preview.
-  Use `examples/sdk_fixture.rs` for disposable cache fixtures. If isolation
-  lacks a licensed login, record the blocker and which checks were skipped.
+- For GUI, rendering, colour, or chunk-loading changes, run an autonomous live
+  check in the staged client via `horizon-ctl` whenever `horizon-client` and
+  prepared resources are available locally:
+  - Run `python3 tools/horizon.py check --shared-launcher` to build the
+    native client directly inside `~/.local/share/horizon-launcher` (sharing
+    Horizon's existing `native/prebuilt-build` and `cargo` caches without
+    duplicating ~2.2 GiB into `target/sdk-launcher`) while keeping the test
+    instance isolated under `target/sdk-game/instances/sdk-migration` (never
+    modify real saves or caches in `~/.local/share/horizon/`). Use
+    `python3 tools/horizon.py check` without `--shared-launcher` only when a
+    fully isolated launcher home is specifically needed.
+  - Resolve `--resources` from the folder containing `horizon-resources.json`
+    under `~/.local/share/horizon-launcher/`, and always pass a space-free
+    socket path such as `--socket /tmp/mwwr-ctl.sock` (the repo path has
+    spaces).
+  - Chain `horizon-ctl launch --game <bin> --world <name> --creative --wait
+    --game-dir <isolated> --resources <res> --width 1280 --height 720`,
+    scripted inputs (`command`, `key <name> tap`, `click-at`, `scroll-at`,
+    `screenshot`), and `quit` in a single shell invocation so the game process
+    is not terminated between tool calls.
+  - To verify wide-area `.mca` loading and absence of circular cutoff, generate
+    a multi-region area (MC 26.x stores region files under
+    `saves/<world>/dimensions/minecraft/overworld/region/`), restart fresh with
+    a smaller `--render-distance` (e.g. `10`), open the World Map without
+    dragging, zoom out (`0.5x`, `0.25x`, `0.12x`), wait for background
+    decoding, and inspect screenshots of all four corners.
+  - For Settings, marker, entity, or colour changes, script clicks against the
+    computed GUI layout, capture Settings, World Map, and Minimap HUD
+    screenshots, and inspect every PNG visually before claiming the fix works.
+    Pair each live-verified bug fix with a deterministic Rust regression test.
+  - When changing the title cache manager, also test direct entry and Options
+    entry with both mouse and controller, including confirmation and Back
+    (synthetic controller clicks can bypass mouse hooks). Use
+    `examples/sdk_fixture.rs` for disposable cache fixtures. If isolation lacks
+    a licensed login or GPU/display, record the blocker and skipped checks.
+  - After live testing and staging audits pass, remove temporary directories
+    (`target/sdk-launcher`, `target/native-project`, `target/sdk-game`,
+    `/tmp/mwwr-*`) to reclaim disk space while keeping the tested `target/*.hmod`.
 - Record the actual Nightly, test results, native audit, and unverified
   runtime behaviour in `VALIDATION.md` when delivering a build. Build and
   audit the exact `.hmod` being delivered. Report its checksum for registry
-  updates. For requested PR updates, use configured remotes and access. If
-  unavailable, report the blocker and leave the tested package ready without
-  requesting repository access.
+  updates. In `horizon-rust/horizon-mods` PRs, never add `key` or `signature`
+  fields to `mods/minimap_worldmap_waypoints_reworked.toml` (this mod ID has an
+  archived unsigned entry and registry checks require preserving that state).
+  For requested PR updates, use configured remotes and access (prefer
+  `gh api -X PATCH repos/<owner>/<repo>/pulls/<n>` if `gh pr edit` fails on
+  deprecated GraphQL fields). If unavailable, report the blocker and leave the
+  tested package ready without requesting repository access.

@@ -275,6 +275,10 @@
       "hash": "ca4e3e3d83566e0dd803b75f066e899a"
     },
     {
+      "id": "handle:EntityRef::known_uuid",
+      "hash": "4a389ce67d0f06543baacb236047e99f"
+    },
+    {
       "id": "handle:EntityRef::level",
       "hash": "7a0d0a22bb6055532aa2d1078130588d"
     },
@@ -361,6 +365,10 @@
     {
       "id": "handle:Identifier::from_parts",
       "hash": "67b9cde4dab83525e800cf4bdc7e22e1"
+    },
+    {
+      "id": "handle:Identifier::heap_bytes",
+      "hash": "ce219801d8d4720dc2164ab49a7c09d7"
     },
     {
       "id": "handle:Identifier::namespace",
@@ -1742,6 +1750,13 @@
       ]
     },
     {
+      "id": "method:prelude::ScoreboardClientHost::entity_is_invisible_to",
+      "hash": "6061b002a181502bf07fe63879ebc369",
+      "reached_from": [
+        "trait:ClientHost"
+      ]
+    },
+    {
       "id": "method:prelude::ScreensClientHost::mod_screen",
       "hash": "9619a662ef3db9c3d5b33725852493f8",
       "reached_from": [
@@ -1959,6 +1974,10 @@
     {
       "id": "trait:prelude::ResourcesHost",
       "hash": "e2cde1a0bfba965c2c15677b5bc613cc"
+    },
+    {
+      "id": "trait:prelude::ScoreboardClientHost",
+      "hash": "61a7d7c2aae004ff03e2ad1c845b864d"
     },
     {
       "id": "trait:prelude::ScreensClientHost",
@@ -4473,7 +4492,7 @@
         "atlas",
         "definition"
       ],
-      "built_at": "src/appearance.rs:27"
+      "built_at": "src/appearance.rs:28"
     },
     {
       "id": "type:TextureAtlasRegistration.atlas",

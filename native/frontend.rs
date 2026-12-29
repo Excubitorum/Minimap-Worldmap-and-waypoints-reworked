@@ -278,6 +278,13 @@ struct MapEntity {
     label: String,
 }
 
+#[derive(Clone, Debug)]
+struct MapPlayer {
+    pos: [f64; 3],
+    name: String,
+    is_friend: bool,
+}
+
 struct State {
     mode: Mode,
     session: u64,
@@ -317,12 +324,16 @@ struct State {
     lod_distance: Option<i32>,
     last_lod_cfg_check: Instant,
     entities: Vec<MapEntity>,
+    players: Vec<MapPlayer>,
+    friends: Vec<String>,
     last_entity_poll: Instant,
     hover: HoverTooltip,
     settings_scroll_px: f32,
     settings_ram_dragging: bool,
     settings_confirm_reset: bool,
     settings_return_to_map: bool,
+    friend_input: String,
+    friend_input_focused: bool,
 }
 
 impl Default for State {
@@ -366,12 +377,16 @@ impl Default for State {
             lod_distance: None,
             last_lod_cfg_check: Instant::now() - Duration::from_secs(5),
             entities: Vec::new(),
+            players: Vec::new(),
+            friends: Vec::new(),
             last_entity_poll: Instant::now() - Duration::from_secs(1),
             hover: HoverTooltip::default(),
             settings_scroll_px: 0.0,
             settings_ram_dragging: false,
             settings_confirm_reset: false,
             settings_return_to_map: false,
+            friend_input: String::new(),
+            friend_input_focused: false,
         }
     }
 }
@@ -400,6 +415,8 @@ pub fn on_disconnect() {
     st.waypoints.clear();
     st.waypoint_labels.clear();
     st.entities.clear();
+    st.players.clear();
+    st.friend_input_focused = false;
     st.caches.preview = None;
     st.caches.title_open = false;
     st.menu = None;
@@ -421,7 +438,7 @@ pub fn title_overlay_active() -> bool {
     state().caches.title_open
 }
 
-pub fn open_settings_from_options(host: &mut dyn ClientHost, _controller: &runtime::Controller) {
+pub fn open_settings_from_options(host: &mut dyn ClientHost, controller: &runtime::Controller) {
     let in_mod_screen = host.playing() && host.mod_screen_open(runtime::MOD_ID);
     let mut st = state();
     st.mode = Mode::Settings;
@@ -430,6 +447,9 @@ pub fn open_settings_from_options(host: &mut dyn ClientHost, _controller: &runti
     st.settings_scroll_px = 0.0;
     st.settings_ram_dragging = false;
     st.settings_confirm_reset = false;
+    st.friend_input.clear();
+    st.friend_input_focused = false;
+    st.friends = controller.friends();
     st.menu = None;
     st.info = None;
     st.share = None;
@@ -452,6 +472,7 @@ pub fn open_cache_manager_from_settings(
 }
 
 pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controller) {
+    appearance::ensure_loaded(host);
     let update_started = Instant::now();
     {
         let mut st = state();
@@ -528,6 +549,8 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
             st.last_minimap_key = (0, 0, 0, 0, 0, false, false);
             st.sampler.reset();
             st.entities.clear();
+            st.players.clear();
+            st.friends = controller.friends();
             controller.maps.reset(st.session);
             textures::queue_clear();
             sharing::update_world(&world);
@@ -554,13 +577,28 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
             st.lod_distance = read_lod_distance();
         }
 
-        if settings.show_entities {
+        if settings.show_entities || settings.show_players {
             if st.last_entity_poll.elapsed() >= Duration::from_millis(100) {
                 st.last_entity_poll = Instant::now();
-                poll_entities(host, &mut st, &settings);
+                st.friends = controller.friends();
+                if settings.show_entities {
+                    poll_entities(host, &mut st, &settings);
+                } else if !st.entities.is_empty() {
+                    st.entities.clear();
+                }
+                if settings.show_players {
+                    poll_players(host, &mut st, &settings);
+                } else if !st.players.is_empty() {
+                    st.players.clear();
+                }
             }
-        } else if !st.entities.is_empty() {
-            st.entities.clear();
+        } else {
+            if !st.entities.is_empty() {
+                st.entities.clear();
+            }
+            if !st.players.is_empty() {
+                st.players.clear();
+            }
         }
 
         if !st.world.is_empty() {
@@ -1102,8 +1140,38 @@ pub fn draw_minimap(
     }
 
     // Draw living entities inside the minimap.
+    let minimap_px = (inner[2] / geometry.texels.max(1) as f32).clamp(0.35, 0.85);
+    let zoom_shrink = (1.0 / settings.blocks_per_pixel.max(1.0).sqrt()).clamp(0.65, 1.0);
+    let entity_unit = minimap_px * zoom_shrink;
     if settings.show_entities && mini_dim == st.actual_dimension {
-        draw_minimap_entities(draw, &st, &settings, inner, center, bpp, sin, cos, radius);
+        draw_minimap_entities(
+            draw,
+            &st,
+            &settings,
+            inner,
+            center,
+            bpp,
+            sin,
+            cos,
+            radius,
+            entity_unit,
+        );
+    }
+
+    // Draw other players inside the minimap.
+    if settings.show_players && mini_dim == st.actual_dimension {
+        draw_minimap_players(
+            draw,
+            &st,
+            &settings,
+            inner,
+            center,
+            bpp,
+            sin,
+            cos,
+            radius,
+            entity_unit,
+        );
     }
 
     // Draw waypoints inside the minimap.
@@ -1168,19 +1236,18 @@ pub fn draw_minimap(
         let rad = (st.player_yaw as f64 + 180.0).to_radians();
         [rad.sin() as f32, -rad.cos() as f32]
     };
-    // The marker scales with the minimap's own pixels, like Xaero's arrow
-    // (about 19 screen pixels at its auto scale 2 and arrow scale 1.5), not
-    // with the GUI scale, where it covered a large part of the map.
+    // Player marker stays fixed in minimap pixels (never grows on zoom-out)
+    // and clearly larger than the compact entity diamonds.
     let marker = minimap_marker_length(inner[2], geometry.texels);
     if !appearance::player_marker(
         draw,
         &settings,
         center,
         forward,
-        marker * 10.0 / 9.0,
+        marker * 2.0,
         MarkerShade::Normal,
     ) {
-        draw_classic_arrow_sized(draw, center, forward, PLAYER_ARROW, marker);
+        draw_classic_arrow_sized(draw, center, forward, PLAYER_ARROW, marker * 1.45);
     }
 
     // Draw Overworld/Nether coordinate lines below the minimap.
@@ -1294,6 +1361,10 @@ pub fn press(
                     st.mode = Mode::Settings;
                     st.settings_return_to_map = true;
                     st.settings_scroll_px = 0.0;
+                    st.friend_input.clear();
+                    st.friend_input_focused = false;
+                    st.friends = controller.friends();
+                    runtime::set_text_input(false);
                     st.settings_ram_dragging = false;
                     st.settings_confirm_reset = false;
                     return true;
@@ -1509,7 +1580,7 @@ pub fn scroll(
             true
         }
         Mode::Settings => {
-            let max = settings_max_scroll(screen.rect[3]);
+            let max = settings_max_scroll(screen.rect[2], screen.rect[3], st.friends.len());
             st.settings_scroll_px = (st.settings_scroll_px - delta as f32 * 24.0).clamp(0.0, max);
             true
         }
@@ -1550,6 +1621,11 @@ pub fn key(
             return true;
         }
         if st.mode == Mode::Settings {
+            if st.friend_input_focused {
+                st.friend_input_focused = false;
+                runtime::set_text_input(false);
+                return true;
+            }
             if st.caches.title_open {
                 st.caches.title_open = false;
                 st.settings_confirm_reset = false;
@@ -1591,6 +1667,17 @@ pub fn key(
             return true;
         }
         return false;
+    }
+    if st.mode == Mode::Settings && st.friend_input_focused {
+        if key == "key.keyboard.backspace" {
+            st.friend_input.pop();
+            return true;
+        }
+        if key == "key.keyboard.enter" || key == "key.keyboard.keypad.enter" {
+            submit_friend_input(controller, &mut st);
+            return true;
+        }
+        return true;
     }
     if st.mode == Mode::Name {
         if key == "key.keyboard.backspace" {
@@ -1635,6 +1722,12 @@ pub fn character(title: bool, ch: char) -> bool {
     }
     if ch.is_control() {
         return false;
+    }
+    if st.mode == Mode::Settings && st.friend_input_focused {
+        if !matches!(ch, ',' | '\n' | '\r' | '\t') && st.friend_input.chars().count() < 32 {
+            st.friend_input.push(ch);
+        }
+        return true;
     }
     if st.mode == Mode::Name
         && let Some(form) = &mut st.name_form
@@ -2280,6 +2373,11 @@ fn draw_map_screen(
         draw_world_map_entities(draw, &st, &settings, &view, rect);
     }
 
+    // Other players on map (cyan markers, green/hidden for friends).
+    if settings.show_players && dim == st.actual_dimension {
+        draw_world_map_players(draw, &st, &view, rect);
+    }
+
     // Waypoints on map (with smooth frame-rate-independent pill expansion on hover).
     draw_map_waypoints(
         draw,
@@ -2308,8 +2406,10 @@ fn draw_map_screen(
     if inside(p_screen, rect) {
         let rad = (st.player_yaw as f64 + 180.0).to_radians();
         let fwd = [rad.sin() as f32, -rad.cos() as f32];
-        if !appearance::player_marker(draw, settings, p_screen, fwd, 12.0, shade) {
-            draw_classic_arrow(draw, p_screen, fwd, PLAYER_ARROW);
+        let world_bpp = (view.span[0] / view.width.max(1) as f64).max(1.0) as f32;
+        let zoom_scale = (1.0 / world_bpp.powf(0.25)).clamp(0.70, 1.0);
+        if !appearance::player_marker(draw, settings, p_screen, fwd, 16.0 * zoom_scale, shade) {
+            draw_classic_arrow_sized(draw, p_screen, fwd, PLAYER_ARROW, 10.0 * zoom_scale);
         }
     } else if let Some((pos, dir)) = edge_indicator(p_screen, rect) {
         draw_classic_arrow(draw, pos, dir, PLAYER_ARROW);
@@ -2639,7 +2739,7 @@ fn draw_performance_panel(
         "{}: {} (draw {})  LOD: {}  Q: {}",
         tr("Chunks", "Чанки", "Chunks", "Chunks", "Chunks"),
         map_stats.detailed_tiles,
-        tex_stats.atlas_chunks,
+        tex_stats.atlas_chunks + tex_stats.atlas_coarse,
         map_stats.lod_tiles,
         smp_stats.pending_chunks + map_stats.dirty_overviews,
     );
@@ -4802,39 +4902,66 @@ fn poll_entities(host: &dyn ClientHost, st: &mut State, settings: &Settings) {
     st.entities.extend(found.into_iter().map(|(_, e)| e));
 }
 
-/// Draws a crisp 9×9 diamond marker with a 1px dark outline and an interior
-/// up/down arrow when the entity's Y differs from the player by more than 4 blocks.
+/// Draws a compact 7×7-unit diamond marker with a 1-unit dark outline and an
+/// interior up/down arrow when the entity's Y differs from the player by >4 blocks.
+fn draw_entity_diamond_scaled(
+    draw: &mut dyn DrawContext,
+    at: [f32; 2],
+    fill: u32,
+    elevation: runtime::EntityElevation,
+    unit: f32,
+) {
+    let u = unit.max(0.25);
+    let cx = at[0];
+    let cy = at[1];
+    let border = 0xe60a0d12;
+    for dy in -3_i32..=3 {
+        let hw = (3 - dy.abs()) as f32;
+        draw.fill(
+            [
+                cx - (hw + 0.5) * u,
+                cy + (dy as f32 - 0.5) * u,
+                (hw * 2.0 + 1.0) * u,
+                u,
+            ],
+            border,
+        );
+    }
+    for dy in -2_i32..=2 {
+        let hw = (2 - dy.abs()) as f32;
+        draw.fill(
+            [
+                cx - (hw + 0.5) * u,
+                cy + (dy as f32 - 0.5) * u,
+                (hw * 2.0 + 1.0) * u,
+                u,
+            ],
+            fill,
+        );
+    }
+    let arrow = arrow_contrast_color(fill);
+    match elevation {
+        runtime::EntityElevation::Above => {
+            draw.fill([cx - 0.5 * u, cy - 2.5 * u, u, u], arrow);
+            draw.fill([cx - 1.5 * u, cy - 1.5 * u, 3.0 * u, u], arrow);
+            draw.fill([cx - 0.5 * u, cy - 0.5 * u, u, 2.0 * u], arrow);
+        }
+        runtime::EntityElevation::Below => {
+            draw.fill([cx - 0.5 * u, cy - 1.5 * u, u, 2.0 * u], arrow);
+            draw.fill([cx - 1.5 * u, cy + 0.5 * u, 3.0 * u, u], arrow);
+            draw.fill([cx - 0.5 * u, cy + 1.5 * u, u, u], arrow);
+        }
+        runtime::EntityElevation::Same => {}
+    }
+}
+
 fn draw_entity_diamond(
     draw: &mut dyn DrawContext,
     at: [f32; 2],
     fill: u32,
     elevation: runtime::EntityElevation,
 ) {
-    let cx = at[0].round();
-    let cy = at[1].round();
-    let border = 0xe60a0d12;
-    for dy in -4_i32..=4 {
-        let hw = (4 - dy.abs()) as f32;
-        draw.fill([cx - hw, cy + dy as f32, hw * 2.0 + 1.0, 1.0], border);
-    }
-    for dy in -3_i32..=3 {
-        let hw = (3 - dy.abs()) as f32;
-        draw.fill([cx - hw, cy + dy as f32, hw * 2.0 + 1.0, 1.0], fill);
-    }
-    let arrow = arrow_contrast_color(fill);
-    match elevation {
-        runtime::EntityElevation::Above => {
-            draw.fill([cx, cy - 2.0, 1.0, 1.0], arrow);
-            draw.fill([cx - 1.0, cy - 1.0, 3.0, 1.0], arrow);
-            draw.fill([cx, cy, 1.0, 3.0], arrow);
-        }
-        runtime::EntityElevation::Below => {
-            draw.fill([cx, cy - 2.0, 1.0, 3.0], arrow);
-            draw.fill([cx - 1.0, cy + 1.0, 3.0, 1.0], arrow);
-            draw.fill([cx, cy + 2.0, 1.0, 1.0], arrow);
-        }
-        runtime::EntityElevation::Same => {}
-    }
+    draw_entity_diamond_scaled(draw, at, fill, elevation, 1.0);
 }
 
 fn draw_entity_label(draw: &mut dyn DrawContext, at: [f32; 2], label: &str, clip: [f32; 4]) {
@@ -4845,7 +4972,7 @@ fn draw_entity_label(draw: &mut dyn DrawContext, at: [f32; 2], label: &str, clip
     let bw = tw + 4.0;
     let bh = 9.0;
     let bx = (at[0].round() - bw * 0.5).round();
-    let by = at[1].round() + 6.0;
+    let by = at[1].round() + 5.0;
     if bx < clip[0] || by < clip[1] || bx + bw > clip[0] + clip[2] || by + bh > clip[1] + clip[3] {
         return;
     }
@@ -4864,6 +4991,7 @@ fn draw_minimap_entities(
     sin: f64,
     cos: f64,
     radius: f32,
+    unit: f32,
 ) {
     let player_y = st.player_pos[1];
     for entity in &st.entities {
@@ -4878,13 +5006,10 @@ fn draw_minimap_entities(
         } else if sx.abs() > f64::from(radius) || sy.abs() > f64::from(radius) {
             continue;
         }
-        let pt = [
-            (center[0] + sx as f32).round(),
-            (center[1] + sy as f32).round(),
-        ];
+        let pt = [center[0] + sx as f32, center[1] + sy as f32];
         let color = entity_color(settings, entity.disposition);
         let elev = runtime::entity_elevation(entity.pos[1], player_y);
-        draw_entity_diamond(draw, pt, color, elev);
+        draw_entity_diamond_scaled(draw, pt, color, elev, unit);
         if settings.entity_labels {
             draw_entity_label(draw, pt, &entity.label, inner);
         }
@@ -4900,7 +5025,9 @@ fn draw_world_map_entities(
 ) {
     let player_y = st.player_pos[1];
     let bpp = view.span[0] / view.width.max(1) as f64;
-    let show_labels = settings.entity_labels && bpp <= 4.0;
+    let zoom_scale = (1.0 / (bpp as f32).max(1.0).sqrt()).clamp(0.45, 1.0);
+    let unit = 0.85 * zoom_scale;
+    let show_labels = settings.entity_labels && bpp <= 2.5;
     for entity in &st.entities {
         let sp = view.screen_at([entity.pos[0], entity.pos[2]]);
         let pt = [sp[0] as f32, sp[1] as f32];
@@ -4909,9 +5036,251 @@ fn draw_world_map_entities(
         }
         let color = entity_color(settings, entity.disposition);
         let elev = runtime::entity_elevation(entity.pos[1], player_y);
-        draw_entity_diamond(draw, pt, color, elev);
+        draw_entity_diamond_scaled(draw, pt, color, elev, unit);
         if show_labels {
             draw_entity_label(draw, pt, &entity.label, rect);
+        }
+    }
+}
+
+fn poll_players(host: &dyn ClientHost, st: &mut State, settings: &Settings) {
+    const MAX_MAP_PLAYERS: usize = 128;
+    const PLAYER_SEARCH_RADIUS: f64 = 512.0;
+    st.players.clear();
+    let Some(level) = host.client_session().client_level() else {
+        return;
+    };
+    let min = [
+        st.player_pos[0] - PLAYER_SEARCH_RADIUS,
+        -128.0,
+        st.player_pos[2] - PLAYER_SEARCH_RADIUS,
+    ];
+    let max = [
+        st.player_pos[0] + PLAYER_SEARCH_RADIUS,
+        384.0,
+        st.player_pos[2] + PLAYER_SEARCH_RADIUS,
+    ];
+    let Some(all) = level.entities_in(host, min, max) else {
+        return;
+    };
+    let local_player = host.local_player();
+    let local_entity = local_player.map(|p| p.entity());
+    // Resolve clean GameProfile usernames via the Tab list when available so
+    // server rank prefixes/formatting codes never interfere with friend matching.
+    let tab_names: std::collections::HashMap<u128, String> = host
+        .client_session()
+        .client_tab_list()
+        .map(|list| {
+            list.entries
+                .into_iter()
+                .filter(|e| !e.name.trim().is_empty())
+                .map(|e| (e.uuid, e.name))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut found: Vec<(f64, MapPlayer)> = Vec::new();
+    for entity in all {
+        if Some(entity) == local_entity {
+            continue;
+        }
+        let Some(kind) = entity.kind(host) else {
+            continue;
+        };
+        if kind.id(host) != "minecraft:player" {
+            continue;
+        }
+        if let Some(lp) = local_player
+            && host.entity_is_invisible_to(entity, lp) == Some(true)
+        {
+            continue;
+        }
+        let Some(pos) = entity.position(host) else {
+            continue;
+        };
+        let raw_name = entity
+            .known_uuid(host)
+            .and_then(|uuid| tab_names.get(&uuid).cloned())
+            .or_else(|| entity.name(host))
+            .unwrap_or_else(|| "Player".to_owned());
+        let name = runtime::strip_formatting_codes(&raw_name).trim().to_owned();
+        let name = if name.is_empty() {
+            "Player".to_owned()
+        } else {
+            name
+        };
+        let is_friend = runtime::is_friend_name(&st.friends, &name);
+        if is_friend && settings.friend_display == runtime::minimap::FriendDisplay::Hidden {
+            continue;
+        }
+        let dx = pos[0] - st.player_pos[0];
+        let dz = pos[2] - st.player_pos[2];
+        found.push((
+            dx * dx + dz * dz,
+            MapPlayer {
+                pos,
+                name,
+                is_friend,
+            },
+        ));
+    }
+    if found.len() > MAX_MAP_PLAYERS {
+        found.select_nth_unstable_by(MAX_MAP_PLAYERS, |a, b| {
+            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        found.truncate(MAX_MAP_PLAYERS);
+    }
+    st.players.extend(found.into_iter().map(|(_, p)| p));
+}
+
+const OTHER_PLAYER_COLOR: u32 = 0xff4cc3ff;
+const FRIEND_PLAYER_COLOR: u32 = 0xff3ee05e;
+
+/// Draws a distinct rounded badge for another player (cyan for regular players,
+/// bright green for friends) with an interior elevation arrow when Y differs by >4 blocks.
+fn draw_other_player_marker(
+    draw: &mut dyn DrawContext,
+    at: [f32; 2],
+    fill: u32,
+    elevation: runtime::EntityElevation,
+    unit: f32,
+) {
+    let u = (unit * 1.15).max(0.35);
+    let cx = at[0];
+    let cy = at[1];
+    let border = 0xf0080c12;
+    for dy in -4_i32..=4 {
+        let hw = match dy.abs() {
+            4 => 2.0,
+            3 => 3.0,
+            _ => 4.0,
+        };
+        draw.fill(
+            [
+                cx - (hw + 0.5) * u,
+                cy + (dy as f32 - 0.5) * u,
+                (hw * 2.0 + 1.0) * u,
+                u,
+            ],
+            border,
+        );
+    }
+    for dy in -3_i32..=3 {
+        let hw = match dy.abs() {
+            3 => 2.0,
+            _ => 3.0,
+        };
+        draw.fill(
+            [
+                cx - (hw + 0.5) * u,
+                cy + (dy as f32 - 0.5) * u,
+                (hw * 2.0 + 1.0) * u,
+                u,
+            ],
+            fill,
+        );
+    }
+    let inner = arrow_contrast_color(fill);
+    match elevation {
+        runtime::EntityElevation::Above => {
+            draw.fill([cx - 0.5 * u, cy - 2.5 * u, u, u], inner);
+            draw.fill([cx - 1.5 * u, cy - 1.5 * u, 3.0 * u, u], inner);
+            draw.fill([cx - 0.5 * u, cy - 0.5 * u, u, 2.5 * u], inner);
+        }
+        runtime::EntityElevation::Below => {
+            draw.fill([cx - 0.5 * u, cy - 2.0 * u, u, 2.5 * u], inner);
+            draw.fill([cx - 1.5 * u, cy + 0.5 * u, 3.0 * u, u], inner);
+            draw.fill([cx - 0.5 * u, cy + 1.5 * u, u, u], inner);
+        }
+        runtime::EntityElevation::Same => {
+            draw.fill([cx - 1.0 * u, cy - 1.0 * u, 2.0 * u, 2.0 * u], 0xffffffff);
+        }
+    }
+}
+
+fn draw_player_name_tag(
+    draw: &mut dyn DrawContext,
+    at: [f32; 2],
+    name: &str,
+    is_friend: bool,
+    clip: [f32; 4],
+) {
+    if name.is_empty() {
+        return;
+    }
+    let tw = draw.text_width(name);
+    let bw = tw + 4.0;
+    let bh = 9.0;
+    let bx = (at[0].round() - bw * 0.5).round().clamp(
+        clip[0] + 1.0,
+        (clip[0] + clip[2] - bw - 1.0).max(clip[0] + 1.0),
+    );
+    let by = (at[1].round() + 5.5).round();
+    if by < clip[1] || by + bh > clip[1] + clip[3] || bx + bw > clip[0] + clip[2] {
+        return;
+    }
+    draw.fill([bx, by, bw, bh], 0xc80d1218);
+    let color = if is_friend { 0xff7cff8e } else { 0xffeef6ff };
+    draw.text(name, [bx + 2.0, by + 0.5], color, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_minimap_players(
+    draw: &mut dyn DrawContext,
+    st: &State,
+    settings: &Settings,
+    inner: [f32; 4],
+    center: [f32; 2],
+    bpp: f64,
+    sin: f64,
+    cos: f64,
+    radius: f32,
+    unit: f32,
+) {
+    let player_y = st.player_pos[1];
+    for p in &st.players {
+        let dx = (p.pos[0] - st.player_pos[0]) / bpp;
+        let dz = (p.pos[2] - st.player_pos[2]) / bpp;
+        let sx = dx * cos + dz * sin;
+        let sy = -dx * sin + dz * cos;
+        if settings.round {
+            if sx * sx + sy * sy > f64::from(radius * radius) {
+                continue;
+            }
+        } else if sx.abs() > f64::from(radius) || sy.abs() > f64::from(radius) {
+            continue;
+        }
+        let pt = [center[0] + sx as f32, center[1] + sy as f32];
+        let fill = if p.is_friend {
+            FRIEND_PLAYER_COLOR
+        } else {
+            OTHER_PLAYER_COLOR
+        };
+        let elev = runtime::entity_elevation(p.pos[1], player_y);
+        draw_other_player_marker(draw, pt, fill, elev, unit);
+        draw_player_name_tag(draw, pt, &p.name, p.is_friend, inner);
+    }
+}
+
+fn draw_world_map_players(draw: &mut dyn DrawContext, st: &State, view: &View, rect: [f32; 4]) {
+    let player_y = st.player_pos[1];
+    let bpp = view.span[0] / view.width.max(1) as f64;
+    let zoom_scale = (1.0 / (bpp as f32).max(1.0).sqrt()).clamp(0.5, 1.0);
+    let unit = 0.9 * zoom_scale;
+    for p in &st.players {
+        let sp = view.screen_at([p.pos[0], p.pos[2]]);
+        let pt = [sp[0] as f32, sp[1] as f32];
+        if !inside(pt, rect) {
+            continue;
+        }
+        let fill = if p.is_friend {
+            FRIEND_PLAYER_COLOR
+        } else {
+            OTHER_PLAYER_COLOR
+        };
+        let elev = runtime::entity_elevation(p.pos[1], player_y);
+        draw_other_player_marker(draw, pt, fill, elev, unit);
+        if bpp <= 4.0 || p.is_friend {
+            draw_player_name_tag(draw, pt, &p.name, p.is_friend, rect);
         }
     }
 }
@@ -5451,11 +5820,68 @@ struct SettingsButtonItem {
     rect: [f32; 4],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlayerMarkerChoice {
+    Classic,
+    Arrow(runtime::minimap::ArrowStyle),
+    Spear(runtime::minimap::SpearStyle),
+}
+
+impl PlayerMarkerChoice {
+    const ALL: [Self; 11] = [
+        Self::Classic,
+        Self::Arrow(runtime::minimap::ArrowStyle::Standard),
+        Self::Arrow(runtime::minimap::ArrowStyle::Spectral),
+        Self::Arrow(runtime::minimap::ArrowStyle::Tipped),
+        Self::Spear(runtime::minimap::SpearStyle::Wooden),
+        Self::Spear(runtime::minimap::SpearStyle::Stone),
+        Self::Spear(runtime::minimap::SpearStyle::Copper),
+        Self::Spear(runtime::minimap::SpearStyle::Iron),
+        Self::Spear(runtime::minimap::SpearStyle::Golden),
+        Self::Spear(runtime::minimap::SpearStyle::Diamond),
+        Self::Spear(runtime::minimap::SpearStyle::Netherite),
+    ];
+
+    fn from_settings(settings: &Settings) -> Self {
+        match settings.player_marker {
+            runtime::minimap::PlayerMarkerKind::Classic => Self::Classic,
+            runtime::minimap::PlayerMarkerKind::Arrow => Self::Arrow(settings.player_arrow),
+            runtime::minimap::PlayerMarkerKind::Spear => Self::Spear(settings.player_spear),
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Classic => runtime::minimap::PlayerMarkerKind::Classic.label().into(),
+            Self::Arrow(style) => format!(
+                "{}: {}",
+                runtime::minimap::PlayerMarkerKind::Arrow.label(),
+                style.label()
+            ),
+            Self::Spear(style) => format!(
+                "{}: {}",
+                runtime::minimap::PlayerMarkerKind::Spear.label(),
+                style.label()
+            ),
+        }
+    }
+}
+
+struct SettingsMarkerTile {
+    choice: PlayerMarkerChoice,
+    rect: [f32; 4],
+}
+
 struct SettingsColorRow {
     button_id: usize,
     label: &'static str,
     row_rect: [f32; 4],
     swatches: [[f32; 4]; 8],
+}
+
+struct SettingsFriendChip {
+    index: usize,
+    rect: [f32; 4],
 }
 
 struct SettingsLayout {
@@ -5464,18 +5890,25 @@ struct SettingsLayout {
     total_height: f32,
     sections: Vec<SettingsSection>,
     buttons: Vec<SettingsButtonItem>,
+    marker_box: [f32; 4],
+    markers: Vec<SettingsMarkerTile>,
     colors: Vec<SettingsColorRow>,
+    friends_box: [f32; 4],
+    friend_input_rect: [f32; 4],
+    friend_add_rect: [f32; 4],
+    friend_chips: Vec<SettingsFriendChip>,
     ram_slider: [f32; 4],
 }
 
-fn settings_layout(sw: f32, scroll_px: f32) -> SettingsLayout {
+fn settings_layout(sw: f32, scroll_px: f32, friend_count: usize) -> SettingsLayout {
     let content_w = (sw - 40.0).clamp(260.0, 560.0).floor();
     let content_x = ((sw - content_w) * 0.5).floor();
     let col_gap = 8.0;
     let col_w = ((content_w - col_gap) * 0.5).floor();
 
     let mut sections = Vec::with_capacity(4);
-    let mut buttons = Vec::with_capacity(27);
+    let mut buttons = Vec::with_capacity(24);
+    let mut markers = Vec::with_capacity(PlayerMarkerChoice::ALL.len());
     let mut colors = Vec::with_capacity(3);
 
     let mut y = 8.0_f32;
@@ -5507,17 +5940,49 @@ fn settings_layout(sw: f32, scroll_px: f32) -> SettingsLayout {
     // 1. Minimap
     push_grid(
         tr("Minimap", "Миникарта", "Minicarte", "Minimapa", "Minikarte"),
-        &[0, 1, 2, 3, 4, 5, 15, 16, 7, 21, 22, 23],
+        &[0, 1, 2, 3, 4, 5, 15, 16, 7],
         &mut sections,
         &mut buttons,
         &mut y,
     );
-    y += SETTINGS_SECTION_GAP;
+    // Visual player marker selector (Classic + 3 Arrows + 7 Spears)
+    let tile_size = 26.0_f32;
+    let tile_gap = 5.0_f32;
+    let per_row = (((content_w - 12.0 + tile_gap) / (tile_size + tile_gap)).floor() as usize)
+        .clamp(4, PlayerMarkerChoice::ALL.len());
+    let marker_rows = PlayerMarkerChoice::ALL.len().div_ceil(per_row);
+    let marker_box_h = 20.0 + marker_rows as f32 * (tile_size + tile_gap) + 3.0;
+    let marker_box = [
+        content_x,
+        SETTINGS_HEADER_H + y - scroll_px,
+        content_w,
+        marker_box_h,
+    ];
+    for (idx, &choice) in PlayerMarkerChoice::ALL.iter().enumerate() {
+        let row = idx / per_row;
+        let col = idx % per_row;
+        let row_items = (PlayerMarkerChoice::ALL.len() - row * per_row).min(per_row);
+        let row_w = row_items as f32 * tile_size + (row_items.saturating_sub(1)) as f32 * tile_gap;
+        let start_x = content_x + ((content_w - row_w) * 0.5).floor();
+        let tx = start_x + col as f32 * (tile_size + tile_gap);
+        let ty = marker_box[1] + 19.0 + row as f32 * (tile_size + tile_gap);
+        markers.push(SettingsMarkerTile {
+            choice,
+            rect: [tx, ty, tile_size, tile_size],
+        });
+    }
+    y += marker_box_h + SETTINGS_SECTION_GAP;
 
-    // 2. Entities & visual color selector
+    // 2. Entities & Players
     push_grid(
-        tr("Entities", "Существа", "Entités", "Entidades", "Kreaturen"),
-        &[26, 27],
+        tr(
+            "Entities & players",
+            "Существа и игроки",
+            "Entités et joueurs",
+            "Entidades y jugadores",
+            "Kreaturen & Spieler",
+        ),
+        &[26, 27, 32, 33],
         &mut sections,
         &mut buttons,
         &mut y,
@@ -5559,7 +6024,51 @@ fn settings_layout(sw: f32, scroll_px: f32) -> SettingsLayout {
         });
         y += SETTINGS_COLOR_PITCH;
     }
-    y += SETTINGS_SECTION_GAP;
+
+    // Inline Friends list manager (input box + Add button + removable nickname chips)
+    let chip_h = 18.0_f32;
+    let chip_gap = 4.0_f32;
+    let chips_per_row = ((content_w - 12.0) / 112.0).floor().clamp(2.0, 4.0) as usize;
+    let chip_w = (((content_w - 12.0) - chip_gap * (chips_per_row.saturating_sub(1)) as f32)
+        / chips_per_row as f32)
+        .floor();
+    let chip_rows = if friend_count == 0 {
+        1
+    } else {
+        friend_count.div_ceil(chips_per_row)
+    };
+    let friends_box_h = 44.0 + chip_rows as f32 * (chip_h + chip_gap) + 4.0;
+    let friends_box = [
+        content_x,
+        SETTINGS_HEADER_H + y - scroll_px,
+        content_w,
+        friends_box_h,
+    ];
+    let add_w = 72.0_f32;
+    let friend_input_rect = [
+        content_x + 6.0,
+        friends_box[1] + 20.0,
+        (content_w - 18.0 - add_w).max(80.0),
+        18.0,
+    ];
+    let friend_add_rect = [
+        friend_input_rect[0] + friend_input_rect[2] + 6.0,
+        friends_box[1] + 20.0,
+        add_w,
+        18.0,
+    ];
+    let mut friend_chips = Vec::with_capacity(friend_count);
+    for idx in 0..friend_count {
+        let row = idx / chips_per_row;
+        let col = idx % chips_per_row;
+        let cx = content_x + 6.0 + col as f32 * (chip_w + chip_gap);
+        let cy = friends_box[1] + 44.0 + row as f32 * (chip_h + chip_gap);
+        friend_chips.push(SettingsFriendChip {
+            index: idx,
+            rect: [cx, cy, chip_w, chip_h],
+        });
+    }
+    y += friends_box_h + SETTINGS_SECTION_GAP;
 
     // 3. Waypoints
     push_grid(
@@ -5606,14 +6115,20 @@ fn settings_layout(sw: f32, scroll_px: f32) -> SettingsLayout {
         total_height: y,
         sections,
         buttons,
+        marker_box,
+        markers,
         colors,
+        friends_box,
+        friend_input_rect,
+        friend_add_rect,
+        friend_chips,
         ram_slider,
     }
 }
 
-fn settings_max_scroll(sh: f32) -> f32 {
+fn settings_max_scroll(sw: f32, sh: f32, friend_count: usize) -> f32 {
     let viewport_h = (sh - SETTINGS_HEADER_H - SETTINGS_FOOTER_H).max(1.0);
-    let total = settings_layout(600.0, 0.0).total_height;
+    let total = settings_layout(sw, 0.0, friend_count).total_height;
     (total - viewport_h).max(0.0)
 }
 
@@ -5704,9 +6219,40 @@ fn settings_button_text(
             "Terreno lejano",
             "Fern-Gelände",
         ),
+        32 => tr("Show players", "Игроки", "Joueurs", "Jugadores", "Spieler"),
+        33 => tr("Friends", "Друзья", "Amis", "Amigos", "Freunde"),
         _ => "",
     };
     format!("{name}: {val}")
+}
+
+fn select_player_marker(controller: &runtime::Controller, choice: PlayerMarkerChoice) {
+    match choice {
+        PlayerMarkerChoice::Classic => {
+            if let Some(idx) = Settings::options(21)
+                .iter()
+                .position(|s| s.player_marker == runtime::minimap::PlayerMarkerKind::Classic)
+            {
+                controller.change_option(21, idx);
+            }
+        }
+        PlayerMarkerChoice::Arrow(style) => {
+            if let Some(idx) = Settings::options(22)
+                .iter()
+                .position(|s| s.player_arrow == style)
+            {
+                controller.change_option(22, idx);
+            }
+        }
+        PlayerMarkerChoice::Spear(style) => {
+            if let Some(idx) = Settings::options(23)
+                .iter()
+                .position(|s| s.player_spear == style)
+            {
+                controller.change_option(23, idx);
+            }
+        }
+    }
 }
 
 fn select_entity_color(
@@ -5757,9 +6303,10 @@ fn draw_settings_screen(
     mouse: [f32; 2],
 ) {
     let [sw, sh] = draw.size();
-    let max_scroll = settings_max_scroll(sh);
+    st.friends = controller.friends();
+    let max_scroll = settings_max_scroll(sw, sh, st.friends.len());
     st.settings_scroll_px = st.settings_scroll_px.clamp(0.0, max_scroll);
-    let layout = settings_layout(sw, st.settings_scroll_px);
+    let layout = settings_layout(sw, st.settings_scroll_px, st.friends.len());
 
     // Full backdrop
     draw.draw_menu_background([0.0, 0.0, sw, sh], false);
@@ -5816,6 +6363,108 @@ fn draw_settings_screen(
         }
         let label = settings_button_text(controller, settings, item.button_id);
         draw_text_button(draw, item.rect, &label, body_mouse, true, false);
+    }
+
+    // Visual player marker selector (Classic + 3 Arrows + 7 Spears)
+    let mb = layout.marker_box;
+    if mb[1] + mb[3] >= SETTINGS_HEADER_H && mb[1] <= sh - SETTINGS_FOOTER_H {
+        draw.fill(mb, 0x6612161d);
+        draw.fill([mb[0], mb[1], mb[2], 1.0], 0x33ffffff);
+        draw.fill([mb[0], mb[1] + mb[3] - 1.0, mb[2], 1.0], 0x33ffffff);
+        let active_choice = PlayerMarkerChoice::from_settings(settings);
+        let hovered_choice = layout
+            .markers
+            .iter()
+            .find(|t| mouse_in_body && inside(mouse, t.rect))
+            .map(|t| t.choice);
+        let shown_choice = hovered_choice.unwrap_or(active_choice);
+        let header_lbl = tr(
+            "Player marker",
+            "Маркер игрока",
+            "Marqueur du joueur",
+            "Marcador del jugador",
+            "Spielermarker",
+        );
+        draw.text(header_lbl, [mb[0] + 6.0, mb[1] + 5.0], INFO_TEXT, true);
+        let active_lbl = shown_choice.label();
+        let active_w = draw.text_width(&active_lbl);
+        draw.text(
+            &active_lbl,
+            [
+                (mb[0] + mb[2] - active_w - 6.0).max(mb[0] + 100.0),
+                mb[1] + 5.0,
+            ],
+            if hovered_choice.is_some() {
+                0xffffffa0
+            } else {
+                CHUNK_ACCENT
+            },
+            true,
+        );
+        let preview_fwd = [
+            std::f32::consts::FRAC_1_SQRT_2,
+            -std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        for tile in &layout.markers {
+            let r = tile.rect;
+            let selected = tile.choice == active_choice;
+            let hovered = mouse_in_body && inside(mouse, r);
+            let border = if selected {
+                0xffffffff
+            } else if hovered {
+                0xffffffa0
+            } else {
+                0xaa0a0d12
+            };
+            let bg = if selected {
+                0xaa2e4058
+            } else if hovered {
+                0x99242c38
+            } else {
+                0x88141820
+            };
+            draw.fill(r, border);
+            let pad = if selected { 2.0 } else { 1.0 };
+            draw.fill(
+                [
+                    r[0] + pad,
+                    r[1] + pad,
+                    (r[2] - pad * 2.0).max(1.0),
+                    (r[3] - pad * 2.0).max(1.0),
+                ],
+                bg,
+            );
+            let center = [r[0] + r[2] * 0.5, r[1] + r[3] * 0.5];
+            match tile.choice {
+                PlayerMarkerChoice::Classic => {
+                    draw_classic_arrow_sized(draw, center, preview_fwd, PLAYER_ARROW, 12.0);
+                }
+                PlayerMarkerChoice::Arrow(style) => {
+                    appearance::player_marker_preview(
+                        draw,
+                        runtime::minimap::PlayerMarkerKind::Arrow,
+                        style,
+                        settings.player_spear,
+                        center,
+                        preview_fwd,
+                        18.0,
+                        MarkerShade::Normal,
+                    );
+                }
+                PlayerMarkerChoice::Spear(style) => {
+                    appearance::player_marker_preview(
+                        draw,
+                        runtime::minimap::PlayerMarkerKind::Spear,
+                        settings.player_arrow,
+                        style,
+                        center,
+                        preview_fwd,
+                        18.0,
+                        MarkerShade::Normal,
+                    );
+                }
+            }
+        }
     }
 
     // Visual entity color selector rows
@@ -5893,6 +6542,158 @@ fn draw_settings_screen(
                 ],
                 0xff00_0000 | c.rgb(),
             );
+        }
+    }
+
+    // Inline Friends list box (nickname input + Add button + removable chips)
+    let fb = layout.friends_box;
+    if fb[1] + fb[3] >= SETTINGS_HEADER_H && fb[1] <= sh - SETTINGS_FOOTER_H {
+        draw.fill(fb, 0x6612161d);
+        draw.fill([fb[0], fb[1], fb[2], 1.0], 0x33ffffff);
+        draw.fill([fb[0], fb[1] + fb[3] - 1.0, fb[2], 1.0], 0x33ffffff);
+        let header = format!(
+            "{} ({})",
+            tr(
+                "Friends list",
+                "Список друзей",
+                "Liste d’amis",
+                "Lista de amigos",
+                "Freundesliste",
+            ),
+            st.friends.len()
+        );
+        draw.text(&header, [fb[0] + 6.0, fb[1] + 5.0], INFO_TEXT, true);
+        let mode_label = settings.friend_display.label();
+        let mode_w = draw.text_width(mode_label);
+        let mode_color = match settings.friend_display {
+            runtime::minimap::FriendDisplay::Green => 0xff7cff8e,
+            runtime::minimap::FriendDisplay::Hidden => INFO_MUTED,
+        };
+        draw.text(
+            mode_label,
+            [fb[0] + fb[2] - mode_w - 6.0, fb[1] + 5.0],
+            mode_color,
+            true,
+        );
+        vanilla_text_field(draw, layout.friend_input_rect, st.friend_input_focused);
+        let field_max_w = (layout.friend_input_rect[2] - 8.0).max(16.0);
+        if st.friend_input.is_empty() && !st.friend_input_focused {
+            let hint = fit_text(
+                tr(
+                    "Enter friend nickname…",
+                    "Введите никнейм друга…",
+                    "Pseudo d’un ami…",
+                    "Nombre del amigo…",
+                    "Freundesname eingeben…",
+                ),
+                field_max_w,
+                |s| draw.text_width(s),
+            );
+            draw.text(
+                &hint,
+                [
+                    layout.friend_input_rect[0] + 4.0,
+                    layout.friend_input_rect[1] + 5.0,
+                ],
+                INFO_MUTED,
+                true,
+            );
+        } else {
+            let shown = if st.friend_input_focused {
+                format!("{}_", st.friend_input)
+            } else {
+                st.friend_input.clone()
+            };
+            let fitted = fit_text(&shown, field_max_w, |s| draw.text_width(s));
+            draw.text(
+                &fitted,
+                [
+                    layout.friend_input_rect[0] + 4.0,
+                    layout.friend_input_rect[1] + 5.0,
+                ],
+                0xffffffff,
+                true,
+            );
+        }
+        let can_add = runtime::normalize_friend_name(&st.friend_input).is_some()
+            && !runtime::is_friend_name(&st.friends, &st.friend_input)
+            && st.friends.len() < runtime::MAX_FRIENDS;
+        let add_hovered = mouse_in_body && inside(mouse, layout.friend_add_rect);
+        button_background(
+            draw,
+            layout.friend_add_rect,
+            can_add,
+            can_add && add_hovered,
+        );
+        let add_text = tr("Add", "Добавить", "Ajouter", "Añadir", "Hinzuf.");
+        let add_fitted = fit_text(add_text, (layout.friend_add_rect[2] - 8.0).max(8.0), |s| {
+            draw.text_width(s)
+        });
+        let add_tw = draw.text_width(&add_fitted);
+        draw.text(
+            &add_fitted,
+            [
+                layout.friend_add_rect[0] + (layout.friend_add_rect[2] - add_tw) * 0.5,
+                layout.friend_add_rect[1] + 5.0,
+            ],
+            if can_add { 0xffffffff } else { 0xffa0a0a0 },
+            true,
+        );
+        if st.friends.is_empty() {
+            let empty = tr(
+                "No friends added yet",
+                "Друзья ещё не добавлены",
+                "Aucun ami ajouté",
+                "Aún no hay amigos",
+                "Noch keine Freunde hinzugefügt",
+            );
+            draw.text(&empty, [fb[0] + 8.0, fb[1] + 49.0], INFO_MUTED, true);
+        } else {
+            for chip in &layout.friend_chips {
+                let Some(name) = st.friends.get(chip.index) else {
+                    continue;
+                };
+                let hovered = mouse_in_body && inside(mouse, chip.rect);
+                let border = if hovered {
+                    0xffff8080
+                } else if settings.friend_display == runtime::minimap::FriendDisplay::Green {
+                    0xcc3ee05e
+                } else {
+                    0x889098a6
+                };
+                draw.fill(chip.rect, border);
+                draw.fill(
+                    [
+                        chip.rect[0] + 1.0,
+                        chip.rect[1] + 1.0,
+                        chip.rect[2] - 2.0,
+                        chip.rect[3] - 2.0,
+                    ],
+                    if hovered { 0xd832181c } else { 0xd8141a22 },
+                );
+                let label = fit_text(name, (chip.rect[2] - 18.0).max(16.0), |s| {
+                    draw.text_width(s)
+                });
+                let text_color = if hovered {
+                    0xffffb8b8
+                } else if settings.friend_display == runtime::minimap::FriendDisplay::Green {
+                    0xff7cff8e
+                } else {
+                    INFO_MUTED
+                };
+                draw.text(
+                    &label,
+                    [chip.rect[0] + 5.0, chip.rect[1] + 5.0],
+                    text_color,
+                    true,
+                );
+                draw.text(
+                    "×",
+                    [chip.rect[0] + chip.rect[2] - 10.0, chip.rect[1] + 5.0],
+                    if hovered { 0xffff6666 } else { INFO_MUTED },
+                    true,
+                );
+            }
         }
     }
 
@@ -6022,13 +6823,20 @@ fn draw_settings_screen(
     );
 }
 
+fn submit_friend_input(controller: &runtime::Controller, st: &mut State) {
+    if controller.add_friend(&st.friend_input) {
+        st.friends = controller.friends();
+        st.friend_input.clear();
+    }
+}
+
 fn settings_update_ram_from_mouse(
     controller: &runtime::Controller,
     st: &State,
     mouse_x: f32,
     size: [f32; 2],
 ) {
-    let layout = settings_layout(size[0], st.settings_scroll_px);
+    let layout = settings_layout(size[0], st.settings_scroll_px, st.friends.len());
     let sr = layout.ram_slider;
     let t = ((mouse_x - sr[0]) / sr[2].max(1.0)).clamp(0.0, 1.0);
     // Snap to 16 MiB increments across 16..=512 MiB
@@ -6054,11 +6862,15 @@ fn settings_press(
     let [caches_btn, reset_btn, done_btn] = settings_footer_buttons(sw, sh);
     if inside(mouse, caches_btn) {
         st.settings_confirm_reset = false;
+        st.friend_input_focused = false;
+        runtime::set_text_input(false);
         let keep_title = st.caches.title_open;
         show_cache_manager(controller, st, keep_title);
         return;
     }
     if inside(mouse, reset_btn) {
+        st.friend_input_focused = false;
+        runtime::set_text_input(false);
         if st.settings_confirm_reset {
             controller.click(6);
             st.settings_confirm_reset = false;
@@ -6069,6 +6881,8 @@ fn settings_press(
     }
     if inside(mouse, done_btn) {
         st.settings_confirm_reset = false;
+        st.friend_input_focused = false;
+        runtime::set_text_input(false);
         if st.caches.title_open {
             st.caches.title_open = false;
         } else if st.settings_return_to_map {
@@ -6085,15 +6899,47 @@ fn settings_press(
         (sh - SETTINGS_HEADER_H - SETTINGS_FOOTER_H).max(1.0),
     ];
     if !inside(mouse, viewport) {
+        st.friend_input_focused = false;
+        runtime::set_text_input(false);
         return;
     }
 
-    let layout = settings_layout(sw, st.settings_scroll_px);
+    let layout = settings_layout(sw, st.settings_scroll_px, st.friends.len());
+
+    // Friends text input & Add button & removable chips
+    if inside(mouse, layout.friend_input_rect) {
+        st.friend_input_focused = true;
+        runtime::set_text_input(true);
+        return;
+    }
+    st.friend_input_focused = false;
+    runtime::set_text_input(false);
+    if inside(mouse, layout.friend_add_rect) {
+        submit_friend_input(controller, st);
+        return;
+    }
+    for chip in &layout.friend_chips {
+        if inside(mouse, chip.rect) {
+            if let Some(name) = st.friends.get(chip.index).cloned() {
+                controller.remove_friend(&name);
+                st.friends = controller.friends();
+            }
+            return;
+        }
+    }
 
     // 2-column setting buttons
     for item in &layout.buttons {
         if inside(mouse, item.rect) {
             controller.click(item.button_id);
+            return;
+        }
+    }
+
+    // Visual player marker tiles
+    for tile in &layout.markers {
+        if inside(mouse, tile.rect) {
+            select_player_marker(controller, tile.choice);
             return;
         }
     }
@@ -6249,10 +7095,12 @@ mod tests {
 
     #[test]
     fn settings_layout_places_four_sections_in_two_columns_without_overlap() {
-        let layout = settings_layout(640.0, 0.0);
+        let layout = settings_layout(640.0, 0.0, 3);
         assert_eq!(layout.sections.len(), 4);
+        assert_eq!(layout.markers.len(), 11);
         assert_eq!(layout.colors.len(), 3);
-        assert_eq!(layout.buttons.len(), 26);
+        assert_eq!(layout.friend_chips.len(), 3);
+        assert_eq!(layout.buttons.len(), 25);
         for (i, a) in layout.buttons.iter().enumerate() {
             for b in layout.buttons.iter().skip(i + 1) {
                 let overlap_x =
@@ -6267,6 +7115,15 @@ mod tests {
                     a.rect,
                     b.rect
                 );
+            }
+        }
+        for (i, a) in layout.markers.iter().enumerate() {
+            for b in layout.markers.iter().skip(i + 1) {
+                let overlap_x =
+                    a.rect[0] < b.rect[0] + b.rect[2] && a.rect[0] + a.rect[2] > b.rect[0];
+                let overlap_y =
+                    a.rect[1] < b.rect[1] + b.rect[3] && a.rect[1] + a.rect[3] > b.rect[1];
+                assert!(!(overlap_x && overlap_y), "marker tiles overlap");
             }
         }
         for row in &layout.colors {

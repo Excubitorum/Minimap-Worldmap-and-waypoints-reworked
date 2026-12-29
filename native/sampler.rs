@@ -1000,6 +1000,7 @@ pub struct Sampler {
     world_border: Option<[f64; 4]>,
     last_dimension: Dimension,
     last_session: u64,
+    last_level: Option<LevelRef>,
     palette_version: Option<u64>,
     palette_warmed: bool,
     /// The default states `warm_palette` has still to name.
@@ -1048,6 +1049,7 @@ impl Sampler {
             world_border: None,
             last_dimension: Dimension::Player,
             last_session: 0,
+            last_level: None,
             palette_version: None,
             palette_warmed: false,
             palette_queue: Vec::new(),
@@ -1091,6 +1093,7 @@ impl Sampler {
         // And another biome table.
         self.forget_biome_tints();
         self.world_border = None;
+        self.last_level = None;
         self.local_chunks.reset();
     }
 
@@ -1248,6 +1251,19 @@ impl Sampler {
         let Some(level) = player.level(host) else {
             return;
         };
+        // Proxy servers (e.g. Hypixel lobbies/minigames) replace ClientLevel via
+        // Respawn without changing server address or dimension. Reset chunk delta
+        // state whenever the level handle changes so new arena chunks always sample.
+        if self.last_level != Some(level) {
+            self.last_level = Some(level);
+            self.cursor = None;
+            self.loaded.clear();
+            self.pending_chunks.clear();
+            self.queued_chunks.clear();
+            self.sampled_chunks.clear();
+            self.forget_biome_tints();
+            self.forget_lod();
+        }
         self.world_border = level.world_border(host);
         if !self.ensure_biome_tints(host, level) {
             return;
@@ -1394,10 +1410,10 @@ impl Sampler {
                     let half_x = (v.span[0] * 0.5).max(16.0);
                     let half_z = (v.span[1] * 0.5).max(16.0);
                     [
-                        (((v.center[0] - half_x) / 16.0).floor() as i32).max(focus_chunk[0] - 32),
-                        (((v.center[0] + half_x) / 16.0).floor() as i32).min(focus_chunk[0] + 32),
-                        (((v.center[1] - half_z) / 16.0).floor() as i32).max(focus_chunk[1] - 32),
-                        (((v.center[1] + half_z) / 16.0).floor() as i32).min(focus_chunk[1] + 32),
+                        (((v.center[0] - half_x) / 16.0).floor() as i32).max(focus_chunk[0] - 96),
+                        (((v.center[0] + half_x) / 16.0).floor() as i32).min(focus_chunk[0] + 96),
+                        (((v.center[1] - half_z) / 16.0).floor() as i32).max(focus_chunk[1] - 96),
+                        (((v.center[1] + half_z) / 16.0).floor() as i32).min(focus_chunk[1] + 96),
                     ]
                 })
             });
@@ -1898,7 +1914,7 @@ impl Sampler {
                 }
             }
 
-            let max_depth = if matches!(layer, Layer::Below(_)) {
+            let max_translucent_depth = if matches!(layer, Layer::Below(_)) {
                 32
             } else {
                 36
@@ -1908,20 +1924,30 @@ impl Sampler {
             } else {
                 start_y
             };
-            let mut steps = usize::from(!column_blocks[i].is_empty());
-            while y >= min_y && steps < max_depth {
+            let mut visible_steps = usize::from(
+                column_blocks[i]
+                    .first()
+                    .is_some_and(|(_, b)| !b.air && !b.hidden),
+            );
+            // Walk past invisible ceilings (`barrier`, `light`, `structure_void`,
+            // air gaps below sky roofs on servers like Hypixel) without burning
+            // the translucent depth budget, so arenas under Y=255 barrier roofs
+            // still sample cleanly.
+            while y >= min_y && visible_steps < max_translucent_depth {
                 let Some(state) = level.block_state(host, [wx, y, wz]) else {
                     break;
                 };
                 let block = self.resolve_block(host, state, [wx, y, wz], biome);
                 let opaque =
                     !block.air && !block.hidden && block.alpha == 0 && !block.water && !block.flat;
-                column_blocks[i].push((y, block));
-                if opaque {
-                    break;
+                if !block.air && !block.hidden {
+                    column_blocks[i].push((y, block));
+                    visible_steps += 1;
+                    if opaque {
+                        break;
+                    }
                 }
                 y -= 1;
-                steps += 1;
             }
         }
 
@@ -2288,7 +2314,7 @@ impl Sampler {
                     heights,
                     walls: [false; 256],
                     portals: Vec::new(),
-                    biomes,
+                    biomes: crate::runtime::maps::BiomeGrid::from_vec(biomes),
                 },
                 refresh,
                 guessed,

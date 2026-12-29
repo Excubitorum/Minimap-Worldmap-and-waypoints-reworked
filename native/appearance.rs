@@ -12,6 +12,7 @@ use mod_api::{ClientHost, DrawContext, Identifier, ItemKey, PackType, TextureAtl
 use std::{
     collections::BTreeMap,
     sync::{Mutex, MutexGuard, OnceLock},
+    time::{Duration, Instant},
 };
 
 const BUTTON: &str = "gui/sprites/widget/button";
@@ -141,15 +142,10 @@ fn item_pixels(
 }
 
 impl MarkerIcon {
-    fn load(host: &dyn ClientHost, name: &str) -> Option<Self> {
-        let (base, head) = if name == "tipped_arrow" {
-            (
-                item_pixels(host, "tipped_arrow_base", [255; 3])?,
-                item_pixels(host, "tipped_arrow_head", [107, 163, 230]),
-            )
-        } else {
-            (item_pixels(host, name, [255; 3])?, None)
-        };
+    fn from_layers(
+        base: [u32; ICON_SIZE * ICON_SIZE],
+        head: Option<[u32; ICON_SIZE * ICON_SIZE]>,
+    ) -> Self {
         let opaque = |index: usize| {
             base[index] >> 24 > 96 || head.as_ref().is_some_and(|head| head[index] >> 24 > 96)
         };
@@ -166,11 +162,107 @@ impl MarkerIcon {
                 0
             }
         });
-        Some(Self {
+        Self {
             outline: runs(&outline),
             body: runs(&base),
             overlay: head.as_ref().map_or_else(Vec::new, runs),
-        })
+        }
+    }
+
+    fn load(host: &dyn ClientHost, name: &str) -> Option<Self> {
+        let (base, head) = if name == "tipped_arrow" {
+            (
+                item_pixels(host, "tipped_arrow_base", [255; 3])?,
+                item_pixels(host, "tipped_arrow_head", [107, 163, 230]),
+            )
+        } else {
+            (item_pixels(host, name, [255; 3])?, None)
+        };
+        Some(Self::from_layers(base, head))
+    }
+
+    /// Crisp pixel-art fallback if a resource pack omits or fails to decode an
+    /// arrow item PNG, so Arrow mode never silently falls back to Classic.
+    fn fallback_arrow(style: ArrowStyle) -> Self {
+        let mut px = [0u32; ICON_SIZE * ICON_SIZE];
+        let mut put = |x: usize, y: usize, argb: u32| {
+            if x < ICON_SIZE && y < ICON_SIZE {
+                px[y * ICON_SIZE + x] = argb;
+            }
+        };
+        let tip = match style {
+            ArrowStyle::Standard => 0xffd8dde4,
+            ArrowStyle::Spectral => 0xffffdd63,
+            ArrowStyle::Tipped => 0xff6ba3e6,
+        };
+        let shaft = match style {
+            ArrowStyle::Spectral => 0xffe5b83b,
+            _ => 0xff9b7140,
+        };
+        let fletch = 0xfff0f0f0;
+        for d in 3..=11 {
+            put(d, 15 - d, shaft);
+        }
+        // Arrowhead (upper-right)
+        for &(x, y) in &[(13, 2), (12, 2), (13, 3), (11, 2), (13, 4), (12, 3)] {
+            put(x, y, tip);
+        }
+        // Fletching (lower-left)
+        for &(x, y) in &[
+            (2, 13),
+            (2, 12),
+            (3, 13),
+            (1, 13),
+            (2, 14),
+            (4, 13),
+            (2, 11),
+        ] {
+            put(x, y, fletch);
+        }
+        Self::from_layers(px, None)
+    }
+
+    /// Crisp pixel-art fallback if a resource pack omits or fails to decode a
+    /// spear item PNG, so Spear mode never silently falls back to Classic.
+    fn fallback_spear(style: SpearStyle) -> Self {
+        let mut px = [0u32; ICON_SIZE * ICON_SIZE];
+        let mut put = |x: usize, y: usize, argb: u32| {
+            if x < ICON_SIZE && y < ICON_SIZE {
+                px[y * ICON_SIZE + x] = argb;
+            }
+        };
+        let (head, edge) = match style {
+            SpearStyle::Wooden => (0xffb8945f, 0xff8c6d3f),
+            SpearStyle::Stone => (0xff9a9a9a, 0xff6e6e6e),
+            SpearStyle::Copper => (0xffe07d54, 0xffa85535),
+            SpearStyle::Iron => (0xffe2e6ea, 0xffa8b0b8),
+            SpearStyle::Golden => (0xffffe04a, 0xffc89c1e),
+            SpearStyle::Diamond => (0xff5ce8dc, 0xff29a8a0),
+            SpearStyle::Netherite => (0xff5a525a, 0xff383138),
+        };
+        let shaft = 0xff8a6136;
+        for d in 1..=10 {
+            put(d, 15 - d, shaft);
+        }
+        // Longer spearhead at upper-right
+        for &(x, y) in &[
+            (14, 1),
+            (13, 1),
+            (14, 2),
+            (13, 2),
+            (12, 2),
+            (13, 3),
+            (12, 3),
+            (11, 3),
+            (12, 4),
+            (11, 4),
+        ] {
+            put(x, y, head);
+        }
+        for &(x, y) in &[(11, 2), (13, 4), (10, 4), (11, 5)] {
+            put(x, y, edge);
+        }
+        Self::from_layers(px, None)
     }
 }
 
@@ -212,6 +304,8 @@ struct Appearance {
     buttons: BTreeMap<&'static str, AtlasIcon>,
     arrows: [Option<MarkerIcon>; ArrowStyle::ALL.len()],
     spears: [Option<MarkerIcon>; SpearStyle::ALL.len()],
+    markers_from_pack: bool,
+    last_retry: Option<Instant>,
     frame: FrameColors,
     button: bool,
 }
@@ -263,8 +357,24 @@ pub(crate) fn refresh(host: &dyn ClientHost) {
     let grass = Identifier::parse("minecraft:grass_block")
         .ok()
         .and_then(|id| host.item_key(&id));
-    let arrows = ArrowStyle::ALL.map(|style| MarkerIcon::load(host, style.name()));
-    let spears = SpearStyle::ALL.map(|style| MarkerIcon::load(host, style.name()));
+    let arrows_raw = ArrowStyle::ALL.map(|style| MarkerIcon::load(host, style.name()));
+    let spears_raw = SpearStyle::ALL.map(|style| MarkerIcon::load(host, style.name()));
+    let markers_from_pack =
+        arrows_raw.iter().all(Option::is_some) && spears_raw.iter().all(Option::is_some);
+    let arrows = arrows_raw
+        .into_iter()
+        .zip(ArrowStyle::ALL)
+        .map(|(loaded, style)| Some(loaded.unwrap_or_else(|| MarkerIcon::fallback_arrow(style))))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!());
+    let spears = spears_raw
+        .into_iter()
+        .zip(SpearStyle::ALL)
+        .map(|(loaded, style)| Some(loaded.unwrap_or_else(|| MarkerIcon::fallback_spear(style))))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!());
     let frame = Image::load(host, BUTTON)
         .as_ref()
         .map_or_else(FrameColors::default, frame_colors);
@@ -280,9 +390,26 @@ pub(crate) fn refresh(host: &dyn ClientHost) {
         buttons,
         arrows,
         spears,
+        markers_from_pack,
+        last_retry: Some(Instant::now()),
         frame,
         button,
     };
+}
+
+/// Retry loading item marker textures once `ClientResources` finish mounting
+/// (e.g. if `client_setup` fired before packs were ready).
+pub(crate) fn ensure_loaded(host: &dyn ClientHost) {
+    let needs_retry = {
+        let app = resources();
+        !app.markers_from_pack
+            && app
+                .last_retry
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+    };
+    if needs_retry {
+        refresh(host);
+    }
 }
 
 pub fn biome_icon(
@@ -432,26 +559,14 @@ fn marker_transform(center: [f32; 2], forward: [f32; 2], size: f32, x: f32, y: f
     ]
 }
 
-pub fn player_marker(
+fn draw_marker_icon(
     draw: &mut dyn DrawContext,
-    settings: &Settings,
+    icon: &MarkerIcon,
     center: [f32; 2],
     forward: [f32; 2],
     size: f32,
     shade: MarkerShade,
-) -> bool {
-    if settings.player_marker == PlayerMarkerKind::Classic {
-        return false;
-    }
-    let appearance = resources();
-    let icon = match settings.player_marker {
-        PlayerMarkerKind::Classic => None,
-        PlayerMarkerKind::Arrow => appearance.arrows[settings.player_arrow as usize].as_ref(),
-        PlayerMarkerKind::Spear => appearance.spears[settings.player_spear as usize].as_ref(),
-    };
-    let Some(icon) = icon else {
-        return false;
-    };
+) {
     let at = |x, y| marker_transform(center, forward, size, x, y);
     for pixel in icon.outline.iter().chain(&icon.body).chain(&icon.overlay) {
         let (x, y, w) = (pixel.x as f32, pixel.y as f32, pixel.width as f32);
@@ -460,7 +575,59 @@ pub fn player_marker(
             marker_color(pixel.argb, shade),
         );
     }
-    true
+}
+
+pub fn player_marker_preview(
+    draw: &mut dyn DrawContext,
+    kind: PlayerMarkerKind,
+    arrow: ArrowStyle,
+    spear: SpearStyle,
+    center: [f32; 2],
+    forward: [f32; 2],
+    size: f32,
+    shade: MarkerShade,
+) -> bool {
+    if kind == PlayerMarkerKind::Classic {
+        return false;
+    }
+    let appearance = resources();
+    let icon = match kind {
+        PlayerMarkerKind::Classic => None,
+        PlayerMarkerKind::Arrow => appearance.arrows[arrow as usize].as_ref(),
+        PlayerMarkerKind::Spear => appearance.spears[spear as usize].as_ref(),
+    };
+    if let Some(icon) = icon {
+        draw_marker_icon(draw, icon, center, forward, size, shade);
+        true
+    } else {
+        let fallback = match kind {
+            PlayerMarkerKind::Classic => return false,
+            PlayerMarkerKind::Arrow => MarkerIcon::fallback_arrow(arrow),
+            PlayerMarkerKind::Spear => MarkerIcon::fallback_spear(spear),
+        };
+        draw_marker_icon(draw, &fallback, center, forward, size, shade);
+        true
+    }
+}
+
+pub fn player_marker(
+    draw: &mut dyn DrawContext,
+    settings: &Settings,
+    center: [f32; 2],
+    forward: [f32; 2],
+    size: f32,
+    shade: MarkerShade,
+) -> bool {
+    player_marker_preview(
+        draw,
+        settings.player_marker,
+        settings.player_arrow,
+        settings.player_spear,
+        center,
+        forward,
+        size,
+        shade,
+    )
 }
 
 fn disk(draw: &mut dyn DrawContext, center: [f32; 2], radius: f32, color: u32) {

@@ -1,5 +1,32 @@
 # Validation
 
+## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul
+
+Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`
+(`a397caeaceaf33013856fcc42e439022effa5edb`, Minecraft `26.4.1`, mixins
+`4b21053b491513f3991272cca1898e39889de06c`), SDK Rust `1.99.1`. Pure official
+SDK (`api = "0.2"`, zero `[[native.module]]` entries, zero `[[native.mixin]]`
+injections), shipping `native/uses.json` (116,708 bytes, schema 1, 857 entries,
+`made_for = a397caeaceaf33013856fcc42e439022effa5edb`). `cargo-horizon-mod fits`
+verified `fbf1ec3 fits` against Dec 29 Nightly.
+
+Validation results:
+- `cargo fmt --all -- --check` and `rustfmt --edition 2024 --check --config skip_children=true native/*.rs` — passed.
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
+- `cargo test --workspace --locked --offline` — passed (166 runtime tests, 1 audit test, 3 manual benchmarks ignored), including `players_and_friends_settings_roundtrip_and_persist`, `wide_viewport_fills_all_four_corners_without_circular_cutoff`, and `ram_only_eviction_preserves_rendered_overviews_without_black_holes`.
+- SDK crate `cargo test --lib --offline` (Rust `1.99.1`, against `a397cae` signed SDK) — passed (197 tests, 0 failed, 3 ignored).
+- `python3 tools/test_template.py` — passed (pure-SDK 0-mixin check, deterministic packaging, `uses.json` schema/pin check, 5 locales, installer fixture, stitched RGBA PNG icons, and `cargo-horizon-mod check --json` `"ok":true`).
+- `python3 tools/horizon.py check --shared-launcher`, `python3 tools/horizon.py test --shared-launcher`, and `python3 tools/test_stage.py` — passed (`native-a397cae-3206bcfc95ae`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`, `original_checkout_unchanged: true`).
+- Live client verification via `horizon-ctl` on NVIDIA GeForce RTX 2050 (Vulkan):
+  - Verified brighter hue-preserving terrain colors, visual 11-tile Player Marker selector, compact mob diamonds, and larger minimap player icon via screenshots.
+  - Verified wide-area `.mca` loading across all four viewport corners without circular cutoff and big-world (`~79k` chunks) RAM/eviction smoothness without black holes.
+  - Verified `minecraft:barrier` ceiling at `Y = 220` over `Y = 62` terrain renders cleanly underneath without transparent void holes.
+  - Verified **Entities & players** Settings UI (`Show players`, `Friends: Green / Hidden`, `Friends list` chips and removal, persisted in `settings.ini`) via screenshots.
+- Live multiplayer Hypixel server session (remote player markers) and macOS/Windows runs remain unverified in this isolated environment.
+
+Archive `target/minimap_worldmap_waypoints_reworked-0.9.0.hmod`, 549,659 bytes.
+SHA-256 `bba8e2fd6867522efb77416e7f6776c437a262c1dfee9339720ec4d7d8e4ffc0`.
+
 ## 0.8.3 — Horizon Nightly 2026-12-28 (`a397cae`, Minecraft `26.4.1`), Excubitorum PRs (#4–#9, #11–#17), HUD corner reservation (#10), and clean `uses.json` (#18)
 
 Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`

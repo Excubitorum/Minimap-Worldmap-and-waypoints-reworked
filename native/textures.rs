@@ -57,6 +57,50 @@ fn linear_to_srgb_lut() -> &'static [u8; LINEAR_LUT_LEN] {
     })
 }
 
+/// Hue- and saturation-preserving daylight brightness gain applied identically
+/// on GPU texture upload for world map pages, minimap, offline previews, and
+/// cache thumbnails.
+///
+/// Unlike a per-channel gamma power curve (which lifts the smallest RGB channel
+/// disproportionately and washes grass/dirt out toward pale grey), scaling all
+/// three channels by the same factor derived from `max(r, g, b)` keeps exact
+/// chroma/saturation while lifting dark biome-tinted terrain (`1.26x`) and
+/// smoothly rolling off highlights above `0.72` so sand and snow never clip.
+fn map_brightness_scales() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        const GAIN: f32 = 1.26;
+        const KNEE: f32 = 0.72;
+        const KNEE_OUT: f32 = KNEE * GAIN; // 0.9072
+        std::array::from_fn(|i| {
+            if i == 0 {
+                return 1.0;
+            }
+            let peak = i as f32 / 255.0;
+            let lifted = if peak <= KNEE {
+                peak * GAIN
+            } else {
+                let t = (peak - KNEE) / (1.0 - KNEE);
+                KNEE_OUT + (1.0 - KNEE_OUT) * (1.0 - (1.0 - t) * (1.0 - t))
+            };
+            lifted / peak
+        })
+    })
+}
+
+fn apply_map_brightness(rgba: &mut [u8]) {
+    let scales = map_brightness_scales();
+    for px in rgba.chunks_exact_mut(4) {
+        if px[3] != 0 {
+            let peak = px[0].max(px[1]).max(px[2]);
+            let s = scales[usize::from(peak)];
+            px[0] = (f32::from(px[0]) * s).round().clamp(0.0, 255.0) as u8;
+            px[1] = (f32::from(px[1]) * s).round().clamp(0.0, 255.0) as u8;
+            px[2] = (f32::from(px[2]) * s).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DynamicHandle {
     pub id: Identifier,
@@ -321,14 +365,11 @@ fn sync_atlas(host: &mut dyn ClientHost, atlas: &Arc<TerrainAtlas>) {
         }
         // Always upload fixed 1024x64 pages so Horizon's dynamic-texture atlas updates
         // every page in place with zero fragmentation or NoSlot errors on size growth.
-        let bytes: &[u8] = if h == PAGE_HEIGHT {
-            &page.pixels
-        } else {
-            padded.clear();
-            padded.resize(PAGE_BYTES, 0);
-            padded[..page.pixels.len()].copy_from_slice(&page.pixels);
-            &padded
-        };
+        padded.clear();
+        padded.resize(PAGE_BYTES, 0);
+        padded[..page.pixels.len()].copy_from_slice(&page.pixels);
+        apply_map_brightness(&mut padded[..page.pixels.len()]);
+        let bytes: &[u8] = &padded;
         if let Some(slot) = s.pages[index].as_mut() {
             if host
                 .update_dynamic_texture(&slot.handle.id, PAGE_WIDTH, PAGE_HEIGHT, bytes)
@@ -365,7 +406,8 @@ fn sync_atlas(host: &mut dyn ClientHost, atlas: &Arc<TerrainAtlas>) {
     s.uploaded_atlas = Some(atlas.clone());
 }
 
-fn upload_minimap(host: &mut dyn ClientHost, width: u32, height: u32, rgba: Vec<u8>) {
+fn upload_minimap(host: &mut dyn ClientHost, width: u32, height: u32, mut rgba: Vec<u8>) {
+    apply_map_brightness(&mut rgba);
     let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
     let existing = s
         .minimap
@@ -402,7 +444,8 @@ fn upload_minimap(host: &mut dyn ClientHost, width: u32, height: u32, rgba: Vec<
     }
 }
 
-fn upload_thumbnail(host: &mut dyn ClientHost, file: String, rgba: Vec<u8>) {
+fn upload_thumbnail(host: &mut dyn ClientHost, file: String, mut rgba: Vec<u8>) {
+    apply_map_brightness(&mut rgba);
     let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
     if s.thumbs.contains_key(&file) {
         return;
@@ -916,5 +959,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn map_brightness_lifts_dark_ground_without_clipping_highlights() {
+        // Plains grass (#536c33), dirt (#866043), snow (#f9fefe), transparent void.
+        let mut px = vec![
+            0x53, 0x6c, 0x33, 255, // grass (83, 108, 51)
+            0x86, 0x60, 0x43, 255, // dirt  (134, 96, 67)
+            0xf9, 0xfe, 0xfe, 255, // snow
+            0x10, 0x20, 0x30, 0, // transparent
+        ];
+        apply_map_brightness(&mut px);
+        // Grass and dirt get brighter while preserving exact chroma/saturation (no grey washout).
+        assert!(
+            px[0] > 0x64 && px[1] > 0x84 && px[2] < 0x48,
+            "grass: {:?}",
+            &px[0..4]
+        );
+        let before_gb = 108.0_f32 / 51.0;
+        let after_gb = f32::from(px[1]) / f32::from(px[2]);
+        assert!(
+            (after_gb - before_gb).abs() < 0.05,
+            "grass desaturated: before={before_gb:.2}, after={after_gb:.2}"
+        );
+        assert!(
+            px[4] > 0xa0 && px[5] > 0x74 && px[6] < 0x58,
+            "dirt: {:?}",
+            &px[4..8]
+        );
+        // Snow stays bright without clipping to flat 255 on all channels.
+        assert!(px[8] >= 0xf9, "snow: {:?}", &px[8..12]);
+        // Transparent pixels stay untouched.
+        assert_eq!(&px[12..16], &[0x10, 0x20, 0x30, 0]);
     }
 }

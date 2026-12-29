@@ -130,7 +130,7 @@ macro_rules! define_tests {
                     let mut cache = Cache::open(&dir.0, world, 16 * 1024 * 1024).unwrap();
                     let mut tile = saved_tile();
                     tile.portals = vec![([-2, 71, 4], Portal::Nether)];
-                    tile.biomes = vec![Some(Arc::from("minecraft:nether_wastes")); 256];
+                    tile.biomes = BiomeGrid::uniform(Arc::from("minecraft:nether_wastes"));
                     save_chunk(&mut cache, dimension, layer, [-1, 0], tile);
                     cache.flush().unwrap();
                 }
@@ -572,6 +572,7 @@ macro_rules! define_tests {
                 cache.overviews.remember(first, Arc::new(Overview {
                     pixels: [50, 90, 40, 255].repeat(256),
                     coverage: [u16::MAX; 256],
+                    has_coverage: true,
                 }), 1024);
                 cache.overviews.wanted.insert(pending);
                 let atlas = cache.visual_atlas(&v, &v, None);
@@ -860,7 +861,7 @@ macro_rules! define_tests {
                 Tile {
                     pixels: [80, 120, 40, 255].repeat(256),
                     heights: [42; 256],
-                    biomes: vec![Some(Arc::from("minecraft:forest")); 256],
+                    biomes: BiomeGrid::uniform(Arc::from("minecraft:forest")),
                     portals: vec![([-16, 42, 0], Portal::Nether)],
                     ..Tile::default()
                 }
@@ -952,10 +953,12 @@ macro_rules! define_tests {
                     fresh,
                 ));
                 assert_eq!(
-                    cache.tile_at((Dimension::Overworld, Layer::Surface, -1, 0))
+                    cache
+                        .tile_at((Dimension::Overworld, Layer::Surface, -1, 0))
                         .unwrap()
-                        .biomes[0]
-                        .as_deref(),
+                        .biomes
+                        .get(0)
+                        .map(|s| s.as_ref()),
                     Some("minecraft:forest")
                 );
             }
@@ -1017,7 +1020,7 @@ macro_rules! define_tests {
             #[test]
             fn huge_view_pages_tiles_under_budget_and_detailed_void_still_masks_lod() {
                 let dir = CacheDir::new("budget");
-                let limit = 1024 * 1024;
+                let limit = 256 * 1024;
                 let mut cache = Cache::open(&dir.0, "save:budget", limit).unwrap();
                 for x in 0..128 {
                     save_chunk(
@@ -1244,7 +1247,7 @@ macro_rules! define_tests {
                     assert!(tile_decode(&bytes[..len]).is_err());
                 }
                 let mut bad = saved_tile();
-                bad.biomes[0] = Some(Arc::from("a".repeat(257)));
+                bad.biomes.set(0, Some(Arc::from("a".repeat(257))));
                 assert!(tile_encode(&bad).is_err());
                 assert_eq!(tile_decode(&bytes).unwrap().heights, [42; 256]);
                 // The sampler can retain each of three portal kinds per column.
@@ -2133,8 +2136,8 @@ macro_rules! define_tests {
             fn detailed_biomes_survive_unload_refresh_and_stay_in_their_dimension_and_layer() {
                 let mut cache = Cache::default();
                 let mut tile = coarse_tile([90, 80, 70]);
-                tile.biomes = vec![Some(Arc::from("minecraft:forest")); 256];
-                tile.biomes[15] = Some(Arc::from("minecraft:desert"));
+                tile.biomes = BiomeGrid::uniform(Arc::from("minecraft:forest"));
+                tile.biomes.set(15, Some(Arc::from("minecraft:desert")));
                 cache.insert(Dimension::Overworld, Layer::Surface, [-1, -1], tile);
                 let before = cache.coverage();
                 // There is no live game chunk behind this lookup. Positions use
@@ -2180,7 +2183,7 @@ macro_rules! define_tests {
                     Some("minecraft:desert")
                 );
                 let mut changed = coarse_tile([20, 30, 40]);
-                changed.biomes = vec![Some(Arc::from("minecraft:plains")); 256];
+                changed.biomes = BiomeGrid::uniform(Arc::from("minecraft:plains"));
                 cache.insert(Dimension::Overworld, Layer::Surface, [-1, -1], changed);
                 assert_eq!(
                     cache
@@ -2220,16 +2223,11 @@ macro_rules! define_tests {
                 let surface = sample_with_biomes(blocks, |_, _| 64, [-1, 2], 0, Layer::Surface, names);
                 assert_eq!(surface.heights[0], 63);
                 assert!(
-                    surface
-                        .biomes
-                        .iter()
-                        .all(|name| name.as_deref() == Some("minecraft:ocean"))
+                    (0..256).all(|i| surface.biomes.get(i).map(|s| s.as_ref()) == Some("minecraft:ocean"))
                 );
                 let cave = sample_with_biomes(blocks, |_, _| 64, [-1, 2], 0, Layer::Below(32), names);
                 assert!(
-                    cave.biomes
-                        .iter()
-                        .all(|name| name.as_deref() == Some("minecraft:lush_caves"))
+                    (0..256).all(|i| cave.biomes.get(i).map(|s| s.as_ref()) == Some("minecraft:lush_caves"))
                 );
             }
             #[test]
@@ -2242,7 +2240,7 @@ macro_rules! define_tests {
                 };
                 let mut tile = coarse_tile([12, 34, 56]);
                 tile.heights.fill(87);
-                tile.biomes = vec![Some(Arc::from("minecraft:birch_forest")); 256];
+                tile.biomes = BiomeGrid::uniform(Arc::from("minecraft:birch_forest"));
                 cache.insert_lod(Dimension::Overworld, key, tile);
                 let before = cache.coverage();
                 let sample = before
@@ -2746,7 +2744,7 @@ macro_rules! define_tests {
                     let tile = Tile {
                         pixels: [60, 140, 60, 255].repeat(256),
                         heights: [64; 256],
-                        biomes: vec![Some(biome.clone()); 256],
+                        biomes: BiomeGrid::uniform(biome.clone()),
                         ..Tile::default()
                     };
                     assert!(cache.insert(Dimension::Overworld, Layer::Surface, [i, 0], tile));
@@ -2765,6 +2763,224 @@ macro_rules! define_tests {
                     .sum();
                 assert_eq!(cache.bytes(), actual);
                 assert!(cache.bytes() <= cache.limit);
+            }
+            #[test]
+            fn wide_viewport_fills_all_four_corners_without_circular_cutoff() {
+                // Simulate a 640x360 GUI viewport zoomed to 0.5x (bpp = 2.0):
+                // 80 x 46 = 3,680 level-0 chunks visible (> 2,816 fine atlas slots).
+                // The atlas must cover all 4 screen corners using uncovered level-1
+                // fallback tiles rather than leaving blank corners outside a circle.
+                let mut cache = Cache {
+                    limit: 128 * 1024 * 1024,
+                    ..Cache::default()
+                };
+                let biome: Arc<str> = Arc::from("minecraft:plains");
+                let tile = Tile {
+                    pixels: [80, 140, 60, 255].repeat(256),
+                    heights: [64; 256],
+                    biomes: BiomeGrid::uniform(biome),
+                    ..Tile::default()
+                };
+                for cz in -23..=22 {
+                    for cx in -40..=39 {
+                        cache.insert(Dimension::Overworld, Layer::Surface, [cx, cz], tile.clone());
+                    }
+                }
+                let view = View {
+                    session: 1,
+                    dimension: Dimension::Overworld,
+                    layer: Layer::Surface,
+                    center: [0.0, 0.0],
+                    span: [1280.0, 720.0],
+                    width: 640,
+                    height: 360,
+                    angle: 0.0,
+                    round: false,
+                    large: true,
+                };
+                // Run presentation steps until all dirty overviews are composed.
+                for _ in 0..400 {
+                    cache.presentation_step(&view, &view, None).unwrap();
+                    if !cache.visual_work() {
+                        break;
+                    }
+                }
+                let mut previous = None;
+                let atlas = cache.prepared_atlas(&view, &view, &mut previous);
+                let covers_chunk = |cx: i32, cz: i32| -> bool {
+                    if atlas.chunks.contains(&[cx, cz]) {
+                        return true;
+                    }
+                    let bx = i64::from(cx) * 16 + 8;
+                    let bz = i64::from(cz) * 16 + 8;
+                    atlas.coarse.iter().any(|d| {
+                        d.fragments.iter().any(|f| {
+                            bx >= f[0] && bx < f[0] + f[2] && bz >= f[1] && bz < f[1] + f[3]
+                        })
+                    })
+                };
+                for (cx, cz) in [(-39, -22), (38, -22), (-39, 21), (38, 21), (0, 0)] {
+                    assert!(
+                        covers_chunk(cx, cz),
+                        "corner/center chunk ({cx}, {cz}) missing from atlas (chunks={}, coarse={})",
+                        atlas.chunks.len(),
+                        atlas.coarse.len()
+                    );
+                }
+            }
+            #[test]
+            fn ram_only_eviction_preserves_rendered_overviews_without_black_holes() {
+                // Local worlds run without `.mwwr` disk backing (`backing == None`).
+                // When the RAM tile limit fills up and `trim()` evicts raw `Tile`s,
+                // rebuilding a neighbour's relief shading or a parent overview must NOT
+                // overwrite previously rendered overviews with empty black holes.
+                let mut cache = Cache {
+                    limit: 512 * 1024, // Tight limit so eviction triggers quickly (~200 tiles).
+                    ..Cache::default()
+                };
+                let biome: Arc<str> = Arc::from("minecraft:plains");
+                let tile = Tile {
+                    pixels: [80, 150, 70, 255].repeat(256),
+                    heights: [64; 256],
+                    biomes: BiomeGrid::uniform(biome),
+                    ..Tile::default()
+                };
+                // Insert a 16x16 block of chunks around (0..16, 0..16) and build overviews.
+                for cz in 0..16 {
+                    for cx in 0..16 {
+                        cache.insert(Dimension::Overworld, Layer::Surface, [cx, cz], tile.clone());
+                    }
+                }
+                let view = View {
+                    session: 1,
+                    dimension: Dimension::Overworld,
+                    layer: Layer::Surface,
+                    center: [128.0, 128.0],
+                    span: [1024.0, 1024.0],
+                    width: 256,
+                    height: 256,
+                    angle: 0.0,
+                    round: false,
+                    large: true,
+                };
+                for _ in 0..200 {
+                    cache.presentation_step(&view, &view, None).unwrap();
+                    if !cache.visual_work() {
+                        break;
+                    }
+                }
+                // Verify the zoomed-out level-2 overview covering chunks (0..4, 0..4) is fully populated.
+                let parent_l2 = overview_key(
+                    Dimension::Overworld,
+                    Layer::Surface,
+                    LodKey { x: 0, z: 0, level: 2 },
+                );
+                assert!(
+                    cache
+                        .overviews
+                        .tiles
+                        .get(&parent_l2)
+                        .is_some_and(|(_, o)| o.coverage.iter().all(|&c| c != 0)),
+                    "level-2 overview should be fully covered before eviction"
+                );
+                // Now flood far-away chunks to force `trim()` to evict the original raw `Tile`s.
+                for cx in 100..500 {
+                    cache.insert(Dimension::Overworld, Layer::Surface, [cx, 100], tile.clone());
+                    cache.trim().unwrap();
+                }
+                assert!(
+                    !cache.tiles.contains_key(&(Dimension::Overworld, Layer::Surface, 0, 0)),
+                    "raw tile (0, 0) should have been evicted by RAM budget"
+                );
+                // Re-mark (0, 0) and its level-1/level-2 parents dirty (as happens when a
+                // neighbouring chunk updates) and drop one level-1 child overview to simulate
+                // overview cache pressure too.
+                let child_l0 = overview_key(
+                    Dimension::Overworld,
+                    Layer::Surface,
+                    LodKey { x: 0, z: 0, level: 0 },
+                );
+                cache.overviews.dirty.insert((0, child_l0));
+                let child_l1_evicted = overview_key(
+                    Dimension::Overworld,
+                    Layer::Surface,
+                    LodKey { x: 1, z: 0, level: 1 },
+                );
+                cache.overviews.tiles.remove(&child_l1_evicted);
+                cache.overviews.by_level.remove(&level_index_key(child_l1_evicted));
+                cache.overviews.dirty.insert((2, parent_l2));
+                for _ in 0..200 {
+                    cache.presentation_step(&view, &view, None).unwrap();
+                    if !cache.visual_work() {
+                        break;
+                    }
+                }
+                // Level-0 overview for evicted chunk (0, 0) must still have full coverage!
+                assert!(
+                    cache
+                        .overviews
+                        .tiles
+                        .get(&child_l0)
+                        .is_some_and(|(_, o)| o.has_coverage && o.coverage.iter().all(|&c| c != 0)),
+                    "evicted raw tile wiped its level-0 overview into a black hole"
+                );
+                // Level-2 parent must still have full coverage across all 4 quadrants even
+                // though child_l1_evicted was evicted!
+                assert!(
+                    cache
+                        .overviews
+                        .tiles
+                        .get(&parent_l2)
+                        .is_some_and(|(_, o)| o.has_coverage && o.coverage.iter().all(|&c| c != 0)),
+                    "evicted child overview punched a black hole into level-2 parent"
+                );
+                // RAM-only query_visual must also populate `wanted` so visible overviews stay protected.
+                let queried = cache.query_visual(
+                    &view,
+                    2,
+                    view.atlas_region(),
+                    3,
+                    64,
+                );
+                assert!(
+                    queried.contains(&parent_l2),
+                    "RAM-only query_visual must find visible overviews to protect them from eviction"
+                );
+            }
+            #[test]
+            fn compact_biome_grid_cuts_tile_memory_and_roundtrips_til1() {
+                let uniform_tile = Tile {
+                    pixels: [70, 130, 50, 255].repeat(256),
+                    heights: [64; 256],
+                    biomes: BiomeGrid::uniform(Arc::from("minecraft:plains")),
+                    ..Tile::default()
+                };
+                // Previously ~6,612 bytes due to 256 Option<Arc<str>> slots; now < 2,600 bytes.
+                assert!(
+                    tile_bytes(&uniform_tile) < 2700,
+                    "uniform tile too large: {} bytes",
+                    tile_bytes(&uniform_tile)
+                );
+                let mut mixed = uniform_tile.clone();
+                mixed.biomes.set(17, Some(Arc::from("minecraft:river")));
+                mixed.biomes.set(200, None);
+                assert!(
+                    tile_bytes(&mixed) < 3300,
+                    "paletted multi-biome tile too large: {} bytes",
+                    tile_bytes(&mixed)
+                );
+                let encoded = tile_encode(&mixed).unwrap();
+                let decoded = tile_decode(&encoded).unwrap();
+                assert!(decoded == mixed);
+                assert_eq!(
+                    decoded.biomes.get(0).map(|s| s.as_ref()),
+                    Some("minecraft:plains")
+                );
+                assert_eq!(
+                    decoded.biomes.get(17).map(|s| s.as_ref()),
+                    Some("minecraft:river")
+                );
+                assert_eq!(decoded.biomes.get(200), None);
             }
         }
     };

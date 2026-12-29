@@ -310,7 +310,7 @@ macro_rules! define_tests {
                                 move || Tile {
                                     pixels: [92, 164, 58, 255].repeat(256),
                                     heights: [64; 256],
-                                    biomes: vec![Some(b); 256],
+                                    biomes: super::maps::BiomeGrid::uniform(b),
                                     ..Tile::default()
                                 }
                             }

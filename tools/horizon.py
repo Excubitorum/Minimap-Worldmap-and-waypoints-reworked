@@ -73,7 +73,10 @@ def owned(path):
 
 
 def sdk_environment(args):
-    home = owned(args.launcher_home or (ISOLATED_LAUNCHER if ISOLATED_LAUNCHER.exists() else ROOT / 'target/sdk-launcher'))
+    if getattr(args, 'shared_launcher', False):
+        home = installed_launcher_home()
+    else:
+        home = owned(args.launcher_home or (ISOLATED_LAUNCHER if ISOLATED_LAUNCHER.exists() else ROOT / 'target/sdk-launcher'))
     game = owned(args.game_home or (ROOT / 'target/modern-game-home' if (ROOT / 'target/modern-game-home').exists() else ROOT / 'target/sdk-game'))
     env = dict(os.environ, HORIZON_LAUNCHER_HOME=str(home), HORIZON_HOME=str(game), RUSTUP_TOOLCHAIN=COMPAT['sdk_rust'])
     return home, game, env
@@ -117,6 +120,7 @@ def reuse_base(base, home):
     # host launcher instead of duplicating ~2.2 GiB inside target/.
     host_launcher = base.parent.parent if base.parent.name == 'versions' else installed_launcher_home()
     for rel in (
+        Path('cargo'),
         Path('dist'),
         Path('rust'),
         Path('native/prebuilt'),
@@ -127,7 +131,7 @@ def reuse_base(base, home):
     ):
         src = host_launcher / rel
         dst = home / rel
-        if src.is_dir() and not dst.exists():
+        if src.is_dir() and not dst.exists() and src.resolve() != dst.resolve():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(src, dst, copy_function=copy_link, symlinks=True)
 
@@ -263,6 +267,8 @@ def parser():
     result.add_argument('--horizon', type=Path, help='optional checkout to audit read-only; never fetched or edited')
     result.add_argument('--launcher', type=Path)
     result.add_argument('--launcher-home', type=Path)
+    result.add_argument('--shared-launcher', action='store_true',
+                        help='reuse the installed Horizon launcher cache directly (game saves remain isolated under target/)')
     result.add_argument('--game-home', type=Path)
     result.add_argument('--installed-version-dir', type=Path)
     return result

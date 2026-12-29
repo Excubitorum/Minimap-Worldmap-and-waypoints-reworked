@@ -140,7 +140,7 @@ macro_rules! define_tests {
             }
 
             fn read_profile(path: &Path) -> io::Result<(Settings, Vec<Waypoint>)> {
-                read_profile_migration(path).map(|(settings, points, _)| (settings, points))
+                read_profile_migration(path).map(|(settings, points, _, _)| (settings, points))
             }
 
             fn read_settings(path: &Path) -> io::Result<Settings> {
@@ -162,7 +162,7 @@ macro_rules! define_tests {
                         let before=selected;assert!(!selected.select_option(button,options.len()));assert_eq!(selected,before);
                     }
                 }
-                for action in [6,18,19,32,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
+                for action in [6,18,19,34,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
             }
             #[test]
             fn changing_marker_variants_activates_the_shape_and_preserves_saved_choices() {
@@ -626,7 +626,7 @@ macro_rules! define_tests {
             fn far_terrain_setting_defaults_on_roundtrips_toggle_and_reset() {
                 let mut settings = Settings::default();
                 assert!(settings.far_terrain);
-                assert_eq!(minimap::apply(&mut settings, 31), 1 << 31);
+                assert_eq!(minimap::apply(&mut settings, 31), 1u64 << 31);
                 assert!(!settings.far_terrain);
                 assert_eq!(settings.option_index(31), Some(1));
                 assert!(settings.select_option(31, 0));
@@ -638,8 +638,79 @@ macro_rules! define_tests {
                 let _ = minimap::apply(&mut settings, 31);
                 assert!(!settings.far_terrain);
                 let mask = minimap::apply(&mut settings, 6);
-                assert_ne!(mask & (1 << 31), 0);
+                assert_ne!(mask & (1u64 << 31), 0);
                 assert!(settings.far_terrain);
+            }
+
+            #[test]
+            fn players_and_friends_settings_roundtrip_and_persist() {
+                let mut settings = Settings::default();
+                assert!(settings.show_players);
+                assert_eq!(settings.friend_display, minimap::FriendDisplay::Green);
+                assert_eq!(minimap::apply(&mut settings, 32), 1u64 << 32);
+                assert!(!settings.show_players);
+                assert_eq!(settings.option_index(32), Some(1));
+                assert!(settings.select_option(32, 0));
+                assert!(settings.show_players);
+
+                assert_eq!(minimap::apply(&mut settings, 33), 1u64 << 33);
+                assert_eq!(settings.friend_display, minimap::FriendDisplay::Hidden);
+                assert_eq!(settings.option_index(33), Some(1));
+                assert!(settings.select_option(33, 0));
+                assert_eq!(settings.friend_display, minimap::FriendDisplay::Green);
+
+                let decoded = Settings::decode("show_players=false\nfriend_display=hidden\n");
+                assert!(!decoded.show_players);
+                assert_eq!(decoded.friend_display, minimap::FriendDisplay::Hidden);
+                let encoded = decoded.encode();
+                assert!(encoded.contains("show_players=false"));
+                assert!(encoded.contains("friend_display=hidden"));
+
+                let mask = minimap::apply(&mut settings, 6);
+                assert_ne!(mask & (1u64 << 32), 0);
+                assert_ne!(mask & (1u64 << 33), 0);
+                assert!(settings.show_players);
+                assert_eq!(settings.friend_display, minimap::FriendDisplay::Green);
+
+                // Friend nickname normalization, formatting strip, case-insensitive match, and persistence.
+                assert_eq!(strip_formatting_codes("§a[VIP] §fAstroBoy33"), "[VIP] AstroBoy33");
+                assert_eq!(
+                    normalize_friend_name("  §aastroboy33  "),
+                    Some("astroboy33".to_owned())
+                );
+                assert_eq!(normalize_friend_name("   "), None);
+
+                let dir = std::env::temp_dir().join(format!(
+                    "mwwr-friends-persist-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ));
+                {
+                    let controller = Controller::open(dir.clone());
+                    assert!(controller.add_friend("astroboy33"));
+                    assert!(!controller.add_friend("ASTROBOY33"));
+                    assert!(controller.add_friend("Steve"));
+                    assert_eq!(controller.friends(), vec!["astroboy33", "Steve"]);
+                    assert!(is_friend_name(&controller.friends(), "AstroBoy33"));
+                    assert!(is_friend_name(&controller.friends(), "§aastroboy33"));
+                    assert!(!is_friend_name(&controller.friends(), "Alex"));
+                    assert!(controller.remove_friend("STEVE"));
+                    assert_eq!(controller.friends(), vec!["astroboy33"]);
+                    controller.shutdown();
+                }
+                {
+                    let reopened = Controller::open(dir.clone());
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                    while reopened.friends().is_empty() && std::time::Instant::now() < deadline {
+                        thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    assert_eq!(reopened.friends(), vec!["astroboy33"]);
+                    reopened.shutdown();
+                }
+                let _ = fs::remove_dir_all(&dir);
             }
 
             #[test]

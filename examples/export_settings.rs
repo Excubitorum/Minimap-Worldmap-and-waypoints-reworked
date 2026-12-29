@@ -107,6 +107,22 @@ fn main() {
                     "Fern-Gelände",
                 )
                 .to_owned(),
+                32 => rt::tr(
+                    "Show players",
+                    "Показывать игроков",
+                    "Afficher les joueurs",
+                    "Mostrar jugadores",
+                    "Spieler anzeigen",
+                )
+                .to_owned(),
+                33 => rt::tr(
+                    "Friends on map",
+                    "Друзья на карте",
+                    "Amis sur la carte",
+                    "Amigos en el mapa",
+                    "Freunde auf der Karte",
+                )
+                .to_owned(),
                 _ => base.labels()[button].split_once(':').map_or_else(
                     || base.labels()[button].clone(),
                     |(name, _)| name.to_owned(),
