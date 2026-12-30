@@ -349,7 +349,8 @@ language in its language settings. Saved waypoint names are preserved as entered
   Terrain biome samples are also retained in the world's persistent map container.
 - The waypoint manager has a translucent background with menu blur disabled.
 - **Overworld coordinates** and **Nether coordinates** independently toggle the
-  coordinate lines below the minimap (both default on). X/Z convert by ×8/÷8
+  coordinate lines below the minimap (both default on). In the Nether its own
+  coordinates are always shown, even when switched off. X/Z convert by ×8/÷8
   from the player’s actual dimension before rounding down; Y stays unchanged.
   These lines are hidden in the End and custom dimensions, which have no such
   portal mapping. The standalone dimension label below the minimap is removed.
