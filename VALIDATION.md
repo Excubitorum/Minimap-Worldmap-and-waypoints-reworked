@@ -8,7 +8,7 @@ Windows 11, signed Horizon Nightly `nightly-2026-12-28-a397cae`, SDK Rust `1.99.
 - `tools/test_template.py` — passed.
 - The launcher build, the pure-SDK audit and the live check used a package that also has the other open branches merged in, not this change alone.
 - Live check in an isolated client: with Neutral and Passive off, the World Map and the minimap showed only the two hostile mobs out of six summoned ones. The switches grey out while **Show entities** is off, and the choice survived a restart.
-- `rustfmt` and `clippy` were not run: the launcher's toolchain does not include them.
+- `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check --config skip_children=true native/*.rs`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
 - Not tested in game: the new options on Horizon's own mod settings page, and languages other than English.
 
 ## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul

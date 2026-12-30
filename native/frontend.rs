@@ -6327,12 +6327,7 @@ fn draw_toggle_switch(
         (false, _) => 0xff3a3f47,
     };
     draw.fill(
-        [
-            rect[0] + 1.0,
-            rect[1] + 1.0,
-            rect[2] - 2.0,
-            rect[3] - 2.0,
-        ],
+        [rect[0] + 1.0, rect[1] + 1.0, rect[2] - 2.0, rect[3] - 2.0],
         track,
     );
     let knob_w = 8.0;
@@ -7211,9 +7206,7 @@ mod tests {
             assert!(row.toggle_rect[0] >= row.row_rect[0]);
             assert!(row.toggle_rect[0] + row.toggle_rect[2] < row.swatches[0][0]);
             assert!(row.toggle_rect[1] >= row.row_rect[1]);
-            assert!(
-                row.toggle_rect[1] + row.toggle_rect[3] <= row.row_rect[1] + row.row_rect[3]
-            );
+            assert!(row.toggle_rect[1] + row.toggle_rect[3] <= row.row_rect[1] + row.row_rect[3]);
             for pair in row.swatches.windows(2) {
                 assert!(pair[0][0] + pair[0][2] < pair[1][0]);
             }
