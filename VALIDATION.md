@@ -1,5 +1,13 @@
 # Validation
 
+## Unreleased — Cache-lock tests on Windows
+
+Windows 11, SDK Rust `1.99.1`, pinned to `nightly-2026-12-28-a397cae`. Only tests change.
+
+- `cargo test --workspace`: 166 runtime tests passed, 0 failed, 3 ignored; SDK crate `cargo test --lib`: 197 passed, 0 failed, 3 ignored. Before, `catalog_pages_include_all_local_server_and_legacy_files`, `processes_busy_crash_release_and_independent_worlds` and `manager_rebuild_refuses_busy_missing_and_mismatched_files` failed on Windows with os error 33.
+- `tools/test_template.py` stopped at its package check because `cargo-horizon-mod` is not installed here. `rustfmt` and `clippy` were not run: the launcher's toolchain does not include them.
+- Not run: the changed tests on Linux and macOS, `tools/horizon.py check` and `test`, and `tools/test_stage.py`.
+
 ## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul
 
 Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`
