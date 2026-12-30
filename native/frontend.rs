@@ -3808,17 +3808,8 @@ fn handle_menu_click(
                 ));
             }
             MenuAction::Share => {
-                // Sent as a waypoint, so the recipient can add it to a map.
-                let shared = SharedWaypoint {
-                    dimension: menu.dimension,
-                    x: menu.block[0],
-                    y: menu.height,
-                    z: menu.block[1],
-                    color: runtime::DEFAULT_WAYPOINT_COLOR,
-                    name: Waypoint::clean_name(""),
-                };
                 st.share = Some(ShareDialog {
-                    message: shared.encode(),
+                    message: shared_point(&menu, &st.waypoints).encode(),
                     players: sharing::recipients(host),
                     scroll: ListScroll::default(),
                 });
@@ -4559,6 +4550,26 @@ fn cache_scroll_to(st: &mut State, _width: f32, height: f32, mouse_y: f32, count
         .jump((frac * max as f32).round() as usize, max);
 }
 
+/// What the menu shares: the waypoint it was opened on, or else its block as an
+/// unnamed waypoint, so the recipient can add either to a map.
+fn shared_point(menu: &Menu, waypoints: &[Waypoint]) -> SharedWaypoint {
+    if let Some([x, z]) = menu.waypoint
+        && let Some(waypoint) = waypoints
+            .iter()
+            .find(|w| Some(w.dimension) == menu.waypoint_dimension && w.x == x && w.z == z)
+    {
+        return SharedWaypoint::from_waypoint(waypoint);
+    }
+    SharedWaypoint {
+        dimension: menu.dimension,
+        x: menu.block[0],
+        y: menu.height,
+        z: menu.block[1],
+        color: runtime::DEFAULT_WAYPOINT_COLOR,
+        name: Waypoint::clean_name(""),
+    }
+}
+
 fn menu_items(menu: Menu, preview: bool) -> Vec<(&'static str, MenuAction)> {
     let mut items = Vec::new();
     items.push((
@@ -4583,13 +4594,23 @@ fn menu_items(menu: Menu, preview: bool) -> Vec<(&'static str, MenuAction)> {
             MenuAction::Copy,
         ));
         items.push((
-            tr(
-                "Share coordinates",
-                "Поделиться координатами",
-                "Partager",
-                "Compartir",
-                "Teilen",
-            ),
+            if menu.waypoint.is_some() {
+                tr(
+                    "Share waypoint",
+                    "Поделиться вейпоинтом",
+                    "Partager",
+                    "Compartir",
+                    "Teilen",
+                )
+            } else {
+                tr(
+                    "Share coordinates",
+                    "Поделиться координатами",
+                    "Partager",
+                    "Compartir",
+                    "Teilen",
+                )
+            },
             MenuAction::Share,
         ));
     }
@@ -7031,6 +7052,26 @@ mod tests {
         );
         assert!(hit.is_some());
         assert_eq!(hit.unwrap().name, "Base Camp");
+
+        // Sharing from that marker's menu sends the waypoint itself, not the
+        // block under the pointer.
+        let mut menu = Menu {
+            at: [404.0, 202.0],
+            block: [116, -32],
+            dimension: Dimension::Overworld,
+            height: Some(70),
+            height_approximate: false,
+            waypoint: Some([100, -40]),
+            waypoint_dimension: Some(Dimension::Overworld),
+        };
+        let points = std::slice::from_ref(&wp);
+        assert_eq!(
+            shared_point(&menu, points),
+            SharedWaypoint::from_waypoint(&wp)
+        );
+        menu.waypoint = None;
+        let block = shared_point(&menu, points);
+        assert_eq!((block.x, block.y, block.z), (116, Some(70), -32));
     }
 
     #[test]
