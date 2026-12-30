@@ -162,7 +162,7 @@ macro_rules! define_tests {
                         let before=selected;assert!(!selected.select_option(button,options.len()));assert_eq!(selected,before);
                     }
                 }
-                for action in [6,18,19,34,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
+                for action in [6,18,19,37,usize::MAX] {assert!(Settings::options(action).is_empty());assert_eq!(Settings::default().option_index(action),None);}
             }
             #[test]
             fn changing_marker_variants_activates_the_shape_and_preserves_saved_choices() {
@@ -1093,6 +1093,33 @@ macro_rules! define_tests {
                 assert_eq!(decoded, s);
                 assert!(!decoded.show_entities);
                 assert!(decoded.entity_labels);
+            }
+
+            #[test]
+            fn mob_categories_can_be_hidden_separately() {
+                use EntityDisposition::{Hostile, Neutral, Passive};
+                // Files written before the option existed keep every category.
+                let mut s = Settings::decode("show_entities=true");
+                assert!([Hostile, Neutral, Passive].into_iter().all(|d| s.shows_mob(d)));
+
+                for (button, hidden) in [(34, Hostile), (35, Neutral), (36, Passive)] {
+                    assert_eq!(minimap::apply(&mut s, button), 1u64 << button);
+                    for disposition in [Hostile, Neutral, Passive] {
+                        assert_eq!(s.shows_mob(disposition), disposition != hidden);
+                    }
+                    assert_eq!(s.option_index(button), Some(1));
+                    assert_eq!(Settings::decode(&s.encode()), s);
+                    assert!(s.select_option(button, 0));
+                }
+
+                // The main switch still hides everything.
+                s.show_entities = false;
+                assert!(![Hostile, Neutral, Passive].into_iter().any(|d| s.shows_mob(d)));
+
+                s.show_neutral_mobs = false;
+                let mask = minimap::apply(&mut s, 6);
+                assert_eq!((mask >> 34) & 0b111, 0b111);
+                assert_eq!(s, Settings::default());
             }
         }
     };

@@ -121,6 +121,17 @@ Windows 11, signed Horizon Nightly `nightly-2026-12-28-a397cae`, SDK Rust `1.99.
 - Checked in game on a server: the chat line, its tooltip and the sender's name.
 - Not tested in game: **Share waypoint** from the map menu, and the new layout of the **Send to…** dialog.
 
+## Unreleased — Show or hide mob categories
+
+Windows 11, signed Horizon Nightly `nightly-2026-12-28-a397cae`, SDK Rust `1.99.1`.
+
+- `cargo test --workspace` — 163 passed, 4 failed; SDK crate `cargo test --lib` — 194 passed, 4 failed. Three are the known Windows cache-lock failures (os error 33): `catalog_pages_include_all_local_server_and_legacy_files`, `processes_busy_crash_release_and_independent_worlds` and `manager_rebuild_refuses_busy_missing_and_mismatched_files`. The fourth, `ram_only_eviction_preserves_rendered_overviews_without_black_holes`, passed when run alone.
+- `tools/test_template.py` — passed.
+- The launcher build, the pure-SDK audit and the live check used a package that also has the other open branches merged in, not this change alone.
+- Live check in an isolated client: with Neutral and Passive off, the World Map and the minimap showed only the two hostile mobs out of six summoned ones. The switches grey out while **Show entities** is off, and the choice survived a restart.
+- `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check --config skip_children=true native/*.rs`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
+- Not tested in game: the new options on Horizon's own mod settings page, and languages other than English.
+
 ## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul
 
 Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`

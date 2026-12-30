@@ -5051,6 +5051,10 @@ fn poll_entities(host: &dyn ClientHost, st: &mut State, settings: &Settings) {
         let Some(disposition) = runtime::classify_mob(&id, is_enemy) else {
             continue;
         };
+        // Skip hidden categories here so they cannot use up the marker limit.
+        if !settings.shows_mob(disposition) {
+            continue;
+        }
         let label = if settings.entity_labels {
             entity
                 .name(host)
@@ -6051,6 +6055,9 @@ struct SettingsMarkerTile {
 
 struct SettingsColorRow {
     button_id: usize,
+    /// Switch that shows or hides this mob category.
+    toggle_id: usize,
+    toggle_rect: [f32; 4],
     label: &'static str,
     row_rect: [f32; 4],
     swatches: [[f32; 4]; 8],
@@ -6168,17 +6175,20 @@ fn settings_layout(sw: f32, scroll_px: f32, friend_count: usize) -> SettingsLayo
     let swatch_gap = 4.0_f32;
     let swatches_total_w = 8.0 * swatch_size + 7.0 * swatch_gap;
     let swatch_start_x = (content_x + content_w - swatches_total_w - 6.0).max(content_x + 110.0);
-    for (button_id, label) in [
+    for (button_id, toggle_id, label) in [
         (
             28,
+            34,
             tr("Hostile", "Враждебные", "Hostiles", "Hostiles", "Feindlich"),
         ),
         (
             29,
+            35,
             tr("Neutral", "Нейтральные", "Neutres", "Neutrales", "Neutral"),
         ),
         (
             30,
+            36,
             tr("Passive", "Мирные", "Passives", "Pacíficas", "Friedlich"),
         ),
     ] {
@@ -6195,6 +6205,13 @@ fn settings_layout(sw: f32, scroll_px: f32, friend_count: usize) -> SettingsLayo
         }
         colors.push(SettingsColorRow {
             button_id,
+            toggle_id,
+            toggle_rect: [
+                content_x + 5.0,
+                ry + ((SETTINGS_COLOR_H - 12.0) * 0.5).floor(),
+                20.0,
+                12.0,
+            ],
             label,
             row_rect,
             swatches,
@@ -6472,6 +6489,33 @@ fn draw_text_button(
     draw.text(&fitted, [tx, ty], color, true);
 }
 
+/// A sliding on/off switch. `active` is false while a parent option disables it.
+fn draw_toggle_switch(
+    draw: &mut dyn DrawContext,
+    rect: [f32; 4],
+    on: bool,
+    active: bool,
+    hovered: bool,
+) {
+    draw.fill(rect, if hovered { 0xffffffa0 } else { 0xff0a0d12 });
+    let track = match (on, active) {
+        (true, true) => 0xff3f9b4a,
+        (true, false) => 0xff3a5a40,
+        (false, _) => 0xff3a3f47,
+    };
+    draw.fill(
+        [rect[0] + 1.0, rect[1] + 1.0, rect[2] - 2.0, rect[3] - 2.0],
+        track,
+    );
+    let knob_w = 8.0;
+    let knob_x = if on {
+        rect[0] + rect[2] - knob_w
+    } else {
+        rect[0]
+    };
+    button_background(draw, [knob_x, rect[1], knob_w, rect[3]], true, hovered);
+}
+
 fn draw_settings_screen(
     draw: &mut dyn DrawContext,
     controller: &runtime::Controller,
@@ -6670,24 +6714,50 @@ fn draw_settings_screen(
             ],
             0x33ffffff,
         );
-        // Live diamond preview in the selected color
+        let (shown, disposition) = match row.toggle_id {
+            34 => (
+                settings.show_hostile_mobs,
+                runtime::EntityDisposition::Hostile,
+            ),
+            35 => (
+                settings.show_neutral_mobs,
+                runtime::EntityDisposition::Neutral,
+            ),
+            _ => (
+                settings.show_passive_mobs,
+                runtime::EntityDisposition::Passive,
+            ),
+        };
+        let visible = settings.shows_mob(disposition);
+        draw_toggle_switch(
+            draw,
+            row.toggle_rect,
+            shown,
+            settings.show_entities,
+            mouse_in_body && inside(mouse, row.toggle_rect),
+        );
+        // Live diamond preview in the selected color, grey while hidden
         draw_entity_diamond(
             draw,
             [
-                row.row_rect[0] + 13.0,
+                row.row_rect[0] + 34.0,
                 row.row_rect[1] + row.row_rect[3] * 0.5,
             ],
-            0xff00_0000 | active_color.rgb(),
+            if visible {
+                0xff00_0000 | active_color.rgb()
+            } else {
+                INFO_MUTED
+            },
             runtime::EntityElevation::Same,
         );
         draw.text(
             row.label,
-            [row.row_rect[0] + 26.0, row.row_rect[1] + 8.0],
-            INFO_TEXT,
+            [row.row_rect[0] + 42.0, row.row_rect[1] + 8.0],
+            if visible { INFO_TEXT } else { INFO_MUTED },
             true,
         );
         let label_w = draw.text_width(row.label);
-        let color_name_x = row.row_rect[0] + 34.0 + label_w;
+        let color_name_x = row.row_rect[0] + 50.0 + label_w;
         if color_name_x + 40.0 < row.swatches[0][0] {
             draw.text(
                 active_color.label(),
@@ -7123,6 +7193,10 @@ fn settings_press(
 
     // Visual entity color swatches
     for row in &layout.colors {
+        if inside(mouse, row.toggle_rect) {
+            controller.click(row.toggle_id);
+            return;
+        }
         for (i, &sw_rect) in row.swatches.iter().enumerate() {
             if inside(mouse, sw_rect) {
                 let color = runtime::minimap::EntityColor::ALL[i];
@@ -7439,6 +7513,11 @@ mod tests {
         }
         for row in &layout.colors {
             assert_eq!(row.swatches.len(), 8);
+            assert_eq!(row.toggle_id, row.button_id + 6);
+            assert!(row.toggle_rect[0] >= row.row_rect[0]);
+            assert!(row.toggle_rect[0] + row.toggle_rect[2] < row.swatches[0][0]);
+            assert!(row.toggle_rect[1] >= row.row_rect[1]);
+            assert!(row.toggle_rect[1] + row.toggle_rect[3] <= row.row_rect[1] + row.row_rect[3]);
             for pair in row.swatches.windows(2) {
                 assert!(pair[0][0] + pair[0][2] < pair[1][0]);
             }
