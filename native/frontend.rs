@@ -236,27 +236,31 @@ struct CacheState {
 }
 
 struct ShareDialog {
-    message: String,
+    point: SharedWaypoint,
     players: Vec<String>,
     scroll: ListScroll,
 }
 
 impl ShareDialog {
+    /// Where the list of players starts, below the waypoint's two lines, the
+    /// title and the button for all players.
+    const LIST_TOP: f32 = 76.0;
+
     fn panel([w, h]: [f32; 2]) -> [f32; 4] {
         let pw = 240.0_f32.min(w - 24.0).max(160.0);
-        let ph = 180.0_f32.min(h - 24.0).max(120.0);
+        let ph = 192.0_f32.min(h - 24.0).max(132.0);
         [(w - pw) / 2.0, (h - ph) / 2.0, pw, ph]
     }
     fn all(panel: [f32; 4]) -> [f32; 4] {
-        [panel[0] + 10.0, panel[1] + 40.0, panel[2] - 20.0, 18.0]
+        [panel[0] + 10.0, panel[1] + 52.0, panel[2] - 20.0, 18.0]
     }
     fn visible_rows(panel: [f32; 4]) -> usize {
-        ((panel[3] - 94.0).max(0.0) / 20.0) as usize
+        ((panel[3] - Self::LIST_TOP - 30.0).max(0.0) / 20.0) as usize
     }
     fn player(panel: [f32; 4], row: usize) -> [f32; 4] {
         [
             panel[0] + 10.0,
-            panel[1] + 64.0 + row as f32 * 20.0,
+            panel[1] + Self::LIST_TOP + row as f32 * 20.0,
             panel[2] - 26.0,
             18.0,
         ]
@@ -3264,26 +3268,43 @@ fn draw_notice(draw: &mut dyn DrawContext, controller: &runtime::Controller, st:
     draw.text(text, [x, y], 0xffffd24a, true);
 }
 
+/// The dimension and coordinates of a point about to be shared.
+fn share_place(point: &SharedWaypoint) -> String {
+    let height = point.y.map_or_else(|| "~".to_owned(), |y| y.to_string());
+    format!(
+        "{}  X {}  Y {height}  Z {}",
+        point.dimension.label(),
+        point.x,
+        point.z
+    )
+}
+
 fn draw_share(draw: &mut dyn DrawContext, dialog: &ShareDialog, mouse: [f32; 2]) {
     vanilla_modal_backdrop(draw);
     let panel = ShareDialog::panel(draw.size());
     vanilla_popup(draw, panel);
-    draw.text(
-        tr(
-            "Send to…",
-            "Кому отправить…",
-            "Envoyer à…",
-            "Enviar a…",
-            "Senden an…",
-        ),
-        [panel[0] + 10.0, panel[1] + 9.0],
-        0xffffffff,
-        true,
+    // What is shared, as the recipient will see it: not the encoded message.
+    let point = &dialog.point;
+    let [x, y] = [panel[0] + 10.0, panel[1] + 9.0];
+    draw.fill([x, y, 8.0, 8.0], 0xff101010);
+    draw.fill(
+        [x + 1.0, y + 1.0, 6.0, 6.0],
+        0xff00_0000 | (point.color & 0x00ff_ffff),
     );
-    let msg = fit_text(&dialog.message, (panel[2] - 20.0).max(1.0), |s| {
-        draw.text_width(s)
-    });
-    draw.text(&msg, [panel[0] + 10.0, panel[1] + 24.0], INFO_MUTED, true);
+    let width = (panel[2] - 20.0).max(1.0);
+    let name = fit_text(&point.name, (width - 12.0).max(1.0), |s| draw.text_width(s));
+    draw.text(&name, [x + 12.0, y], 0xffc8c8c8, true);
+    let place = fit_text(&share_place(point), width, |s| draw.text_width(s));
+    draw.text(&place, [x, y + 12.0], INFO_MUTED, true);
+    // In bold directly above the choice of recipients it belongs to.
+    let title = tr(
+        "Send to…",
+        "Кому отправить…",
+        "Envoyer à…",
+        "Enviar a…",
+        "Senden an…",
+    );
+    draw.text(&format!("§l{title}"), [x, y + 30.0], 0xffffffff, true);
     draw_button(
         draw,
         ButtonIcon::Copy,
@@ -3314,10 +3335,11 @@ fn draw_share(draw: &mut dyn DrawContext, dialog: &ShareDialog, mouse: [f32; 2])
     }
     if rows > 0 && dialog.players.len() > rows {
         let th = rows as f32 * 20.0 - 2.0;
-        let bar = ListScrollbar::new(panel[1] + 64.0, th, rows, dialog.players.len(), start);
+        let top = panel[1] + ShareDialog::LIST_TOP;
+        let bar = ListScrollbar::new(top, th, rows, dialog.players.len(), start);
         vanilla_scrollbar(
             draw,
-            [panel[0] + panel[2] - 8.0, panel[1] + 64.0, 6.0, th],
+            [panel[0] + panel[2] - 8.0, top, 6.0, th],
             bar.thumb_top,
             bar.thumb_height,
         );
@@ -3809,7 +3831,7 @@ fn handle_menu_click(
             }
             MenuAction::Share => {
                 st.share = Some(ShareDialog {
-                    message: shared_point(&menu, &st.waypoints).encode(),
+                    point: shared_point(&menu, &st.waypoints),
                     players: sharing::recipients(host),
                     scroll: ListScroll::default(),
                 });
@@ -3992,9 +4014,8 @@ fn waypoints_press(
         st.mode = Mode::Map;
         runtime::set_waypoint_background_transparent(false);
     } else if inside(mouse, share) {
-        let shared = SharedWaypoint::from_waypoint(&wp);
         st.share = Some(ShareDialog {
-            message: shared.encode(),
+            point: SharedWaypoint::from_waypoint(&wp),
             players: sharing::recipients(host),
             scroll: ListScroll::default(),
         });
@@ -4292,7 +4313,7 @@ fn share_press(st: &mut State, screen: &ScreenView<'_>, button: i32) {
         return;
     }
     if inside(screen.mouse, ShareDialog::all(panel)) {
-        sharing::queue(&st.world, dialog.message.clone(), None);
+        sharing::queue(&st.world, dialog.point.encode(), None);
         st.share = None;
         return;
     }
@@ -4302,7 +4323,7 @@ fn share_press(st: &mut State, screen: &ScreenView<'_>, button: i32) {
         .offset(dialog.players.len().saturating_sub(rows));
     for (r, name) in dialog.players.iter().skip(start).take(rows).enumerate() {
         if inside(screen.mouse, ShareDialog::player(panel, r)) {
-            sharing::queue(&st.world, dialog.message.clone(), Some(name));
+            sharing::queue(&st.world, dialog.point.encode(), Some(name));
             st.share = None;
             return;
         }
@@ -7072,6 +7093,34 @@ mod tests {
         menu.waypoint = None;
         let block = shared_point(&menu, points);
         assert_eq!((block.x, block.y, block.z), (116, Some(70), -32));
+    }
+
+    #[test]
+    fn the_share_dialog_names_the_place_instead_of_the_encoded_message() {
+        let mut point = SharedWaypoint {
+            dimension: Dimension::Nether,
+            x: 14100,
+            y: Some(64),
+            z: -3959,
+            color: 0xffd24a,
+            name: "Base".into(),
+        };
+        let label = Dimension::Nether.label();
+        assert_eq!(share_place(&point), format!("{label}  X 14100  Y 64  Z -3959"));
+        point.y = None;
+        assert_eq!(share_place(&point), format!("{label}  X 14100  Y ~  Z -3959"));
+        // The button for all players, the list and Cancel never overlap.
+        for size in [[320.0, 240.0], [640.0, 360.0], [200.0, 150.0]] {
+            let panel = ShareDialog::panel(size);
+            let all = ShareDialog::all(panel);
+            let first = ShareDialog::player(panel, 0);
+            assert!(all[1] >= panel[1] + 9.0 + 30.0 + 9.0);
+            assert!(all[1] + all[3] <= first[1]);
+            let rows = ShareDialog::visible_rows(panel);
+            assert!(rows > 0);
+            let last = ShareDialog::player(panel, rows - 1);
+            assert!(last[1] + last[3] <= ShareDialog::cancel(panel)[1]);
+        }
     }
 
     #[test]
