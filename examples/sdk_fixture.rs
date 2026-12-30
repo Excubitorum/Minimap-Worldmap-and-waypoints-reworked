@@ -41,6 +41,7 @@ fn main() {
             icon: rt::WaypointIcon::Letter,
             biome: None,
             show_3d: true,
+            temporary: false,
         });
     }
     for button in [0, 13, 20] {

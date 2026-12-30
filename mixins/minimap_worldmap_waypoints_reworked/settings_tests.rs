@@ -325,6 +325,7 @@ macro_rules! define_tests {
                     icon: WaypointIcon::Letter,
                     biome: None,
                     show_3d: true,
+                    temporary: false,
                 }
             }
 
@@ -359,6 +360,80 @@ macro_rules! define_tests {
                 assert_eq!(reconnected.waypoints(&b), vec![point(&b, "B renamed")]);
                 assert!(reconnected.waypoints(&server).is_empty());
                 fs::remove_dir_all(directory).unwrap();
+            }
+
+            #[test]
+            fn temporary_waypoints_last_until_the_game_closes() {
+                let directory = scratch();
+                let controller = Controller::open(directory.clone());
+                let saved = point("save:A", "Saved");
+                let temporary = Waypoint {
+                    x: 500,
+                    temporary: true,
+                    ..point("save:A", "Temporary")
+                };
+                assert!(controller.add_waypoint(saved.clone()));
+                assert!(controller.add_waypoint(temporary.clone()));
+                assert_eq!(controller.waypoints("save:A").len(), 2);
+                // Editing a temporary point keeps it temporary.
+                assert!(controller.update_waypoint(
+                    "save:A",
+                    Dimension::Overworld,
+                    500,
+                    -5,
+                    "Renamed",
+                    DEFAULT_WAYPOINT_COLOR
+                ));
+                assert!(controller.set_waypoint_3d("save:A", Dimension::Overworld, 500, -5, false));
+                assert!(
+                    controller
+                        .waypoints("save:A")
+                        .iter()
+                        .any(|w| w.name == "Renamed" && w.temporary)
+                );
+                controller.shutdown();
+                let file = fs::read_to_string(directory.join(SETTINGS_FILE)).unwrap();
+                assert!(!file.contains("Renamed"));
+                let reopened = Controller::open(directory.clone());
+                reopened.shutdown();
+                assert_eq!(reopened.waypoints("save:A"), vec![saved]);
+                fs::remove_dir_all(directory).unwrap();
+            }
+
+            #[test]
+            fn temporary_waypoints_never_evict_or_unsave_saved_ones() {
+                let temporary = |x: i32| Waypoint {
+                    x,
+                    temporary: true,
+                    ..point("save:A", "Temporary")
+                };
+                let mut points = Vec::new();
+                for x in 0..MAX_WAYPOINTS as i32 {
+                    push_waypoint(
+                        &mut points,
+                        Waypoint {
+                            x,
+                            ..point("save:A", "Saved")
+                        },
+                    );
+                }
+                for x in 0..=MAX_WAYPOINTS as i32 {
+                    assert!(push_waypoint(&mut points, temporary(1000 + x)));
+                }
+                assert_eq!(points.iter().filter(|w| !w.temporary).count(), MAX_WAYPOINTS);
+                assert_eq!(points.iter().filter(|w| w.temporary).count(), MAX_WAYPOINTS);
+                push_waypoint(&mut points, temporary(0));
+                assert!(!points[0].temporary);
+                // Saving at a temporary point's place makes it permanent.
+                let mut points = vec![temporary(7)];
+                assert!(push_waypoint(
+                    &mut points,
+                    Waypoint {
+                        temporary: false,
+                        ..temporary(7)
+                    }
+                ));
+                assert!(!points[0].temporary);
             }
 
             #[test]
@@ -467,6 +542,7 @@ macro_rules! define_tests {
                     icon: WaypointIcon::Letter,
                     biome: None,
                     show_3d: true,
+                    temporary: false,
                 };
                 assert!(controller.add_waypoint(point.clone()));
                 assert!(!controller.add_waypoint(point.clone()));
@@ -482,6 +558,7 @@ macro_rules! define_tests {
                         icon: WaypointIcon::Letter,
                         biome: None,
                         show_3d: true,
+                        temporary: false,
                     }));
                 }
                 controller.shutdown();
@@ -835,6 +912,7 @@ macro_rules! define_tests {
                     icon: WaypointIcon::Letter,
                     biome: Some("minecraft:plains".into()),
                     show_3d: true,
+                    temporary: false,
                 };
                 assert_eq!(
                     Waypoint::decode(waypoint.encode().trim()).unwrap(),

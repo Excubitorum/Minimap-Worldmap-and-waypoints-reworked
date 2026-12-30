@@ -210,6 +210,7 @@ pub(crate) fn import(host: &mut dyn ClientHost, command: &str) -> bool {
                     icon: WaypointIcon::Letter,
                     biome: None,
                     show_3d: true,
+                    temporary: false,
                 })
             });
             if saved {

@@ -2600,6 +2600,9 @@ pub struct Waypoint {
     pub biome: Option<String>,
     /// Whether this point's marker is drawn in the 3D world (through walls).
     pub show_3d: bool,
+    /// Lives in memory until the game closes and is never written to disk.
+    /// It survives leaving and rejoining a world within the same game run.
+    pub temporary: bool,
 }
 
 /// Human-readable chat format for waypoints shared between clients.
@@ -2836,6 +2839,7 @@ impl Waypoint {
             biome,
             name,
             show_3d,
+            temporary: false,
         })
     }
 
@@ -2921,26 +2925,29 @@ fn push_waypoint(waypoints: &mut Vec<Waypoint>, waypoint: Waypoint) -> bool {
             && existing.color == waypoint.color
             && existing.icon == waypoint.icon
             && existing.biome == biome
-            && existing.show_3d == waypoint.show_3d;
+            && existing.show_3d == waypoint.show_3d
+            && (existing.temporary == waypoint.temporary || waypoint.temporary);
         existing.name = waypoint.name;
         existing.color = waypoint.color;
         existing.icon = waypoint.icon;
         existing.biome = biome;
         existing.show_3d = waypoint.show_3d;
+        // Saving a point here keeps it; a temporary one never unsaves it.
+        existing.temporary &= waypoint.temporary;
         return !unchanged;
     }
-    if waypoints
-        .iter()
-        .filter(|w| w.world == waypoint.world)
-        .count()
-        >= MAX_WAYPOINTS
-    {
-        let oldest = waypoints
-            .iter()
-            .position(|w| w.world == waypoint.world)
-            .unwrap();
+    // Saved and temporary points have separate limits, so a temporary point
+    // never evicts a saved one.
+    let same_list = |w: &Waypoint| w.world == waypoint.world && w.temporary == waypoint.temporary;
+    if waypoints.iter().filter(|w| same_list(w)).count() >= MAX_WAYPOINTS {
+        let oldest = waypoints.iter().position(same_list).unwrap();
         waypoints.remove(oldest);
-    } else if waypoints.len() >= MAX_TOTAL_WAYPOINTS {
+    } else if waypoints
+        .iter()
+        .filter(|w| w.temporary == waypoint.temporary)
+        .count()
+        >= MAX_TOTAL_WAYPOINTS
+    {
         // Never evict another world's data to make room in this world.
         return false;
     }
@@ -3240,7 +3247,8 @@ impl Controller {
             .collect()
     }
 
-    /// Adds a waypoint and persists it with the settings; false for a duplicate.
+    /// Adds a waypoint and, unless it is temporary, persists it with the
+    /// settings; false for a duplicate.
     pub fn add_waypoint(&self, mut waypoint: Waypoint) -> bool {
         if !valid_waypoint_world(&waypoint.world) || waypoint.dimension == Dimension::Player {
             return false;
@@ -3282,7 +3290,8 @@ impl Controller {
         let notify = self.notify.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.waypoints.iter().any(|waypoint| {
-            waypoint.world == world
+            !waypoint.temporary
+                && waypoint.world == world
                 && waypoint.dimension == dimension
                 && waypoint.x == x
                 && waypoint.z == z
@@ -3306,6 +3315,7 @@ impl Controller {
                 icon: WaypointIcon::Skull,
                 biome: biome.and_then(Waypoint::clean_biome),
                 show_3d: true,
+                temporary: false,
             },
         );
         if !added {
@@ -3583,7 +3593,7 @@ fn write_profile(
             text.push_str(friend);
             text.push('\n');
         }
-        for waypoint in waypoints {
+        for waypoint in waypoints.iter().filter(|waypoint| !waypoint.temporary) {
             text.push_str(&waypoint.encode());
         }
         file.write_all(text.as_bytes())?;

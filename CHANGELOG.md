@@ -27,6 +27,10 @@
 
 - Stop **Settings** from covering the **End** tab in small windows. The buttons along the top of the World Map now share the available width: they get narrower first, then the dimension tabs show only their icon, with the name on hover.
 
+## Unreleased — Temporary waypoints
+
+- Add **Create temporary waypoint** to the world map's right-click menu. Temporary waypoints last until the game closes and are never saved.
+
 ## 0.8.1 — Horizon Nightly 2026-12-20 (`c666da0`) SDK pin update
 
 - Update the signed Horizon SDK pin from Nightly `2026-12-13` (`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`) to Nightly `2026-12-20` (`c666da0ce8ba97d5542e9d321d40f9df10455e29`, mixins `4b21053b491513f3991272cca1898e39889de06c`) so the mod appears in Horizon Launcher's mod browser under the default compatibility filter for current Nightly instances.
