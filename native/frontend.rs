@@ -7106,9 +7106,15 @@ mod tests {
             name: "Base".into(),
         };
         let label = Dimension::Nether.label();
-        assert_eq!(share_place(&point), format!("{label}  X 14100  Y 64  Z -3959"));
+        assert_eq!(
+            share_place(&point),
+            format!("{label}  X 14100  Y 64  Z -3959")
+        );
         point.y = None;
-        assert_eq!(share_place(&point), format!("{label}  X 14100  Y ~  Z -3959"));
+        assert_eq!(
+            share_place(&point),
+            format!("{label}  X 14100  Y ~  Z -3959")
+        );
         // The button for all players, the list and Cancel never overlap.
         for size in [[320.0, 240.0], [640.0, 360.0], [200.0, 150.0]] {
             let panel = ShareDialog::panel(size);

@@ -174,7 +174,9 @@ fn sender<'a>(line: &str, players: &'a [String]) -> Option<&'a str> {
     let before = before.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
     let start = before
         .rfind(|c: char| !c.is_alphanumeric() && c != '_')
-        .map_or(0, |at| at + before[at..].chars().next().map_or(0, char::len_utf8));
+        .map_or(0, |at| {
+            at + before[at..].chars().next().map_or(0, char::len_utf8)
+        });
     let name = &before[start..];
     players
         .iter()
@@ -454,7 +456,10 @@ mod tests {
         let point = SharedWaypoint::decode(BODY, Dimension::Nether).unwrap();
         let text = announcement("Excubitores", &point, 1).plain();
         assert!(text.starts_with("Excubitores "), "{text}");
-        assert!(text.contains("My Base") && !text.contains("xaero"), "{text}");
+        assert!(
+            text.contains("My Base") && !text.contains("xaero"),
+            "{text}"
+        );
     }
 
     #[test]

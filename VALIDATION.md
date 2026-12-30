@@ -18,10 +18,11 @@ Minimap 26.1.0 (NeoForge 1.21.1).
 Windows 11, signed Horizon Nightly `nightly-2026-12-28-a397cae`, SDK Rust `1.99.1`.
 
 - `tools/horizon.py check` (short launcher home outside `target/` for MAX_PATH) — native build and pure-SDK audit passed for a package that also has the Nether coordinate and temporary waypoint changes.
-- `cargo test --workspace` — 167 passed, 3 failed; SDK crate `cargo test --lib` — 202 passed, 3 failed. The failures are the three Windows cache-lock tests named above. `ram_only_eviction_preserves_rendered_overviews_without_black_holes` fails now and then on Windows, also without this change.
+- `cargo test --workspace` — 167 passed, 3 failed; SDK crate `cargo test --lib` — 203 passed, 3 failed. The failures are the three Windows cache-lock tests named above. `ram_only_eviction_preserves_rendered_overviews_without_black_holes` fails now and then on Windows, also without this change.
 - `tools/test_stage.py` — passed. `tools/test_template.py` stopped at its package check because `cargo-horizon-mod` is not installed here.
-- `rustfmt` and `clippy` were not run: the launcher's toolchain does not include them.
-- Not tested in game: the line on a real server.
+- `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check --config skip_children=true native/*.rs`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
+- Checked in game on a server: the chat line, its tooltip and the sender's name.
+- Not tested in game: **Share waypoint** from the map menu, and the new layout of the **Send to…** dialog.
 
 ## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul
 
