@@ -6,6 +6,12 @@
 - If a later version renames the status again, draw only the saved chunks that the game has lit. It lights a chunk after placing its trees and snow, so a new name can no longer bring the ring back.
 - Don't show **Loading chunk…** for a saved chunk that the map leaves to the far terrain.
 
+## Unreleased — no black chunks beside known terrain
+
+- Stop leaving parts of the World Map black at `0.5x` and `0.25x` where the far terrain is known. Detailed tiles outside the screen took the atlas slots that the coarser tiles on the screen needed.
+- Keep the screen filled while zooming in and after moving the map. An atlas that ran out of slots is filled again once the camera leaves the part it was filled for.
+- Keep drawing far terrain in local worlds after the RAM limit removed the far tiles it was composed from.
+
 ## 0.8.1 — Horizon Nightly 2026-12-20 (`c666da0`) SDK pin update
 
 - Update the signed Horizon SDK pin from Nightly `2026-12-13` (`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`) to Nightly `2026-12-20` (`c666da0ce8ba97d5542e9d321d40f9df10455e29`, mixins `4b21053b491513f3991272cca1898e39889de06c`) so the mod appears in Horizon Launcher's mod browser under the default compatibility filter for current Nightly instances.

@@ -6339,6 +6339,8 @@ pub mod maps {
         pub chunks: Vec<[i32; 2]>,
         pub coarse: Vec<LodDraw>,
         pub region: [i64; 4],
+        /// The part of `region` whose known terrain all found a slot.
+        filled: [i64; 4],
         pub width: usize,
         pub slots: Vec<usize>,
         sources: BTreeMap<VisualKey, [VisualSource; 3]>,
@@ -6367,6 +6369,7 @@ pub mod maps {
                 chunks,
                 coarse: Vec::new(),
                 region: [0, 0, 16, 16],
+                filled: [0, 0, 16, 16],
                 width: 1024,
                 slots,
                 sources: BTreeMap::new(),
@@ -6489,6 +6492,16 @@ pub mod maps {
                 view.center[axis] - extent[axis] / 2.0 >= self.region[axis] as f64
                     && view.center[axis] + extent[axis] / 2.0
                         <= (self.region[axis] + self.region[axis + 2]) as f64
+            })
+        }
+        /// Whether the atlas was filled for all that `view` shows. One that ran
+        /// out of slots was filled around the screen it was made for only.
+        fn filled_for(&self, view: &View) -> bool {
+            let visible = view.visible_region();
+            (0..2).all(|axis| {
+                visible[axis] >= self.filled[axis]
+                    && visible[axis] + visible[axis + 2]
+                        <= self.filled[axis] + self.filled[axis + 2]
             })
         }
         pub fn coarse_quad(
@@ -7326,6 +7339,24 @@ pub mod maps {
         }
     }
     impl Overview {
+        /// Whether every pixel of this overview of `key` that shows a block of
+        /// `part`, which lies inside `key`, is known in full.
+        fn knows_all_of(&self, key: LodKey, part: [i64; 4]) -> bool {
+            let bounds = key.bounds();
+            let stride = bounds[2] / 16;
+            let cells = |axis: usize| {
+                let from = part[axis] - bounds[axis];
+                from.div_euclid(stride)..=(from + part[axis + 2] - 1).div_euclid(stride)
+            };
+            cells(1).all(|z| {
+                cells(0).all(|x| {
+                    usize::try_from(z * 16 + x)
+                        .ok()
+                        .and_then(|i| self.coverage.get(i))
+                        .is_some_and(|c| *c == u16::MAX)
+                })
+            })
+        }
         fn encode(&self) -> Vec<u8> {
             let mut bytes = b"OVR1\x01\0\0\0".to_vec();
             bytes.extend_from_slice(&self.pixels);
@@ -8605,10 +8636,9 @@ pub mod maps {
             cached: &mut Option<AtlasCache>,
         ) -> Arc<TerrainAtlas> {
             let key = (view.session, view.dimension, view.layer, self.clock);
-            if let Some(atlas) = cached
-                .as_ref()
-                .filter(|atlas| atlas.key == key && atlas.terrain.covers(view))
-            {
+            if let Some(atlas) = cached.as_ref().filter(|atlas| {
+                atlas.key == key && atlas.terrain.covers(view) && atlas.terrain.filled_for(view)
+            }) {
                 return atlas.terrain.clone();
             }
             let previous = cached.as_ref().map(|atlas| atlas.terrain.as_ref());
@@ -8744,30 +8774,32 @@ pub mod maps {
             } else {
                 2816
             };
-            let mut fine_selected: BTreeSet<(i32, i32)> = BTreeSet::new();
-            let mut coarse_deferred: Vec<RecordKey> = Vec::new();
-            let mut fine_count = 0usize;
-            for record in candidates {
-                let key = footprint(record);
-                if key.level == level {
-                    if fine_count >= fine_limit || nodes.len() >= 3072 {
-                        continue;
-                    }
-                    let Some((_, tile)) = self.overviews.tiles.get(&record) else {
-                        continue;
-                    };
-                    if record[1] == 2 {
-                        nodes.entry(key).or_insert_with(|| Some(tile.clone()));
-                    } else {
-                        fine_count += 1;
-                        fine_selected.insert((key.x, key.z));
-                        derived.insert(key);
-                        nodes.insert(key, Some(tile.clone()));
-                    }
+            // The screen and a margin of two tiles around it, so that a small pan
+            // stays inside what the atlas was filled for.
+            let margin = 32_i64 << level;
+            let near = [
+                visible[0] - margin,
+                visible[1] - margin,
+                visible[2] + margin * 2,
+                visible[3] + margin * 2,
+            ];
+            // Whatever is on screen gets its slots before anything that is only
+            // prepared for later: detail first, then a coarse backdrop that takes
+            // few slots and leaves no hole, then the coarser tiles nearest the
+            // centre. Detail off screen used to come before the last two and
+            // left the edges of the screen black where only far terrain is known.
+            candidates.sort_by_key(|record| {
+                let key = footprint(*record);
+                if key.level == level && intersects(visible, key.bounds()) {
+                    0
+                } else if key.level <= level || !intersects(near, key.bounds()) {
+                    3
+                } else if key.level >= level + 3 {
+                    1
                 } else {
-                    coarse_deferred.push(record);
+                    2
                 }
-            }
+            });
             let covered_by_fine = |key: LodKey, fine: &BTreeSet<(i32, i32)>| -> bool {
                 if key.level <= level || key.level - level > 3 {
                     return false;
@@ -8777,30 +8809,34 @@ pub mod maps {
                 let z0 = key.z.saturating_mul(span);
                 (0..span).all(|dz| (0..span).all(|dx| fine.contains(&(x0 + dx, z0 + dz))))
             };
-            // Admit uncovered onscreen coarse tiles first (filling any corners outside the
-            // fine circle), then remaining coarse tiles up to the 3,072-slot atlas cap.
-            for pass in 0..2 {
-                for &record in &coarse_deferred {
-                    if nodes.len() >= 3072 {
-                        break;
+            let mut fine_selected: BTreeSet<(i32, i32)> = BTreeSet::new();
+            // Set once a tile found no slot: the atlas then holds what the screen
+            // needs, not all of its region.
+            let mut left_out = false;
+            for record in candidates {
+                if nodes.len() >= 3072 {
+                    left_out = true;
+                    break;
+                }
+                let key = footprint(record);
+                if key.level == level && fine_selected.len() >= fine_limit {
+                    left_out = true;
+                    continue;
+                }
+                if covered_by_fine(key, &fine_selected) {
+                    continue;
+                }
+                let Some((_, tile)) = self.overviews.tiles.get(&record) else {
+                    continue;
+                };
+                if record[1] == 2 {
+                    nodes.entry(key).or_insert_with(|| Some(tile.clone()));
+                } else {
+                    if key.level == level {
+                        fine_selected.insert((key.x, key.z));
                     }
-                    let key = footprint(record);
-                    let onscreen = intersects(visible, key.bounds());
-                    if (pass == 0) != onscreen {
-                        continue;
-                    }
-                    if covered_by_fine(key, &fine_selected) {
-                        continue;
-                    }
-                    let Some((_, tile)) = self.overviews.tiles.get(&record) else {
-                        continue;
-                    };
-                    if record[1] == 2 {
-                        nodes.entry(key).or_insert_with(|| Some(tile.clone()));
-                    } else {
-                        derived.insert(key);
-                        nodes.insert(key, Some(tile.clone()));
-                    }
+                    derived.insert(key);
+                    nodes.insert(key, Some(tile.clone()));
                 }
             }
             if let Some(old) = previous {
@@ -8926,10 +8962,16 @@ pub mod maps {
                         } else if part == key
                             || !composed
                             || self.overview_known(view.dimension, view.layer, part)
+                            || nodes
+                                .get(&key)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|image| image.knows_all_of(key, bounds))
                         {
                             fragments.push(bounds);
                         }
-                        // A part with no overview of its own holds nothing: the
+                        // A part with no overview of its own holds nothing, unless
+                        // the node knows all of it (a world without a map file
+                        // forgets the far tiles a node was composed from): the
                         // coarse node's averaged pixels would only smear the
                         // explored area's colours past its real edge there.
                     }
@@ -9133,6 +9175,7 @@ pub mod maps {
                 chunks,
                 coarse,
                 region,
+                filled: if left_out { near } else { region },
                 width: 1024,
                 slots,
                 sources,
@@ -9885,6 +9928,7 @@ pub mod maps {
                 chunks,
                 coarse,
                 region,
+                filled: region,
                 width: 1024,
                 slots,
                 sources,
@@ -10783,7 +10827,13 @@ pub mod maps {
                             .unwrap_or_else(|e| e.into_inner())
                             .as_ref()
                             .is_some_and(|f: &Arc<Frame>| f.view == view);
-                        if same && !atlas_dirty {
+                        // The camera left the part an atlas short of slots was
+                        // filled for: fill one for the new place, at ~20 Hz while
+                        // the camera moves.
+                        let refill = atlas
+                            .as_ref()
+                            .is_some_and(|ready| !ready.terrain.filled_for(&view));
+                        if same && !atlas_dirty && !refill {
                             continue;
                         }
                         // Coalesce streaming atlas rebuilds while tiles are actively
@@ -10802,7 +10852,9 @@ pub mod maps {
                         }
                         // Camera-only frames reuse immutable GPU data without scanning the
                         // disk index, touching residency or rebuilding coverage snapshots.
-                        if !atlas_dirty && let Some(ready) = &atlas
+                        if !atlas_dirty
+                            && (!refill || last_atlas_publish.elapsed() < Duration::from_millis(50))
+                            && let Some(ready) = &atlas
                             && ready.key == (view.session, view.dimension, view.layer, cache.clock)
                             && ready.terrain.covers(&view)
                         {
