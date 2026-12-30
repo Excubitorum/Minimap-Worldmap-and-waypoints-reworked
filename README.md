@@ -42,14 +42,21 @@ Unique map samples and LOD coverage stay in the mod cache.
 
 ## New in 0.7.17
 
-Right-click a point on the world map to send its coordinates to chat.
+Right-click a point on the world map to send its coordinates to chat as a
+waypoint.
 Right-click a saved waypoint or select **Share…** in the waypoint list to
 send its name, dimension, coordinates and colour. Choose **All players** or
 a player shown in the server's Tab list. Personal messages use the server's
 `/msg` command.
 
-A recipient using this version can open chat and click **Add to map** next
-to the waypoint message. The point is saved in the recipient's current world.
+A recipient using this version sees who shared which waypoint in place of the
+encoded text, with the coordinates in the tooltip. They can open chat and click
+**Add to map**. The point is saved in the recipient's current world.
+
+Shared points use the chat format of Xaero's Minimap, so players with either
+mod can add each other's. That format has 16 colours: a colour outside the
+mod's own eight arrives as the nearest one. Messages from earlier versions
+(`[MWP1 …]`) can still be added; those versions cannot add the new messages.
 
 ## New in 0.7.16
 
