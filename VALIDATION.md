@@ -75,6 +75,18 @@ scale, so it did not show between those two.
 - Control: a package without this change, in the same place, opens the Overworld map on 247/-4 with the player marker at the edge, and its minimap shows no terrain.
 - Not checked in game: minimap waypoints of another dimension, and walking through a portal while the map is open.
 
+## Unreleased — World Map buttons in small windows
+
+Windows 11, SDK pin `a397cae` (`nightly-2026-12-28`), SDK Rust `1.99.1`.
+
+- `cargo fmt`, `rustfmt --check` on `native/*.rs` and `cargo clippy -D warnings` — passed.
+- `cargo test --workspace` — 163 passed, 3 failed: the known Windows cache-lock failures (os error 33), `catalog_pages_include_all_local_server_and_legacy_files`, `processes_busy_crash_release_and_independent_worlds` and `manager_rebuild_refuses_busy_missing_and_mismatched_files`.
+- SDK crate `cargo test --lib` — 196 passed, 3 failed: the same three. The two new `map_toolbar_*` tests passed.
+- `tools/test_template.py` — passed.
+- Launcher build on Nightly 2026-12-29 (`fbf1ec3`) — passed. Live check in an isolated client at GUI widths 320, 400, 480, 533, 600 and 1200: no button covers another. The **Player**, **End** and **Settings** clicks were checked at 533, **Player** and **End** also at 320, where the tabs show icons and a name on hover. English at every width, German at 320, 480 and 600.
+- Not tested in game: Russian, French and Spanish, and a click on **Saved maps…**.
+- Not run: `tools/horizon.py check`/`test` and `tools/test_stage.py`.
+
 ## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul
 
 Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`

@@ -315,6 +315,8 @@ struct State {
     last_cursor: [f32; 2],
     last_gui_size: [f32; 2],
     minimap_rect: [f32; 4],
+    /// The world map's top buttons as last drawn, so clicks hit what is shown.
+    toolbar: Option<MapToolbar>,
     world_map_open: bool,
     pending_teleport: Option<String>,
     pending_clipboard: Option<String>,
@@ -369,6 +371,7 @@ impl Default for State {
             last_cursor: [0.0; 2],
             last_gui_size: [854.0, 480.0],
             minimap_rect: [0.0; 4],
+            toolbar: None,
             world_map_open: false,
             pending_teleport: None,
             pending_clipboard: None,
@@ -1366,8 +1369,9 @@ pub fn press(
                 return true;
             }
             if button == 0 {
+                let toolbar = st.toolbar;
                 // Check settings shortcut button.
-                if inside(screen.mouse, settings_map_button(width)) {
+                if toolbar.is_some_and(|t| inside(screen.mouse, t.settings)) {
                     st.mode = Mode::Settings;
                     st.settings_return_to_map = true;
                     st.settings_scroll_px = 0.0;
@@ -1380,13 +1384,13 @@ pub fn press(
                     return true;
                 }
                 // Check cache shortcut button.
-                if inside(screen.mouse, cache_map_button(width)) {
+                if toolbar.is_some_and(|t| inside(screen.mouse, t.cache)) {
                     show_cache_manager(controller, &mut st, false);
                     return true;
                 }
                 // Check dimension tabs.
                 for (i, dim) in Dimension::ALL.into_iter().enumerate() {
-                    if inside(screen.mouse, tab_rect(width, i)) {
+                    if toolbar.is_some_and(|t| inside(screen.mouse, t.tabs[i])) {
                         controller.choose_dimension(true, dim);
                         return true;
                     }
@@ -2445,38 +2449,14 @@ fn draw_map_screen(
     // Compass/axis directions along the world map edge.
     draw_directions(draw, rect, 0.0, false, true, settings);
 
-    // Dimension tabs.
-    for (i, d) in Dimension::ALL.into_iter().enumerate() {
-        let tr_rect = tab_rect(sw, i);
-        let active = d == settings.world_dimension;
-        button_background(draw, tr_rect, true, active || inside(mouse, tr_rect));
-        let _ = appearance::dimension_icon(draw, d, [tr_rect[0] + 4.0, tr_rect[1] + 1.0]);
-        let lbl = fit_text(d.label(), tr_rect[2] - 24.0, |s| draw.text_width(s));
-        draw.text(
-            &lbl,
-            [tr_rect[0] + 22.0, tr_rect[1] + 5.0],
-            0xffffffff,
-            true,
-        );
-    }
-
-    // Settings and Map caches shortcut buttons.
-    let settings_btn = settings_map_button(sw);
-    draw_text_button(
-        draw,
-        settings_btn,
-        tr(
-            "Settings",
-            "Настройки",
-            "Réglages",
-            "Ajustes",
-            "Einstellungen",
-        ),
-        mouse,
-        true,
-        false,
+    // Dimension tabs, Settings and Map caches shortcut buttons.
+    let settings_label = tr(
+        "Settings",
+        "Настройки",
+        "Réglages",
+        "Ajustes",
+        "Einstellungen",
     );
-    let cache_btn = cache_map_button(sw);
     let cache_label = if controller.maps.needs_upgrade(&st.world) || st.caches.attention {
         tr(
             "Update cache…",
@@ -2494,7 +2474,35 @@ fn draw_map_screen(
             "Gespeicherte Karten…",
         )
     };
-    draw_button(draw, ButtonIcon::Cache, cache_btn, cache_label, mouse, true);
+    let toolbar = map_toolbar(
+        sw,
+        Dimension::ALL.map(|d| draw.text_width(d.label())),
+        draw.text_width(settings_label),
+        draw.text_width(cache_label),
+    );
+    st.toolbar = Some(toolbar);
+    for (d, tab) in Dimension::ALL.into_iter().zip(toolbar.tabs) {
+        let active = d == settings.world_dimension;
+        button_background(draw, tab, true, active || inside(mouse, tab));
+        let _ = appearance::dimension_icon(draw, d, [tab[0] + 4.0, tab[1] + 1.0]);
+        if toolbar.tab_labels {
+            let lbl = fit_text(d.label(), tab[2] - 24.0, |s| draw.text_width(s));
+            draw.text(&lbl, [tab[0] + 22.0, tab[1] + 5.0], 0xffffffff, true);
+        } else if d == Dimension::Player {
+            // This tab has no icon of its own: show the map's player arrow.
+            let center = [tab[0] + tab[2] * 0.5, tab[1] + tab[3] * 0.5];
+            draw_classic_arrow_sized(draw, center, [0.0, -1.0], PLAYER_ARROW, 10.0);
+        }
+    }
+    draw_text_button(draw, toolbar.settings, settings_label, mouse, true, false);
+    draw_button(
+        draw,
+        ButtonIcon::Cache,
+        toolbar.cache,
+        cache_label,
+        mouse,
+        true,
+    );
 
     // Vanilla footer bar.
     let footer = [0.0, sh - 34.0, sw, 34.0];
@@ -2600,6 +2608,20 @@ fn draw_map_screen(
     // Performance overlay (optional toggle in Mod Settings).
     if settings.performance_panel {
         draw_performance_panel(draw, controller, st, settings, [8.0, 30.0], [sw, sh]);
+    }
+
+    // Name the hovered dimension while its tab only shows an icon.
+    if !toolbar.tab_labels
+        && st.menu.is_none()
+        && st.info.is_none()
+        && st.share.is_none()
+        && let Some(i) = toolbar.tabs.iter().position(|tab| inside(mouse, *tab))
+    {
+        let label = Dimension::ALL[i].label();
+        let at = [toolbar.tabs[i][0] + 4.0, toolbar.tabs[i][1] + 26.0];
+        let text_w = draw.text_width(label);
+        vanilla_tooltip_box(draw, [at[0], at[1], text_w, 9.0]);
+        draw.text(label, at, 0xffffffff, true);
     }
 
     // Context menu / chunk info / notice.
@@ -4434,18 +4456,73 @@ fn large_target_view(
     }
 }
 
-fn tab_rect(width: f32, index: usize) -> [f32; 4] {
-    let tab_w = 88.0_f32.min(((width - 140.0) / 4.0).floor()).max(48.0);
-    [8.0 + index as f32 * (tab_w + 4.0), 8.0, tab_w, 18.0]
+/// The buttons along the top of the world map.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MapToolbar {
+    tabs: [[f32; 4]; 4],
+    /// Whether the dimension tabs have room for their names next to the icons.
+    tab_labels: bool,
+    settings: [f32; 4],
+    cache: [f32; 4],
 }
 
-fn cache_map_button(width: f32) -> [f32; 4] {
-    [(width - 144.0).max(8.0), 8.0, 136.0, 18.0]
-}
+/// Lays out the top buttons for a GUI `width` and the widths of their labels.
+/// A narrow window first takes away the spare room around the labels, then the
+/// names of the dimension tabs, and shortens the right-hand labels last.
+fn map_toolbar(width: f32, tab_text: [f32; 4], settings_text: f32, cache_text: f32) -> MapToolbar {
+    const MARGIN: f32 = 8.0;
+    const GAP: f32 = 4.0;
+    const HEIGHT: f32 = 18.0;
+    const ICON_TAB: f32 = 24.0;
+    const FULL: [f32; 6] = [88.0, 88.0, 88.0, 88.0, 84.0, 136.0];
 
-fn settings_map_button(width: f32) -> [f32; 4] {
-    let cache = cache_map_button(width);
-    [(cache[0] - 88.0).max(8.0), 8.0, 84.0, 18.0]
+    let room = (width - 2.0 * MARGIN - 5.0 * GAP).max(0.0);
+    // The smallest widths that still show every label in full.
+    let mut fitted = [
+        tab_text[0] + 24.0,
+        tab_text[1] + 24.0,
+        tab_text[2] + 24.0,
+        tab_text[3] + 24.0,
+        settings_text + 10.0,
+        cache_text + 20.0,
+    ];
+    for (fit, full) in fitted.iter_mut().zip(FULL) {
+        *fit = fit.ceil().min(full);
+    }
+    let mut full = FULL;
+    let tab_labels = fitted.iter().sum::<f32>() <= room;
+    if !tab_labels {
+        full[..4].fill(ICON_TAB);
+        fitted[..4].fill(ICON_TAB);
+    }
+    let (full_sum, fitted_sum) = (full.iter().sum::<f32>(), fitted.iter().sum::<f32>());
+    let widths: [f32; 6] = if room >= full_sum {
+        full
+    } else if room >= fitted_sum {
+        let spare = (room - fitted_sum) / (full_sum - fitted_sum);
+        std::array::from_fn(|i| (fitted[i] + (full[i] - fitted[i]) * spare).floor())
+    } else {
+        // Not even that fits: the longer Saved maps label gives way first.
+        let tab = ICON_TAB.min((room / 6.0).floor());
+        let right = room - 4.0 * tab;
+        let settings = fitted[4].min((right * 0.5).floor());
+        let cache = (right - settings).floor();
+        [tab, tab, tab, tab, settings, cache]
+    };
+
+    let mut x = MARGIN;
+    let tabs = std::array::from_fn(|i| {
+        let rect = [x, MARGIN, widths[i], HEIGHT];
+        x += widths[i] + GAP;
+        rect
+    });
+    let cache_x = width - MARGIN - widths[5];
+    MapToolbar {
+        tabs,
+        tab_labels,
+        settings: [cache_x - GAP - widths[4], MARGIN, widths[4], HEIGHT],
+        cache: [cache_x, MARGIN, widths[5], HEIGHT],
+    }
 }
 
 fn waypoint_visible_rows(height: f32) -> usize {
@@ -7144,6 +7221,55 @@ mod tests {
         assert!((sparse[0].1 - 50.0).abs() < 0.01);
         assert_eq!(sparse[1].1, 0.0);
         assert!((sparse[2].0 - 50.0).abs() < 0.01 && (sparse[2].1 - 25.0).abs() < 0.01);
+    }
+
+    /// Label widths of the default font, in the order the toolbar takes them.
+    const TOOLBAR_LABELS: [([f32; 4], f32, f32); 2] = [
+        ([34.0, 53.0, 35.0, 18.0], 43.0, 61.0),
+        ([40.0, 50.0, 35.0, 24.0], 69.0, 108.0),
+    ];
+
+    #[test]
+    fn map_toolbar_buttons_never_overlap_at_any_window_width() {
+        for (tabs, settings, cache) in TOOLBAR_LABELS {
+            for width in (160..=1000).map(|w| w as f32 + 0.5) {
+                let bar = map_toolbar(width, tabs, settings, cache);
+                let mut end = 4.0;
+                for rect in bar.tabs.into_iter().chain([bar.settings, bar.cache]) {
+                    assert!(rect[0] >= end + 4.0 - 0.01, "overlap at {width}: {bar:?}");
+                    assert!(rect[2] >= 16.0, "button too small at {width}: {bar:?}");
+                    end = rect[0] + rect[2];
+                }
+                assert!(end <= width - 8.0 + 0.01, "off screen at {width}: {bar:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn map_toolbar_keeps_labels_until_they_no_longer_fit() {
+        let (tabs, settings, cache) = TOOLBAR_LABELS[0];
+        let bar = |width| map_toolbar(width, tabs, settings, cache);
+
+        // Enough room: the usual sizes.
+        let wide = bar(640.0);
+        assert_eq!(wide.tabs[3], [284.0, 8.0, 88.0, 18.0]);
+        assert_eq!(wide.settings, [408.0, 8.0, 84.0, 18.0]);
+        assert_eq!(wide.cache, [496.0, 8.0, 136.0, 18.0]);
+
+        // The reported window: narrower buttons, every label still in full.
+        let reported = bar(524.0);
+        assert!(reported.tab_labels);
+        for (rect, text) in reported.tabs.into_iter().zip(tabs) {
+            assert!(rect[2] < 88.0 && rect[2] - 24.0 >= text);
+        }
+        assert!(reported.settings[2] - 10.0 >= settings);
+        assert!(reported.cache[2] - 20.0 >= cache);
+
+        // The smallest GUI Minecraft scales to: icon tabs, right labels in full.
+        let small = bar(320.0);
+        assert!(!small.tab_labels);
+        assert!(small.settings[2] - 10.0 >= settings);
+        assert!(small.cache[2] - 20.0 >= cache);
     }
 
     #[test]
