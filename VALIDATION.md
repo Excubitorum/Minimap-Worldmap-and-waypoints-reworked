@@ -8,6 +8,28 @@ Windows 11, SDK Rust `1.99.1`, pinned to `nightly-2026-12-28-a397cae`. Only test
 - `tools/test_template.py` stopped at its package check because `cargo-horizon-mod` is not installed here. `rustfmt` and `clippy` were not run: the launcher's toolchain does not include them.
 - Not run: the changed tests on Linux and macOS, `tools/horizon.py check` and `test`, and `tools/test_stage.py`.
 
+## Unreleased — no bare ring around explored land (MC 26.4)
+
+Windows 11, SDK Rust `1.99.1`. Tests and audit against the pinned Nightly
+`nightly-2026-12-28-a397cae`; live test on `nightly-2026-12-29-fbf1ec3`
+(both Minecraft `26.4.1`).
+
+Cause: a 26.4.1 save (DataVersion 5141) names a chunk's generation status
+`status`, a 26.3 save (5023) named it `Status`. Around explored land the game
+saves one ring of `minecraft:features` chunks and, outside of it, one ring of
+`minecraft:terrain` chunks, which have no trees or snow yet. The map took that
+outer ring for finished land.
+
+- `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check --config skip_children=true native/*.rs`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
+- `cargo test --workspace --locked --offline` — 162 passed, 4 failed, 3 ignored. Three are the cache-lock tests that fail without this change on Windows (os error 33). The fourth, `ram_only_eviction_preserves_rendered_overviews_without_black_holes`, failed next to other builds and passed in 3 of 3 runs on its own.
+- SDK crate `cargo test --lib` — 196 passed, 3 failed (the same cache-lock tests), 3 ignored. All 7 `local_chunks` tests passed.
+- `tools/horizon.py check` (short launcher home for MAX_PATH) and `tools/test_stage.py` — passed (`native-a397cae-ab5eebd4aaad`, `pure_sdk: true`, `injections: 0`, `source_payloads_match: true`).
+- `tools/test_template.py` — passed from an LF checkout with Git Bash named explicitly; Python starts the WSL `bash` otherwise.
+- Live, new world, render distance 12: teleported into a snowy biome, waited 12 s, teleported about 3,700 blocks away and opened the World Map. At a second snowy place, opened it while standing there, and again after leaving and restarting the game. The save has a closed `minecraft:terrain` ring around both places; the map shows far terrain with its snow and trees on it. Hovering over a ring chunk shows its LOD label and not **Loading chunk…**.
+- Control: the same world with unchanged 0.9.0 shows the bare ring in the same view. Snow-white pixels on the ring went from 0% to 100% at its right edge and from 20% to 100% at its bottom edge.
+- A package that also has the Xaero sharing, temporary waypoint and Nether coordinate changes: SDK crate 206 passed, 3 failed (the same cache-lock tests), 3 ignored. In a native build with five other native mods (`native-fbf1ec3-4f09749b8545`), the second place had no ring either. Going back to its edge finished the ring chunks, and the map drew them as detailed terrain without a gap to the older area.
+- Not tested in game: worlds from before 26.4. From reading the code, their chunks show far terrain until the game has upgraded them.
+
 ## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul
 
 Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`
