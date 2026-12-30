@@ -123,6 +123,30 @@ fn main() {
                     "Freunde auf der Karte",
                 )
                 .to_owned(),
+                34 => rt::tr(
+                    "Show hostile mobs",
+                    "Показывать враждебных мобов",
+                    "Afficher les monstres",
+                    "Mostrar mobs hostiles",
+                    "Feindliche Mobs anzeigen",
+                )
+                .to_owned(),
+                35 => rt::tr(
+                    "Show neutral mobs",
+                    "Показывать нейтральных мобов",
+                    "Afficher les mobs neutres",
+                    "Mostrar mobs neutrales",
+                    "Neutrale Mobs anzeigen",
+                )
+                .to_owned(),
+                36 => rt::tr(
+                    "Show passive mobs",
+                    "Показывать мирных мобов",
+                    "Afficher les mobs passifs",
+                    "Mostrar mobs pasivos",
+                    "Friedliche Mobs anzeigen",
+                )
+                .to_owned(),
                 _ => base.labels()[button].split_once(':').map_or_else(
                     || base.labels()[button].clone(),
                     |(name, _)| name.to_owned(),

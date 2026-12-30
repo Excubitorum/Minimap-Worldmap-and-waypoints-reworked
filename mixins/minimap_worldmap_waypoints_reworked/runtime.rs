@@ -109,7 +109,7 @@ pub mod profiling {
 const SIZES: [u16; 7] = [64, 96, 128, 160, 192, 224, 256];
 
 /// Stable SDK keys and the historical preference field each key controls.
-pub const SDK_SETTING_ROWS: [(&str, usize); 31] = [
+pub const SDK_SETTING_ROWS: [(&str, usize); 34] = [
     ("enabled", 0),
     ("corner", 1),
     ("size", 2),
@@ -133,6 +133,9 @@ pub const SDK_SETTING_ROWS: [(&str, usize); 31] = [
     ("waypoint_letters", 20),
     ("show_entities", 26),
     ("entity_labels", 27),
+    ("show_hostile_mobs", 34),
+    ("show_neutral_mobs", 35),
+    ("show_passive_mobs", 36),
     ("entity_hostile_color", 28),
     ("entity_neutral_color", 29),
     ("entity_passive_color", 30),
@@ -1420,6 +1423,10 @@ pub mod minimap {
         pub show_entities: bool,
         /// Show text labels next to entity markers on the maps.
         pub entity_labels: bool,
+        /// Which mob categories appear while `show_entities` is on.
+        pub show_hostile_mobs: bool,
+        pub show_neutral_mobs: bool,
+        pub show_passive_mobs: bool,
         pub entity_hostile_color: EntityColor,
         pub entity_neutral_color: EntityColor,
         pub entity_passive_color: EntityColor,
@@ -1487,6 +1494,9 @@ pub mod minimap {
                 labels_on_hover: true,
                 show_entities: true,
                 entity_labels: false,
+                show_hostile_mobs: true,
+                show_neutral_mobs: true,
+                show_passive_mobs: true,
                 entity_hostile_color: EntityColor::Red,
                 entity_neutral_color: EntityColor::Yellow,
                 entity_passive_color: EntityColor::Green,
@@ -1627,6 +1637,15 @@ pub mod minimap {
                     "entity_labels" => {
                         value.entity_labels = raw.parse().unwrap_or(value.entity_labels)
                     }
+                    "show_hostile_mobs" => {
+                        value.show_hostile_mobs = raw.parse().unwrap_or(value.show_hostile_mobs)
+                    }
+                    "show_neutral_mobs" => {
+                        value.show_neutral_mobs = raw.parse().unwrap_or(value.show_neutral_mobs)
+                    }
+                    "show_passive_mobs" => {
+                        value.show_passive_mobs = raw.parse().unwrap_or(value.show_passive_mobs)
+                    }
                     "entity_hostile_color" => {
                         if let Some(color) = EntityColor::ALL.into_iter().find(|c| c.name() == raw)
                         {
@@ -1662,7 +1681,7 @@ pub mod minimap {
 
         pub fn encode(self) -> String {
             format!(
-                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\nrender_borders={}\nshow_entities={}\nentity_labels={}\nentity_hostile_color={}\nentity_neutral_color={}\nentity_passive_color={}\nshow_players={}\nfriend_display={}\nfar_terrain={}\n",
+                "# Minimap Reworked settings\nenabled={}\ncorner={}\nsize={}\nshape={}\nzoom={}\nrotate={}\nmini_dimension={}\nworld_dimension={}\noverworld_coordinates={}\nnether_coordinates={}\ndeath_waypoints={}\ndeath_waypoint_auto_remove={}\nworld_waypoints={}\nworld_waypoint_style={}\ndirections={}\ndirection_style={}\nlabels_on_hover={}\ncache_ram_mib={}\nwaypoint_letters={}\nplayer_marker={}\nplayer_arrow={}\nplayer_spear={}\nperformance_panel={}\nrender_borders={}\nshow_entities={}\nentity_labels={}\nshow_hostile_mobs={}\nshow_neutral_mobs={}\nshow_passive_mobs={}\nentity_hostile_color={}\nentity_neutral_color={}\nentity_passive_color={}\nshow_players={}\nfriend_display={}\nfar_terrain={}\n",
                 self.enabled,
                 self.corner.name(),
                 self.size_px,
@@ -1689,6 +1708,9 @@ pub mod minimap {
                 self.render_borders,
                 self.show_entities,
                 self.entity_labels,
+                self.show_hostile_mobs,
+                self.show_neutral_mobs,
+                self.show_passive_mobs,
                 self.entity_hostile_color.name(),
                 self.entity_neutral_color.name(),
                 self.entity_passive_color.name(),
@@ -1698,10 +1720,20 @@ pub mod minimap {
             )
         }
 
+        /// Whether mobs of this category belong on the maps.
+        pub fn shows_mob(self, disposition: super::EntityDisposition) -> bool {
+            self.show_entities
+                && match disposition {
+                    super::EntityDisposition::Hostile => self.show_hostile_mobs,
+                    super::EntityDisposition::Neutral => self.show_neutral_mobs,
+                    super::EntityDisposition::Passive => self.show_passive_mobs,
+                }
+        }
+
         /// Ordered choices for the SDK settings page, relative to this mod's
         /// historical defaults. Actions and the RAM slider have no choices.
         pub fn options(button: usize) -> Vec<Self> {
-            if matches!(button, 6 | 18 | 19) || button > 33 {
+            if matches!(button, 6 | 18 | 19) || button > 36 {
                 return Vec::new();
             }
             let initial = Self::default();
@@ -1805,6 +1837,21 @@ pub mod minimap {
                     );
                 }
                 33 => return Some(self.friend_display.label().into()),
+                34..=36 => {
+                    let shown = match button {
+                        34 => self.show_hostile_mobs,
+                        35 => self.show_neutral_mobs,
+                        _ => self.show_passive_mobs,
+                    };
+                    return Some(
+                        if shown {
+                            tr("On", "Вкл", "Activé", "Activado", "Ein")
+                        } else {
+                            tr("Off", "Выкл", "Désactivé", "Desactivado", "Aus")
+                        }
+                        .into(),
+                    );
+                }
                 _ => {}
             }
             self.labels().get(button).map(|label| {
@@ -1832,7 +1879,7 @@ pub mod minimap {
                 5 => self.rotate_with_player = !self.rotate_with_player,
                 6 => {
                     *self = Self::default();
-                    return 0x7ffbf_u64 | (0x3fff_u64 << 20);
+                    return 0x7ffbf_u64 | (0x1_ffff_u64 << 20);
                 }
                 7 => {
                     self.mini_dimension = super::cycle(self.mini_dimension, &super::Dimension::ALL)
@@ -1881,6 +1928,9 @@ pub mod minimap {
                 31 => self.far_terrain = !self.far_terrain,
                 32 => self.show_players = !self.show_players,
                 33 => self.friend_display = super::cycle(self.friend_display, &FriendDisplay::ALL),
+                34 => self.show_hostile_mobs = !self.show_hostile_mobs,
+                35 => self.show_neutral_mobs = !self.show_neutral_mobs,
+                36 => self.show_passive_mobs = !self.show_passive_mobs,
                 _ => return 0,
             }
             1u64 << button
@@ -1888,6 +1938,15 @@ pub mod minimap {
 
         // Only locally edited fields override settings loaded asynchronously.
         pub(super) fn overlay(&mut self, edited: Self, mask: u64) {
+            if mask & (1u64 << 36) != 0 {
+                self.show_passive_mobs = edited.show_passive_mobs;
+            }
+            if mask & (1u64 << 35) != 0 {
+                self.show_neutral_mobs = edited.show_neutral_mobs;
+            }
+            if mask & (1u64 << 34) != 0 {
+                self.show_hostile_mobs = edited.show_hostile_mobs;
+            }
             if mask & (1u64 << 33) != 0 {
                 self.friend_display = edited.friend_display;
             }

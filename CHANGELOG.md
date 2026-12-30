@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — Show or hide mob categories
+
+- Add a switch to the **Hostile**, **Neutral** and **Passive** rows under **Entities & players**, so the maps can show, for example, only hostile mobs. All three are on by default, and **Show entities** still turns every mob off. Hidden categories do not count towards the 256-marker limit.
+
 ## 0.8.1 — Horizon Nightly 2026-12-20 (`c666da0`) SDK pin update
 
 - Update the signed Horizon SDK pin from Nightly `2026-12-13` (`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`) to Nightly `2026-12-20` (`c666da0ce8ba97d5542e9d321d40f9df10455e29`, mixins `4b21053b491513f3991272cca1898e39889de06c`) so the mod appears in Horizon Launcher's mod browser under the default compatibility filter for current Nightly instances.
