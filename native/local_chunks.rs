@@ -51,7 +51,7 @@ const BACKFILL_RATE: f64 = 256.0;
 const BACKFILL_BURST: f64 = 64.0;
 const BACKFILL_QUEUE: usize = 32;
 
-/// How far the server got with a chunk, from its save `Status`.
+/// How far the server got with a chunk, from its save `status`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     /// `full`: finished, so the player had it loaded.
@@ -60,9 +60,9 @@ enum Stage {
     Decorated,
 }
 
-/// A chunk the map draws, by its save `Status`. An earlier one is never read:
-/// `terrain` (MC 26.3: noise, surface and carvers), the outermost ring of a
-/// save, has no trees and no snow layer yet, so the far terrain draws there.
+/// A chunk the map draws, by its save `status`. An earlier one is never read:
+/// `terrain` (noise, surface and carvers), the outermost ring of a save, has
+/// no trees and no snow layer yet, so the far terrain draws there.
 fn chunk_stage(status: &str) -> Option<Stage> {
     match status.strip_prefix("minecraft:").unwrap_or(status) {
         "full" => Some(Stage::Full),
@@ -493,11 +493,15 @@ impl LocalChunkLoader {
     }
 
     /// Returns `true` when `chunk` is queued/in-flight for `.mca` decoding or is known to
-    /// exist in a cached `.mca` region header while not yet shown on the map.
+    /// exist in a cached `.mca` region header while not yet shown on the map. A chunk that
+    /// was read and refused, as the bare ring of a save is, does not load.
     pub fn is_chunk_loading(&self, dimension: Dimension, layer: Layer, chunk: [i32; 2]) -> bool {
         let now = Instant::now();
         let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         let key = (dimension, layer, chunk);
+        if s.absent_until.contains_key(&key) {
+            return false;
+        }
         if s.in_flight.contains(&key)
             || s.submitted_until
                 .get(&key)
@@ -1316,27 +1320,30 @@ fn parse_chunk_nbt(bytes: &[u8]) -> Option<ChunkNbt> {
     }
     let _root_name = cur.read_str()?;
     let mut sections = Vec::new();
-    // A chunk without `Status` predates it: an old save's finished chunk.
-    let mut stage = Some(Stage::Full);
+    let mut status = None;
+    let mut lit = false;
     loop {
         let tag = cur.read_u8()?;
         if tag == 0 {
             break;
         }
         let name = cur.read_str()?;
-        if tag == 9 && name == "sections" {
-            sections = parse_sections_list(&mut cur)?;
-        } else if tag == 8 && name == "Status" {
-            stage = chunk_stage(cur.read_str()?);
-        } else {
-            cur.skip_payload(tag, 0)?;
+        match (tag, name) {
+            (9, "sections") => sections = parse_sections_list(&mut cur)?,
+            // MC 26.4 renamed `Status`.
+            (8, "status" | "Status") => status = Some(cur.read_str()?),
+            (1, "isLightOn") => lit = cur.read_u8()? != 0,
+            _ => cur.skip_payload(tag, 0)?,
         }
     }
-    // Earlier statuses have no surface yet.
-    Some(ChunkNbt {
-        sections,
-        stage: stage?,
-    })
+    let stage = match status {
+        Some(status) => chunk_stage(status),
+        // Should the key be renamed again, a lit chunk still counts: light
+        // comes after the trees and the snow. Taking every chunk without a
+        // known status for a finished one drew the bare ring.
+        None => lit.then_some(Stage::Full),
+    }?;
+    Some(ChunkNbt { sections, stage })
 }
 
 fn parse_sections_list(cur: &mut NbtCursor<'_>) -> Option<Vec<NbtSection>> {
@@ -1508,6 +1515,46 @@ mod tests {
         nbt
     }
 
+    /// The sample chunk with a `key` tag naming its status, lit as the game
+    /// saves it: only once `full`.
+    fn build_status_chunk(key: &str, status: &str) -> Vec<u8> {
+        let mut nbt = vec![10];
+        put_str(&mut nbt, "");
+        nbt.push(1);
+        put_str(&mut nbt, "isLightOn");
+        nbt.push(u8::from(status == "minecraft:full"));
+        nbt.push(8);
+        put_str(&mut nbt, key);
+        put_str(&mut nbt, status);
+        nbt.extend_from_slice(
+            &build_sample_chunk_nbt("minecraft:grass_block", "minecraft:plains")[3..],
+        );
+        nbt
+    }
+
+    #[test]
+    fn a_chunks_stage_is_read_under_either_status_key() {
+        for key in ["status", "Status"] {
+            let stage = |status: &str| {
+                parse_chunk_nbt(&build_status_chunk(key, status)).map(|chunk| chunk.stage)
+            };
+            assert_eq!(stage("minecraft:full"), Some(Stage::Full), "{key}");
+            assert_eq!(stage("minecraft:features"), Some(Stage::Decorated), "{key}");
+            // The bare ring of a save: no trees, no snow.
+            assert_eq!(stage("minecraft:terrain"), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_chunk_without_a_known_status_is_drawn_only_when_lit() {
+        let stage = |status: &str| {
+            parse_chunk_nbt(&build_status_chunk("generation_step", status)).map(|chunk| chunk.stage)
+        };
+        assert_eq!(stage("minecraft:full"), Some(Stage::Full));
+        assert_eq!(stage("minecraft:features"), None);
+        assert_eq!(stage("minecraft:terrain"), None);
+    }
+
     #[test]
     fn targeted_mca_seek_reads_generated_chunk_and_tints_trees_green() {
         let dir = std::env::temp_dir().join(format!(
@@ -1520,7 +1567,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("r.0.0.mca");
 
-        let nbt = build_sample_chunk_nbt("minecraft:oak_leaves[distance=2]", "minecraft:forest");
+        let mut nbt = vec![10];
+        put_str(&mut nbt, "");
+        nbt.push(8);
+        put_str(&mut nbt, "status");
+        put_str(&mut nbt, "minecraft:full");
+        nbt.extend_from_slice(
+            &build_sample_chunk_nbt("minecraft:oak_leaves[distance=2]", "minecraft:forest")[3..],
+        );
         let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
         enc.write_all(&nbt).unwrap();
         let compressed = enc.finish().unwrap();
@@ -1591,14 +1645,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let mut nbt = vec![10];
-            put_str(&mut nbt, "");
-            nbt.push(8);
-            put_str(&mut nbt, "Status");
-            put_str(&mut nbt, status);
-            nbt.extend_from_slice(
-                &build_sample_chunk_nbt("minecraft:grass_block", "minecraft:plains")[3..],
-            );
+            let nbt = build_status_chunk("status", status);
             let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
             enc.write_all(&nbt).unwrap();
             let compressed = enc.finish().unwrap();
@@ -1671,6 +1718,10 @@ mod tests {
         assert!(
             !run(SaveChunks::Generated, &bare_taken, 30),
             "bare chunk drawn"
+        );
+        assert!(
+            !loader.is_chunk_loading(Dimension::Overworld, Layer::Surface, bare),
+            "a refused chunk reads as loading"
         );
         maps.shutdown();
         let _ = std::fs::remove_dir_all(&root);

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — no bare ring around explored land (MC 26.4)
+
+- Stop drawing the outermost chunk ring of a local world as explored land. Minecraft 26.4 saves a chunk's generation status as `status` instead of `Status`, so the map took every saved chunk for a finished one and showed that ring without its snow and trees. The far terrain draws there again.
+- If a later version renames the status again, draw only the saved chunks that the game has lit. It lights a chunk after placing its trees and snow, so a new name can no longer bring the ring back.
+- Don't show **Loading chunk…** for a saved chunk that the map leaves to the far terrain.
+
 ## 0.8.1 — Horizon Nightly 2026-12-20 (`c666da0`) SDK pin update
 
 - Update the signed Horizon SDK pin from Nightly `2026-12-13` (`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`) to Nightly `2026-12-20` (`c666da0ce8ba97d5542e9d321d40f9df10455e29`, mixins `4b21053b491513f3991272cca1898e39889de06c`) so the mod appears in Horizon Launcher's mod browser under the default compatibility filter for current Nightly instances.
