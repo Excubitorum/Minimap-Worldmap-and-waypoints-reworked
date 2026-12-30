@@ -1,5 +1,23 @@
 # Validation
 
+## Unreleased — no black chunks beside known terrain
+
+Windows 11, signed Horizon Nightly `nightly-2026-12-28-a397cae`, SDK Rust `1.99.1`.
+
+Cause: the World Map's atlas has 3,072 slots. Up to 2,816 went to detailed
+tiles, including those outside the screen, before the coarser tiles on the
+screen got theirs, nearest to the centre first. At 0.5x a maximised window at
+GUI scale 4 shows about 3,200 chunks, so the edges stayed black wherever only
+far terrain is known.
+
+- `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check --config skip_children=true native/*.rs`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
+- `cargo test --workspace --locked --offline` — 167 passed, 3 failed, 3 ignored; SDK crate `cargo test --lib` — 198 passed, 3 failed, 3 ignored. The failures are the cache-lock tests that fail without this change on Windows (os error 33).
+- Four new tests. `far_terrain_on_screen_is_not_displaced_by_detail_off_screen` (702 black chunks on screen before the change), `zooming_in_does_not_displace_far_terrain_on_screen` and `panning_refills_an_atlas_that_could_not_hold_its_whole_region` fail on 0.9.0. `far_terrain_beside_detail_survives_eviction_without_a_map_file` fails without the coverage check it is for.
+- `tools/test_template.py` — passed up to the installer step, where Python started the WSL `bash` (exit 127).
+- `tools/horizon.py check` (short launcher home for MAX_PATH) and `tools/test_stage.py` — passed (`pure_sdk: true`, `injections: 0`, `source_payloads_match: true`).
+- In game, the player who reported the black chunks checked a package that also has the Xaero sharing, temporary waypoint, Nether coordinate and bare-ring changes, and found the map in order.
+- Not measured: the time the map worker spends on refilling the atlas while the map is moved.
+
 ## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul
 
 Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`

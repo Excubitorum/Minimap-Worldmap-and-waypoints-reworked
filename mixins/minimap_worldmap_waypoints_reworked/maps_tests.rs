@@ -501,6 +501,132 @@ macro_rules! define_tests {
                 assert!(cache.insert_lod(d,fine,coarse_tile([40,90,60])));
                 assert_eq!(&cache.coarse_at(d,fine).unwrap().pixels[..3],&[40,90,60]);
             }
+            /// Composed overviews of `level` over `area` (blocks), as the worker
+            /// leaves them in memory.
+            fn fill_overviews(cache: &mut Cache, v: &View, level: u8, area: [i64; 4]) {
+                let image = Arc::new(Overview {
+                    pixels: [50, 90, 40, 255].repeat(256),
+                    coverage: [u16::MAX; 256],
+                    has_coverage: true,
+                });
+                let size = 16_i64 << level;
+                for z in area[1].div_euclid(size)..=(area[1] + area[3] - 1).div_euclid(size) {
+                    for x in area[0].div_euclid(size)..=(area[0] + area[2] - 1).div_euclid(size) {
+                        let key = LodKey { x: x as i32, z: z as i32, level };
+                        cache.overviews.remember(
+                            overview_key(v.dimension, v.layer, key),
+                            image.clone(),
+                            131_072,
+                        );
+                    }
+                }
+            }
+            /// Chunks on screen that neither a detailed tile nor a coarse part covers.
+            fn black_chunks(atlas: &TerrainAtlas, v: &View) -> usize {
+                let chunks: BTreeSet<_> = atlas.chunks.iter().copied().collect();
+                let parts: Vec<_> = atlas.coarse.iter().flat_map(|d| &d.fragments).collect();
+                let [x, z, w, h] = v.visible_region();
+                let mut black = 0;
+                for cz in z.div_euclid(16)..=(z + h - 1).div_euclid(16) {
+                    for cx in x.div_euclid(16)..=(x + w - 1).div_euclid(16) {
+                        let at = [cx * 16, cz * 16, 16, 16];
+                        if !chunks.contains(&[cx as i32, cz as i32])
+                            && !parts.iter().any(|p| intersects(**p, at))
+                        {
+                            black += 1;
+                        }
+                    }
+                }
+                black
+            }
+            /// The world map of a maximised window at GUI scale 4 and 0.5x.
+            fn half_zoom_view() -> View {
+                let mut v = view(Dimension::Overworld);
+                v.center = [11_821.0, 2_776.0];
+                v.width = 627;
+                v.height = 314;
+                v.span = [1254.0, 628.0];
+                v
+            }
+            #[test]
+            fn far_terrain_on_screen_is_not_displaced_by_detail_off_screen() {
+                // Detail reaches any part of the way across the screen, and lies
+                // all around it; the rest is known only as coarser far terrain.
+                let v = half_zoom_view();
+                let region = v.atlas_region();
+                for coarsest_known in [1, 2, 3] {
+                    for part in 0..=8 {
+                        let mut cache = Cache::default();
+                        for level in coarsest_known..=8 {
+                            fill_overviews(&mut cache, &v, level, region);
+                        }
+                        let [x, z, w, h] = v.visible_region();
+                        let edge = x + w * part / 8;
+                        fill_overviews(&mut cache, &v, 0, [region[0], region[1], edge - region[0], region[3]]);
+                        fill_overviews(&mut cache, &v, 0, [region[0], z + h + 16, region[2], region[1] + region[3] - z - h - 16]);
+                        let atlas = cache.visual_atlas(&v, &v, None);
+                        assert_eq!(black_chunks(&atlas, &v), 0, "detail over {part}/8, far level {coarsest_known}");
+                    }
+                }
+            }
+            #[test]
+            fn far_terrain_beside_detail_survives_eviction_without_a_map_file() {
+                // A local world has no map file: past the RAM limit the raw far
+                // tile goes, and only what was composed from it says that the
+                // land beside the explored chunk is known.
+                let d = Dimension::Overworld;
+                let v = far_view(d);
+                let mut cache = Cache::default();
+                let far = LodKey { x: 0, z: 0, level: 8 };
+                cache.insert_lod(d, far, coarse_tile([30, 100, 80]));
+                cache.save(lod_record(d, far), cache.lod_tiles[&(d, far)].1.clone()).unwrap();
+                save_chunk(&mut cache, d, Layer::Surface, [0, 0], saved_tile());
+                finish_overviews(&mut cache, &v);
+                cache.remove_lod_tile(&(d, far));
+                let atlas = cache.visual_atlas(&v, &v, None);
+                let drawn = |at: [i64; 4]| {
+                    atlas.coarse.iter().any(|draw| draw.fragments.iter().any(|f| intersects(*f, at)))
+                };
+                assert!(drawn([3000, 1000, 16, 16]), "known far terrain is cut out");
+                assert!(!drawn([-3000, 1000, 16, 16]), "unknown land is drawn");
+            }
+            #[test]
+            fn zooming_in_does_not_displace_far_terrain_on_screen() {
+                // The tiles of the zoom being approached are loaded ahead.
+                let mut v = half_zoom_view();
+                v.span = [2508.0, 1256.0];
+                let near = half_zoom_view();
+                let mut cache = Cache::default();
+                for level in 0..=8 {
+                    fill_overviews(&mut cache, &v, level, v.atlas_region());
+                }
+                let atlas = cache.visual_atlas(&v, &near, None);
+                assert_eq!(black_chunks(&atlas, &v), 0);
+            }
+            #[test]
+            fn panning_refills_an_atlas_that_could_not_hold_its_whole_region() {
+                let v = half_zoom_view();
+                let mut cache = Cache::default();
+                for level in 0..=8 {
+                    fill_overviews(&mut cache, &v, level, v.atlas_region());
+                }
+                let mut held = None;
+                let first = cache.prepared_atlas(&v, &v, &mut held);
+                let mut moved = v.clone();
+                moved.center[0] += 240.0;
+                assert!(first.covers(&moved), "the pan stays inside the atlas region");
+                let panned = cache.prepared_atlas(&moved, &moved, &mut held);
+                assert_eq!(black_chunks(&panned, &moved), 0);
+                let fresh = cache.visual_atlas(&moved, &moved, None);
+                let sharp = |atlas: &TerrainAtlas| {
+                    let r = moved.visible_region();
+                    atlas.derived.iter().filter(|k| k.level == 0 && intersects(r, k.bounds())).count()
+                };
+                assert!(sharp(&panned) >= sharp(&fresh), "{} < {}", sharp(&panned), sharp(&fresh));
+                // An unmoved camera keeps the same atlas.
+                let again = cache.prepared_atlas(&moved, &moved, &mut held);
+                assert!(Arc::ptr_eq(&panned, &again));
+            }
             #[test]
             fn far_terrain_is_drawn_beside_finer_overviews() {
                 // Far terrain is composed from its own level upward, so the parts
