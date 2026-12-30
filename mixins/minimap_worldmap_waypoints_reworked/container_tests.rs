@@ -149,6 +149,8 @@ macro_rules! define_tests {
                     let mut store = Store::open(&dir.0, &world).unwrap();
                     store.put([1, 0, 0, 0, 0, 0], vec![index as u8]).unwrap();
                     store.commit().unwrap();
+                    // The lease is a mandatory lock on Windows: release it before reading.
+                    drop(store);
                     let path = world_path(&dir.0, &world);
                     originals.insert(path.clone(), std::fs::read(path).unwrap());
                 }
@@ -701,8 +703,8 @@ macro_rules! define_tests {
                 drop(owner); // Simulate an abrupt owner death, without unlock/flush.
                 reader.join().unwrap();
                 let recovered = ContainerLease::open_existing(&path).unwrap();
+                drop(recovered); // Windows refuses other readers while it is held.
                 assert_eq!(std::fs::read(&path).unwrap(), b"unchanged sentinel");
-                drop(recovered);
                 assert!(matches!(
                     ContainerLease::open_existing(&dir.join("missing")),
                     Err(LeaseError::Io(_))
