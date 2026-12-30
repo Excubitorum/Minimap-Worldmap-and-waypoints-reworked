@@ -293,6 +293,8 @@ struct State {
     player_yaw: f32,
     actual_dimension: Dimension,
     camera: MapCamera,
+    /// The dimension whose coordinates `camera` is in.
+    camera_dimension: Dimension,
     last_frame: Instant,
     waypoints: Vec<Waypoint>,
     waypoint_labels: Vec<String>,
@@ -346,6 +348,7 @@ impl Default for State {
             player_yaw: 0.0,
             actual_dimension: Dimension::Overworld,
             camera: MapCamera::new([0.0, 0.0], 1.0),
+            camera_dimension: Dimension::Player,
             last_frame: Instant::now(),
             waypoints: Vec::new(),
             waypoint_labels: Vec::new(),
@@ -520,8 +523,11 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
         match req {
             ScreenRequest::Map => {
                 st.mode = Mode::Map;
-                let center = [st.player_pos[0], st.player_pos[2]];
+                let dim =
+                    effective_dimension(controller.settings().world_dimension, st.actual_dimension);
+                let center = player_centre(st.actual_dimension, dim, st.player_pos);
                 st.camera.snap(center);
+                st.camera_dimension = dim;
                 runtime::set_waypoint_background_transparent(false);
             }
             ScreenRequest::Waypoints => {
@@ -640,9 +646,10 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
         let now = Instant::now();
         let dt = (now - st.last_frame).as_secs_f64().clamp(0.0, 0.25);
         st.last_frame = now;
+        let view_dim = effective_dimension(settings.world_dimension, st.actual_dimension);
+        show_camera_in(&mut st, view_dim);
         st.camera.advance(dt);
 
-        let view_dim = effective_dimension(settings.world_dimension, st.actual_dimension);
         let layer = active_layer(view_dim, st.player_pos[1]);
         let (current_view, target_view) = if st.world_map_open && st.mode == Mode::Map {
             let rect = map_rect(st.last_gui_size[0], st.last_gui_size[1]);
@@ -666,7 +673,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
                 session: st.session,
                 dimension: mini_dim,
                 layer: mini_layer,
-                center: [st.player_pos[0], st.player_pos[2]],
+                center: player_centre(st.actual_dimension, mini_dim, st.player_pos),
                 span: [mini_size * mini_bpp, mini_size * mini_bpp],
                 width: mini_size as usize,
                 height: mini_size as usize,
@@ -712,11 +719,13 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
             if settings.enabled && !st.world_map_open {
                 let tex_size = minimap_texels(&*host, settings, st.last_gui_size);
                 let bpp = f64::from(settings.blocks_per_pixel).clamp(0.1, 4.0);
+                let mini_dim = effective_dimension(settings.mini_dimension, st.actual_dimension);
+                let center = player_centre(st.actual_dimension, mini_dim, st.player_pos);
                 let key = (
                     tex_size,
                     (bpp * 100.0).round() as i32,
-                    (st.player_pos[0] * 4.0).floor() as i32,
-                    (st.player_pos[2] * 4.0).floor() as i32,
+                    (center[0] * 4.0).floor() as i32,
+                    (center[1] * 4.0).floor() as i32,
                     (st.player_yaw / 2.0).floor() as i32,
                     settings.rotate_with_player,
                     settings.round,
@@ -729,7 +738,7 @@ pub fn update(host: &mut dyn ClientHost, controller: &'static runtime::Controlle
                     st.last_minimap_render = Instant::now();
                     let rgba = textures::compose_minimap(
                         atlas,
-                        [st.player_pos[0], st.player_pos[2]],
+                        center,
                         bpp,
                         st.player_yaw,
                         settings.rotate_with_player,
@@ -1175,12 +1184,13 @@ pub fn draw_minimap(
     }
 
     // Draw waypoints inside the minimap.
+    let player = player_centre(st.actual_dimension, mini_dim, st.player_pos);
     for (wp, label) in st.waypoints.iter().zip(&st.waypoint_labels) {
         if wp.dimension != mini_dim {
             continue;
         }
-        let dx = (f64::from(wp.x) + 0.5 - st.player_pos[0]) / bpp;
-        let dz = (f64::from(wp.z) + 0.5 - st.player_pos[2]) / bpp;
+        let dx = (f64::from(wp.x) + 0.5 - player[0]) / bpp;
+        let dz = (f64::from(wp.z) + 0.5 - player[1]) / bpp;
         let sx = dx * cos + dz * sin;
         let sy = -dx * sin + dz * cos;
         if settings.round {
@@ -2269,6 +2279,7 @@ fn draw_map_screen(
     draw.fill([0.0, 0.0, sw, sh], 0xff181b20);
     let rect = map_rect(sw, sh);
     let dim = effective_dimension(settings.world_dimension, st.actual_dimension);
+    show_camera_in(st, dim);
     let layer = active_layer(dim, st.player_pos[1]);
     let view = large_view(st.session, dim, layer, &st.camera, rect);
 
@@ -2391,12 +2402,8 @@ fn draw_map_screen(
         st.menu.is_none() && st.info.is_none() && st.share.is_none(),
     );
 
-    // Player marker (converted between Overworld/Nether) or edge arrow.
-    let converted = runtime::portal_coordinates(st.actual_dimension, dim, st.player_pos)
-        .map_or([st.player_pos[0], st.player_pos[2]], |c| {
-            [c[0] as f64, c[2] as f64]
-        });
-    let pp = view.screen_at(converted);
+    // Player marker (converted to the shown dimension) or edge arrow.
+    let pp = view.screen_at(player_centre(st.actual_dimension, dim, st.player_pos));
     let p_screen = [pp[0] as f32, pp[1] as f32];
     let shade = if dim == st.actual_dimension {
         MarkerShade::Normal
@@ -3996,6 +4003,7 @@ fn waypoints_press(
         controller.choose_dimension(true, wp.dimension);
         st.camera
             .snap([f64::from(wp.x) + 0.5, f64::from(wp.z) + 0.5]);
+        st.camera_dimension = wp.dimension;
         st.mode = Mode::Map;
         runtime::set_waypoint_background_transparent(false);
     } else if inside(mouse, share) {
@@ -4348,6 +4356,21 @@ fn effective_dimension(selected: Dimension, actual: Dimension) -> Dimension {
         actual
     } else {
         selected
+    }
+}
+
+/// The player's X/Z on a map of the `shown` dimension.
+fn player_centre(actual: Dimension, shown: Dimension, player_pos: [f64; 3]) -> [f64; 2] {
+    actual.convert(shown, [player_pos[0], player_pos[2]])
+}
+
+/// Keeps the world map on the same place when it starts to show another
+/// dimension: a tab, the setting or a portal can change it.
+fn show_camera_in(st: &mut State, dimension: Dimension) {
+    if st.camera_dimension != dimension {
+        let center = st.camera_dimension.convert(dimension, st.camera.target);
+        st.camera.snap(center);
+        st.camera_dimension = dimension;
     }
 }
 
@@ -6978,6 +7001,36 @@ mod tests {
         assert_eq!(format_zoom(0.1), "10x");
         assert_eq!(format_zoom(2.0), "0.50x");
         assert_eq!(format_zoom(4.0), "0.25x");
+    }
+
+    #[test]
+    fn maps_centre_on_the_player_in_every_shown_dimension() {
+        let at = [247.5, 70.0, -4.25];
+        let (overworld, nether, end) = (Dimension::Overworld, Dimension::Nether, Dimension::End);
+        assert_eq!(player_centre(nether, nether, at), [247.5, -4.25]);
+        assert_eq!(player_centre(nether, overworld, at), [1980.0, -34.0]);
+        assert_eq!(player_centre(nether, end, at), [1980.0, -34.0]);
+        assert_eq!(
+            player_centre(overworld, nether, [1980.0, 70.0, -34.0]),
+            [247.5, -4.25]
+        );
+    }
+
+    #[test]
+    fn world_map_keeps_its_place_when_the_shown_dimension_changes() {
+        let mut st = State::default();
+        st.camera.snap([247.5, -4.25]);
+        st.camera_dimension = Dimension::Nether;
+        show_camera_in(&mut st, Dimension::Overworld);
+        assert_eq!(st.camera.center, [1980.0, -34.0]);
+        assert_eq!(st.camera.target, [1980.0, -34.0]);
+        // The same dimension leaves a pan in flight alone.
+        st.camera.pan([-10.0, 0.0]);
+        show_camera_in(&mut st, Dimension::Overworld);
+        assert_eq!(st.camera.center, [1980.0, -34.0]);
+        assert_eq!(st.camera.target, [1990.0, -34.0]);
+        show_camera_in(&mut st, Dimension::Nether);
+        assert_eq!(st.camera.center, [248.75, -4.25]);
     }
 
     #[test]

@@ -58,6 +58,23 @@ Windows 11, signed Horizon Nightly `nightly-2026-12-28-a397cae`, SDK Rust `1.99.
 - `rustfmt` and `clippy` were not run: the launcher's toolchain does not include them.
 - Not tested in game: the minimap line in the Nether.
 
+## Unreleased — maps centred on the player in every dimension
+
+Windows 11, signed Horizon Nightly `nightly-2026-12-28-a397cae`, SDK Rust `1.99.1`.
+
+Cause: opening the World Map moved the camera to the player's raw X/Z, although
+the map keeps the last selected dimension tab. In the Nether with the
+**Overworld** tab the factor 8 was missing. The Overworld and the End share one
+scale, so it did not show between those two.
+
+- `cargo fmt --all -- --check`, `rustfmt --edition 2024 --check --config skip_children=true native/*.rs`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` — passed.
+- `cargo test --workspace --locked --offline` — 163 passed, 3 failed, 3 ignored; SDK crate `cargo test --lib` — 196 passed, 3 failed, 3 ignored. The failures are the cache-lock tests known to fail on Windows (`catalog_pages_include_all_local_server_and_legacy_files`, `processes_busy_crash_release_and_independent_worlds`, `manager_rebuild_refuses_busy_missing_and_mismatched_files`).
+- Two new tests: `maps_centre_on_the_player_in_every_shown_dimension` and `world_map_keeps_its_place_when_the_shown_dimension_changes`.
+- `tools/test_template.py` (with Git's `bash`), `tools/horizon.py check` (short launcher home for MAX_PATH) and `tools/test_stage.py` — passed (`pure_sdk: true`, `injections: 0`, `source_payloads_match: true`).
+- In game, offscreen, checked by screenshot: standing in the Nether at 247/-4, the Overworld map opens on 1980/-34, and the player stays centred on the Nether and End tabs. Standing in the End at 80/40, all four tabs open on the player. A minimap set to the Overworld shows the same terrain from the Nether as at the converted position in the Overworld.
+- Control: a package without this change, in the same place, opens the Overworld map on 247/-4 with the player marker at the edge, and its minimap shows no terrain.
+- Not checked in game: minimap waypoints of another dimension, and walking through a portal while the map is open.
+
 ## 0.9.0 — Other players & friends list, Hypixel barrier/warp fix, visual player-marker picker, brighter terrain colors, wide-area loading & big-world RAM/eviction overhaul
 
 Linux, signed Horizon Nightly `nightly-2026-12-28-a397cae`

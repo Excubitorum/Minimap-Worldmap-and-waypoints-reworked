@@ -16,6 +16,13 @@
 
 - Always show the Nether's own coordinates below the minimap while in the Nether, even when **Nether coordinates** is off.
 
+## Unreleased — maps centred on the player in every dimension
+
+- Open the World Map on the player when it shows another dimension than the one they are in. With the **Overworld** tab selected in the Nether, it opened at the Nether coordinates without multiplying them by 8.
+- Keep the World Map on the same place when its dimension changes, so switching tabs no longer moves it away from the player.
+- Centre the minimap's terrain and waypoints the same way when **Minimap dimension** is set to another dimension.
+- Place the player marker with the same conversion, also between the Nether and the End.
+
 ## 0.8.1 — Horizon Nightly 2026-12-20 (`c666da0`) SDK pin update
 
 - Update the signed Horizon SDK pin from Nightly `2026-12-13` (`7ec3f5b46c2cd06bff377e8080bffef3e7edff19`) to Nightly `2026-12-20` (`c666da0ce8ba97d5542e9d321d40f9df10455e29`, mixins `4b21053b491513f3991272cca1898e39889de06c`) so the mod appears in Horizon Launcher's mod browser under the default compatibility filter for current Nightly instances.

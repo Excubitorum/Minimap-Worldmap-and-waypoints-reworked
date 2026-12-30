@@ -428,7 +428,8 @@ language in its language settings. Saved waypoint names are preserved as entered
   points upward when the minimap rotates with the player.
   The player marker is drawn in every selected dimension. Nether and Overworld
   positions convert by ×8/÷8, the End and Overworld share one scale, and the
-  marker is dimmed while the player stands in another dimension.
+  marker is dimmed while the player stands in another dimension. The World Map
+  opens on that converted position and keeps its place when its tab changes.
 - Selecting a dimension never teleports the player. An uncached area displays
   **No data**, without substituting the current dimension's terrain.
 
